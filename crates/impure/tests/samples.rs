@@ -15,7 +15,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const SAMPLES: [&str; 3] = ["cottage", "floor", "grass"];
+const SAMPLES: [&str; 4] = ["cottage", "floor", "grass", "torch"];
 const SIZE: (usize, usize) = (160, 120);
 
 fn root() -> PathBuf {
@@ -74,6 +74,34 @@ fn blades(seed: i32) -> Image {
     image
 }
 
+/// A flame that leans over and stretches, the first of its four pictures being 1.
+fn flame(step: i32) -> Image {
+    let (w, h) = (32, 48);
+    let turn = step as f32 / 4.0 * std::f32::consts::TAU;
+    let high = 40.0 + 5.0 * turn.cos();
+    Image::from_fn(w, h, |x, y| {
+        // From its foot, 0, to its tip, 1.
+        let up = (h as f32 - 0.5 - y as f32) / high;
+        let middle = 16.0 + turn.sin() * 6.0 * up * up;
+        let wide = 12.0 * (up + 0.12).sqrt() * (1.0 - up).max(0.0) * 1.3;
+        let within = 1.0 - (x as f32 + 0.5 - middle).abs() / wide.max(0.01);
+        match within * (1.2 - up) {
+            v if within <= 0.0 || v <= 0.0 => [0; 4],
+            v if v < 0.25 => [200, 60, 20, 255],
+            v if v < 0.55 => [240, 140, 30, 255],
+            _ => [255, 230, 120, 255],
+        }
+    })
+}
+
+/// Only the part with something on it, and where that is.
+fn trimmed(m: &Image) -> ([usize; 2], Image) {
+    let there = || (0..m.px.len()).filter(|&i| m.px[i][3] > 0).map(|i| (i % m.w, i / m.w));
+    let (l, t) = (there().map(|p| p.0).min().unwrap(), there().map(|p| p.1).min().unwrap());
+    let (r, b) = (there().map(|p| p.0).max().unwrap() + 1, there().map(|p| p.1).max().unwrap() + 1);
+    ([l, t], Image::from_fn(r - l, b - t, |x, y| m.get(x + l, y + t)))
+}
+
 /// The pictures of a sample, drawn as its own models say.
 fn drawn(name: &str) -> (Vec<Spec>, Vec<(PathBuf, Image)>) {
     let text = std::fs::read_to_string(root().join(format!("samples/{name}.toml"))).unwrap();
@@ -110,7 +138,12 @@ fn drawn_as(spec: &Spec) -> Vec<(PathBuf, Image)> {
         Some(seed) => Some((p.file.clone()?, blades(seed))),
         None => Some(draw(p)),
     };
-    m.pictures.iter().filter_map(one).collect()
+    let still = m.pictures.iter().filter(|p| p.frames.is_empty()).filter_map(one);
+    let moving = m.pictures.iter().flat_map(|p| p.frames.iter().zip(1..)).map(|(f, step)| {
+        let whole = flame(step);
+        (f.file.clone(), if step == 3 { trimmed(&whole).1 } else { whole })
+    });
+    still.chain(moving).collect()
 }
 
 #[test]
@@ -183,4 +216,24 @@ fn grass_comes_and_goes_and_its_ground_stays() {
     assert_eq!(much(0.0), [1.0, 1.0, 0.0, 0.0, 0.0]);
     assert_eq!(much(45.0), [1.0, 0.5, 0.5, 0.0, 0.0]);
     assert_eq!(much(-100.0), [1.0, 0.0, 0.0, 0.0, 1.0]);
+}
+
+#[test]
+fn the_torch_burns_and_its_post_stands_still() {
+    let o = Impure::load(&root().join("samples/torch.toml"), None).unwrap();
+    let flame_of = |m: &Model| m.pictures[0].frames.iter().map(|f| f.image.clone()).collect::<Vec<_>>();
+    let whole: Vec<Image> = (1..=4).map(flame).collect();
+    assert!(flame_of(&o.models[1]) == whole, "what was cut out is back in its place: it belongs at {:?}", trimmed(&whole[2]).0);
+    assert_eq!((o.frames(), o.models[0].frames()), (4, 1));
+
+    let burning = &o.animations[0];
+    assert_eq!((burning.name.as_str(), burning.frames.as_slice()), ("burning", &[0, 1, 2, 3][..]));
+    assert_eq!([0.0, 0.13, 0.49, 0.5].map(|s| burning.at(s)), [Some(0), Some(1), Some(3), Some(0)], "and again from the beginning");
+
+    let all: Vec<_> = o.models.iter().map(|m| remap(m, None)).collect();
+    for (k, drawn) in whole.iter().enumerate() {
+        let now: Vec<_> = o.models.iter().zip(&all).map(|(m, r)| r.frame(m, k)).collect();
+        assert!(now[1].textures[0].image() == *drawn, "frame {k}, pixel for pixel");
+        assert!(now[0].textures.iter().zip(&all[0].textures).all(|(a, b)| a.image() == b.image()));
+    }
 }

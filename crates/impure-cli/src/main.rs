@@ -28,7 +28,7 @@ export, look from and judge take the whole file as well.
       picture NAME [L T R B]            a picture's file, in pixels as `at` of an anchor has them, or only that part of it: where the faces
                                         are taken from (cyan), its anchors (rings), and where the model has these places by itself (crosses)
       face NAME [PICTURE]               the texture of a face from 0 to 1, as `on` of an anchor has it, with the anchors of that picture
-    --plain: nothing drawn over it but the grid
+    --plain: nothing drawn over it but the grid; --frame N: that frame of what is animated, instead of the first
   where MODEL PICTURE X Y             on which place of which face a pixel is laid
   where MODEL PICTURE FACE U V        where in the picture's file a place on a face, from 0 to 1, is taken from
   judge MODEL                         how good it is: where anchors, outlines and other pictures do not agree
@@ -60,6 +60,7 @@ fn main() -> std::process::ExitCode {
 fn run() -> Result<()> {
     let (mut words, mut art, mut mesh) = (Vec::new(), None, false);
     let (mut turned, mut plain, mut write, mut mirrored) = (false, false, false, false);
+    let mut frame = 0;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -69,6 +70,10 @@ fn run() -> Result<()> {
             "--plain" => plain = true,
             "--write" => write = true,
             "--mirrored" => mirrored = true,
+            "--frame" => {
+                let n: Option<usize> = args.next().and_then(|n| n.parse().ok());
+                frame = n.and_then(|n| n.checked_sub(1)).ok_or("--frame needs a number, from 1")?;
+            }
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return Ok(());
@@ -128,12 +133,12 @@ fn run() -> Result<()> {
             };
             let image = match from {
                 Some([yaw, pitch]) if o.name.is_none() => {
-                    let r: Vec<Remap> = o.all.models.iter().map(|m| remap(m, None)).collect();
+                    let r: Vec<Remap> = o.all.models.iter().map(|m| remap(m, None).frame(m, frame)).collect();
                     let there = o.all.shows.iter().map(|s| (&o.all.models[s.model].name, s.much([yaw, pitch]))).filter(|s| s.1 > 0.0);
                     there.for_each(|(name, much)| println!("{name} {:.0} %", much * 100.0));
                     look::object(&o.all, &r, yaw, pitch, plain)?
                 }
-                _ => look(&o.model()?, what, plain)?,
+                _ => look(&o.model()?, what, plain, frame)?,
             };
             image.save(Path::new(out))?;
         }
@@ -240,7 +245,8 @@ fn run() -> Result<()> {
         ["patch", file, face, edited, out] => {
             let m = load(file)?;
             let n = m.faces.iter().position(|f| f.name == face).ok_or_else(|| format!("there is no face {face}"))?;
-            let t = &remap(&m, None).textures[n];
+            // The one without a number in its name is the first frame.
+            let t = &remap(&m, None).frame(&m, 0).textures[n];
             // Of a sheet only a part was written.
             let p = patch(t, &export::whole(&m.faces[n], t, Image::load(Path::new(edited))?))?;
             let changed = p.px.iter().filter(|c| c[3] > 0).count();
@@ -254,11 +260,11 @@ fn run() -> Result<()> {
 }
 
 /// Also says in words where the corners are: these need not be read off.
-fn look(m: &Model, what: &[&str], plain: bool) -> Result<Image> {
+fn look(m: &Model, what: &[&str], plain: bool, frame: usize) -> Result<Image> {
     let picture = |name: &str| m.pictures.iter().position(|p| p.name == name).ok_or_else(|| format!("there is no picture {name}"));
     let face = |name: &str| m.faces.iter().position(|f| f.name == name).ok_or_else(|| format!("there is no face {name}"));
     let on = |f: usize, p: Vec2| p / m.faces[f].size;
-    let r = remap(m, None);
+    let r = remap(m, None).frame(m, frame);
     Ok(match *what {
         [] => look::model(m, &r, 30.0, 20.0, plain)?,
         ["from", yaw, pitch] => look::model(m, &r, yaw.parse()?, pitch.parse()?, plain)?,
@@ -280,7 +286,11 @@ fn look(m: &Model, what: &[&str], plain: bool) -> Result<Image> {
                 };
                 println!("  {}: {}", m.faces[f].name, m.faces[f].outline().iter().filter_map(one).collect::<Vec<_>>().join(", "));
             }
-            look::picture(m, n, Look { part, plain })
+            let count = m.pictures[n].frames.len();
+            if count > 0 {
+                println!("This is frame {} of {count}", frame + 1);
+            }
+            look::picture(m, n, Look { part, plain, frame })
         }
         ["face", name, ref of @ ..] => {
             let n = face(name)?;
@@ -288,7 +298,7 @@ fn look(m: &Model, what: &[&str], plain: bool) -> Result<Image> {
             let corners: Vec<String> =
                 m.faces[n].outline().iter().map(|&p| on(n, p)).map(|p| format!("[{}, {}]", round(p.x), round(p.y))).collect();
             println!("{name}: corners {}", corners.join(", "));
-            look::face(m, &r, n, of, Look { part: None, plain })
+            look::face(m, &r, n, of, Look { part: None, plain, frame })
         }
         _ => return Err(format!("look at what?\n\n{USAGE}").into()),
     })

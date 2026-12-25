@@ -13,7 +13,7 @@ For a program, or an agent that can look at pictures, that is to find how pictur
     impure duplicate MODEL PICTURE --mirrored           # for the other half of what is even
     impure unfold MODEL FACE OUT.png                    # do lines go on across the edges?
 
-`look` also prints the corners of every face, with the place in the picture each is taken from now. `--plain` leaves out all that is drawn over the art.
+`look` also prints the corners of every face, with the place in the picture each is taken from now. `--plain` leaves out all that is drawn over the art. Of what has [several frames](format.md#several-frames) it shows the first, or `--frame N`.
 
 A file with several models is worked on one by one: `FILE.toml:NAME` wherever MODEL is said. Without the name `look ... from` shows all of them together, as they are wired.
 

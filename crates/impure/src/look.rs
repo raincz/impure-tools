@@ -227,6 +227,8 @@ pub struct Look {
     pub part: Option<[f32; 4]>,
     /// Only the grid: what is drawn over it may hide what one looks for.
     pub plain: bool,
+    /// Which one of a picture that has several, the first being 0. A [`face`] is as it is in what it is given.
+    pub frame: usize,
 }
 
 /// How large the longer sides may become.
@@ -243,7 +245,10 @@ pub fn picture(m: &Model, n: usize, look: Look) -> Image {
     let (from, to) = (vec2(l, t), vec2(r.max(l + 1.0), b.max(t + 1.0)));
     let scale = (LARGE / (to - from)).min_element().min(40.0);
     let scale = if scale > 1.0 { scale.floor() } else { scale };
-    let color = |q: Vec2| (q.min_element() >= 0.0 && q.x < size.x && q.y < size.y).then(|| p.image.get(q.x as usize, q.y as usize));
+    let color = |q: Vec2| {
+        let within = q.min_element() >= 0.0 && q.x < size.x && q.y < size.y;
+        p.sheet(look.frame).filter(|_| within).map(|i| i.get(q.x as usize, q.y as usize))
+    };
     let mut s = Sheet::new(from, to, Vec2::splat(scale), &[1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0], color);
     if look.plain {
         return s.image;

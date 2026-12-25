@@ -7,6 +7,7 @@ mod floating;
 mod knobs;
 mod matching;
 mod paint;
+mod playing;
 mod state;
 mod ui;
 mod wiring;

@@ -380,6 +380,12 @@ impl Chain {
 
     /// The pixel of the file for a place of the finished picture, and its colour there. None where nothing is known.
     pub fn look(&self, image: &Image, face: Option<usize>, p: Vec2) -> Option<([usize; 2], Rgba)> {
+        self.look_first(&[image], face, p)
+    }
+
+    /// The same for several images of one size: from the first that has something there.
+    pub fn look_first(&self, images: &[&Image], face: Option<usize>, p: Vec2) -> Option<([usize; 2], Rgba)> {
+        let image = images.first()?;
         let wide = image.w as f32;
         let mut at = p;
         // Where it was after each filter, for those whose light depends on the place.
@@ -399,12 +405,17 @@ impl Chain {
             return None;
         }
         let pixel = [at.x as usize, at.y as usize];
-        let mut c = image.get(pixel[0], pixel[1]);
+        let mut colors = images.iter().map(|i| self.light(face, &places, i.get(pixel[0], pixel[1])));
+        Some((pixel, colors.find(|c| c[3] > 0).unwrap_or_default()))
+    }
+
+    /// What the filters make of a colour. `places`: where it is after each of them, the last one first.
+    fn light(&self, face: Option<usize>, places: &[Vec2], mut c: Rgba) -> Rgba {
         if c[3] == 0 {
-            return Some((pixel, c));
+            return c;
         }
-        // And forth again, as light may depend on the place.
-        for (f, at) in self.of(face).zip(places.into_iter().rev()) {
+        // Forth again, as light may depend on the place.
+        for (f, &at) in self.of(face).zip(places.iter().rev()) {
             let times = |c: Rgba, by: [f32; 3]| {
                 let one = |i: usize| (f32::from(c[i]) * by[i]).round().clamp(0.0, 255.0) as u8;
                 [one(0), one(1), one(2), c[3]]
@@ -421,12 +432,12 @@ impl Chain {
                     c = times(c, [gain[0] + (gain[1] - gain[0]) * t; 3]);
                 }
                 Filter::Key { color, near } if (0..3).all(|i| (f32::from(c[i]) - color[i]).abs() <= *near) => {
-                    return Some((pixel, [0; 4]));
+                    return [0; 4];
                 }
                 _ => {}
             }
         }
-        Some((pixel, c))
+        c
     }
 }
 

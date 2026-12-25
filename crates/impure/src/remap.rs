@@ -30,9 +30,13 @@ pub struct Texel {
     pub pixel: [usize; 2],
     /// Pixels of that picture to a texel, in the worse direction; 0 without a picture.
     pub density: f32,
+    /// If it is filled: the texel it was taken from in the end.
+    pub like: Option<usize>,
+    /// If it is from a picture with frames: what the best picture that stands still has there, to be seen where a frame has nothing.
+    pub below: Rgba,
 }
 
-const NOTHING: Texel = Texel { color: [0; 4], source: Source::Open, pixel: [0; 2], density: 0.0 };
+const NOTHING: Texel = Texel { color: [0; 4], source: Source::Open, pixel: [0; 2], density: 0.0, like: None, below: [0; 4] };
 
 /// What one picture has to give to one face, in parts of the face.
 #[derive(Debug, Clone, Copy, Default)]
@@ -84,6 +88,11 @@ impl Texture {
         on().filter(|t| is(t)).count() as f32 / on().count().max(1) as f32
     }
 
+    /// Whether something on it is from a picture with several frames.
+    pub fn moves(&self, m: &Model) -> bool {
+        self.px.iter().any(|t| matches!(t.source, Source::Picture(k) if !m.pictures[k].frames.is_empty()))
+    }
+
     /// Of what is taken from pictures.
     pub fn mean_density(&self) -> f32 {
         let of: Vec<f32> = self.px.iter().filter(|t| matches!(t.source, Source::Picture(_))).map(|t| t.density).collect();
@@ -105,11 +114,48 @@ pub struct Remap {
     pub warnings: Vec<String>,
 }
 
+impl Remap {
+    /// The same in one step of an animation, the first being 0. Which texel is from which picture does not depend on that, or they would
+    /// jump: only the colours do. So `self`, where all frames are together, has a colour wherever one of them has.
+    pub fn frame(&self, m: &Model, frame: usize) -> Remap {
+        let numbered: Vec<usize> = (0..self.textures.len()).collect();
+        let mut textures = each(&numbered, |_, &n| {
+            let mut t = self.textures[n].clone();
+            if t.same.is_none() && t.moves(m) {
+                let face = &m.faces[n];
+                for i in 0..t.px.len() {
+                    if let Source::Picture(k) = t.px[i].source
+                        && !m.pictures[k].frames.is_empty()
+                    {
+                        let at = m.pictures[k].place(&m.faces, n, t.middle(face, i));
+                        let color = at.map_or([0; 4], |at| m.pictures[k].color(frame, Some(n), at.xy() + ASIDE));
+                        t.px[i].color = if color[3] > 0 { color } else { t.px[i].below };
+                    }
+                }
+                for i in 0..t.px.len() {
+                    if let Some(of) = t.px[i].like {
+                        t.px[i].color = t.px[of].color;
+                    }
+                }
+            }
+            t
+        });
+        for n in 0..textures.len() {
+            if let Some(of) = textures[n].same {
+                textures[n] = Texture { same: Some(of), ..textures[of].clone() };
+            }
+        }
+        Remap { textures, warnings: self.warnings.clone() }
+    }
+}
+
 /// So many places to a pixel each way, to find out what hides what.
 const FINE: usize = 2;
 /// Texels to a unit for a face nobody says anything about and no picture shows.
 const UNKNOWN: f32 = 32.0;
 const LARGEST: f32 = 4096.0;
+/// Just between two pixels it should not be chance which one it is.
+const ASIDE: f32 = 1e-3;
 
 /// What each picture shows of each face: all of the work that does not depend on which picture is taken.
 pub struct Sight {
@@ -197,8 +243,7 @@ fn look(p: &Picture, hits: &Hits, faces: &[Face], n: usize, on: Vec2, step: Vec2
     density(across.xy(), down.xy())?;
     let from = |on: Vec2| Some(p.back(n, place(on)?.xy()));
     let [density, _] = pixels(from, on, step)?;
-    // A hair aside: just between two pixels it should not be chance which one it is.
-    let (pixel, color) = p.look(Some(n), at.xy() + 1e-3).filter(|l| l.1[3] > 0)?;
+    let (pixel, color) = p.look(Some(n), at.xy() + ASIDE).filter(|l| l.1[3] > 0)?;
     let fine = at.xy() * FINE as f32;
     let hidden = hits.get(fine.x.floor() as i32, fine.y.floor() as i32).is_some_and(|h| {
         // Where faces meet, the other one may be there by a hair.
@@ -338,12 +383,18 @@ fn texture(m: &Model, n: usize, sight: &FaceSight, without: Option<usize>, warni
 
     let from = pick(m, w, h, &views, &worth, &t.scores, all);
     t.base = from.1;
+    let still: Vec<usize> = (0..m.pictures.len()).filter(|&k| m.pictures[k].frames.is_empty()).collect();
+    let below = |k: usize, i: usize| {
+        let there = still.iter().filter(|_| !m.pictures[k].frames.is_empty()).filter_map(|&k| Some((worth(k, i), at(&views, k, i)?)));
+        there.max_by(|a, b| a.0.total_cmp(&b.0)).map_or([0; 4], |b| b.1.color)
+    };
     let mut used = vec![0usize; m.pictures.len()];
     for (i, texel) in t.px.iter_mut().enumerate() {
         if !on[i] {
             texel.source = Source::Outside;
         } else if let Some((k, s)) = from.0[i].and_then(|k| Some((k, at(&views, k, i)?))) {
-            *texel = Texel { color: s.color, source: Source::Picture(k), pixel: s.pixel, density: s.density };
+            *texel =
+                Texel { color: s.color, source: Source::Picture(k), pixel: s.pixel, density: s.density, like: None, below: below(k, i) };
             used[k] += 1;
         }
     }
@@ -546,7 +597,9 @@ fn fill(t: &mut Texture, way: Fill) {
     let known = |t: &Texel| !matches!(t.source, Source::Open | Source::Outside);
     let before = t.px.clone();
     let open: Vec<usize> = (0..before.len()).filter(|&i| before[i].source == Source::Open).collect();
-    let mut set = |i: usize, from: usize| t.px[i] = Texel { color: before[from].color, source: Source::Filled, ..NOTHING };
+    let mut set = |i: usize, from: usize| {
+        t.px[i] = Texel { color: before[from].color, source: Source::Filled, like: before[from].like.or(Some(from)), ..NOTHING }
+    };
     match way {
         Fill::Step([0, 0]) => {}
         Fill::Step([dx, dy]) => {

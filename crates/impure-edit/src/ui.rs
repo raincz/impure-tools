@@ -3,7 +3,7 @@
 use crate::knobs;
 use crate::paint::{self, color_of};
 use crate::state::{Colors, Drag, Side, State};
-use crate::{adding, floating, wiring};
+use crate::{adding, floating, playing, wiring};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
 use impure::align::drag;
 use impure::glam::{Vec2, Vec3Swizzles};
@@ -20,6 +20,11 @@ pub fn show(ui: &mut Ui, s: &mut State) {
     }
     if !ui.input(|i| i.pointer.any_down()) {
         s.done();
+    }
+    s.advance(ui.input(|i| i.stable_dt).min(0.5));
+    if let Some(a) = s.animations.get(s.play.animation).filter(|_| s.play.on) {
+        // Not oftener than there is something new, and soon enough to be on time.
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f32((0.25 / a.fps).clamp(0.005, 0.1)));
     }
     egui::Panel::top("top").show(ui, |ui| top(ui, s));
     egui::Panel::bottom("bottom").exact_size(24.0).show(ui, |ui| bottom(ui, s));
@@ -113,6 +118,9 @@ fn keys(ctx: &egui::Context, s: &mut State) {
     if (s.filter.is_some() || s.flat) && !ctx.text_edit_focused() && pressed(Modifiers::NONE, Key::Escape) {
         s.leave();
     }
+    if s.count > 0 && !ctx.text_edit_focused() && pressed(Modifiers::NONE, Key::Space) {
+        playing::toggle(s);
+    }
     if pressed(Modifiers::COMMAND, Key::S) {
         s.save(false);
     }
@@ -175,6 +183,7 @@ fn top(ui: &mut Ui, s: &mut State) {
         }
     });
     wiring::tabs(ui, s);
+    playing::bar(ui, s);
     if s.conflict {
         ui.horizontal(|ui| {
             ui.colored_label(WARNING, "Something else changed the file, and there are changes here that are not saved.");

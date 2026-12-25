@@ -1,0 +1,66 @@
+# A torch that burns: four pictures that take turns in the same place. The third one was cut out smaller, as games like to do to save space,
+# so it says where it belongs. The post is there all the time. The flame is flat, so it is shown once for each quarter.
+# The pictures are made by crates/impure/tests/samples.rs.
+format = 1
+name = "torch"
+
+[[animation]]
+name = "burning"
+fps = 8
+frames = [1, 2, 3, 4]
+
+# The second one held for longer.
+[[animation]]
+name = "dying"
+fps = 6
+frames = [2, 2, 2, 4]
+
+[[show]]
+model = "post"
+
+[[show]]
+model = "flame"
+around = [-45, 45]
+
+[[show]]
+model = "flame"
+turn = 90
+around = [45, 135]
+
+[[show]]
+model = "flame"
+turn = 180
+around = [135, 225]
+
+[[show]]
+model = "flame"
+turn = 270
+around = [225, 315]
+
+[[model]]
+name = "post"
+
+[[model.part]]
+shape = { kind = "block", size = [0.1, 0.6, 0.1] }
+
+[[model.picture]]
+name = "wood"
+make = { kind = "gradient", from = [130, 86, 50], to = [60, 40, 26], size = [6, 36], steps = 9 }
+projection = { kind = "face" }
+
+[[model]]
+name = "flame"
+
+[[model.part]]
+at = [0, 0.75, 0]
+shape = { kind = "plane", size = [0.4, 0.6], facing = "front" }
+
+[[model.picture]]
+name = "flame"
+frames = [
+    "flame-1.png",
+    "flame-2.png",
+    { file = "flame-3.png", at = [8, 9] },
+    "flame-4.png",
+]
+projection = { kind = "face" }

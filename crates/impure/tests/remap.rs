@@ -777,13 +777,13 @@ fn what_one_looks_at_has_the_numbers_of_the_file() {
     let image = Image::from_fn(80, 80, |x, y| [x as u8 * 3, y as u8 * 3, 50, 255]);
     let m = Model::new(toml::from_str(&text).unwrap(), |_| Ok(image.clone())).unwrap();
     let part = Some([20.0, 30.0, 40.0, 45.0]);
-    let plain = look::picture(&m, 0, Look { part, plain: true });
+    let plain = look::picture(&m, 0, Look { part, plain: true, frame: 0 });
     // 40 to a pixel, and the numbers left and above.
     assert_eq!((plain.w, plain.h), (20 * 40 + 44, 15 * 40 + 44));
     let middle = |x: usize, y: usize| plain.get(44 + (x - 20) * 40 + 11, 44 + (y - 30) * 40 + 11);
     assert_eq!((middle(20, 30), middle(33, 41)), ([60, 90, 50, 255], [99, 123, 50, 255]));
     // The anchor is a ring around its place.
-    let drawn = look::picture(&m, 0, Look { part, plain: false });
+    let drawn = look::picture(&m, 0, Look { part, plain: false, frame: 0 });
     assert_ne!(drawn.get(44 + 20 + 5, 44 + 20), plain.get(44 + 20 + 5, 44 + 20));
     assert_eq!(drawn.get(44 + 13 * 40 + 11, 44 + 11 * 40 + 11), [99, 123, 50, 255]);
     // And where a corner of the front is taken from: it was tied to that place, but nothing bends it yet.
@@ -1129,4 +1129,109 @@ fn a_model_is_copied_and_what_is_shown_is_mirrored() {
     d.mirror_show(1).unwrap();
     let o = load(&d.text());
     assert_eq!(o.shows[2], o.shows[0]);
+}
+
+/// Sheets of one colour, by the names `red`, `green` and `none`, a smaller one, `small`, and `dot`, with a single one near its corner.
+fn plain(f: &Path) -> impure::Result<Image> {
+    Ok(match f.to_str().unwrap() {
+        "red" => Image::new(8, 8, [255, 0, 0, 255]),
+        "green" => Image::new(8, 8, [0, 255, 0, 255]),
+        "none" => Image::new(8, 8, [0; 4]),
+        "dot" => Image::from_fn(8, 8, |x, y| if (x, y) == (2, 2) { [255; 4] } else { [0; 4] }),
+        "small" => Image::new(4, 4, [0, 0, 255, 255]),
+        other => return Err(format!("no {other}").into()),
+    })
+}
+
+const SQUARE: &str = "[[part]]\nshape = { kind = \"plane\", size = [1, 1], facing = \"front\" }\n";
+
+fn framed(picture: &str) -> impure::Result<Model> {
+    let text = format!("{SQUARE}[[picture]]\nname = \"p\"\nprojection = {{ kind = \"face\" }}\n{picture}");
+    Model::new(toml::from_str::<Spec>(&text)?, plain)
+}
+
+#[test]
+fn frames_take_turns_in_the_same_place() {
+    let m = framed(r#"frames = ["red", "none", { file = "small", at = [2, 3] }, "green"]"#).unwrap();
+    let r = remap(&m, None);
+    let at = |k: usize, x: usize, y: usize| r.frame(&m, k).textures[0].image().get(x, y);
+    assert_eq!((r.textures[0].w, m.frames()), (8, 4));
+    assert_eq!([0, 1, 3].map(|k| at(k, 0, 0)), [[255, 0, 0, 255], [0; 4], [0, 255, 0, 255]]);
+    assert_eq!([(1, 3), (2, 2), (2, 3), (5, 6), (6, 6)].map(|(x, y)| at(2, x, y)[2]), [0, 0, 255, 255, 0]);
+    assert_eq!(at(4, 0, 0), [0; 4], "beyond its last one it is empty");
+    // Moving one changes nothing for the others, as long as nothing of it has to be cut off for that.
+    let wide = |at: i32| framed(&format!("frames = [\"red\", {{ file = \"dot\", at = [{at}, 0] }}]")).unwrap().pictures[0].image.w;
+    assert_eq!([-1, 5, 6].map(wide), [8, 8, 9]);
+    // One that is misplaced for now is no reason to show nothing at all.
+    for odd in [r#"frames = ["small", "red"]"#, r#"frames = [{ file = "red", at = [-3, 20] }, "small"]"#, r#"frames = ["red"]"#] {
+        assert!(framed(odd).is_ok(), "{odd}");
+    }
+    for wrong in ["frames = []", "frames = [\"red\"]\nfile = \"red\"", "frames = [{ file = \"red\", turn = 3 }]"] {
+        assert!(framed(wrong).is_err(), "{wrong}");
+    }
+}
+
+#[test]
+fn where_a_frame_has_nothing_one_sees_what_stands_still() {
+    let more = r#"frames = ["none", "small"]
+        weight = 9
+        [[picture]]
+        file = "green"
+        projection = { kind = "face" }"#;
+    let m = framed(more).unwrap();
+    let r = remap(&m, None);
+    assert_eq!(r.textures[0].px[2 * 8 + 2].source, Source::Picture(0));
+    let of = |k: usize| r.frame(&m, k).textures[0].image().get(2, 2);
+    assert_eq!([0, 1, 2].map(of), [[0, 255, 0, 255], [0, 0, 255, 255], [0, 255, 0, 255]]);
+}
+
+#[test]
+fn filters_and_what_is_filled_go_along_with_each_frame() {
+    // Red is see-through, so the first frame has nothing; the left half is cut and filled from the right one.
+    let more = r#"frames = ["red", "green"]
+        filters = [{ kind = "key", color = [255, 0, 0], near = 1 }, { kind = "gain", color = [1, 0.5, 1] }, { kind = "cut", rect = [0, 0, 4, 8] }]
+        [[face]]
+        name = "front"
+        fill = ["nearest"]"#;
+    let m = framed(more).unwrap();
+    let r = remap(&m, None);
+    let of = |k: usize| r.frame(&m, k).textures[0].clone();
+    assert_eq!((of(1).px[0].source, of(1).px[0].color, of(1).px[7].color), (Source::Filled, [0, 128, 0, 255], [0, 128, 0, 255]));
+    assert!(of(0).px.iter().all(|t| t.color[3] == 0), "and what is filled goes with what it was filled from");
+}
+
+#[test]
+fn of_each_frame_is_written_what_differs() {
+    let m = framed(r#"frames = ["red", "green", "red"]"#).unwrap();
+    let dir = std::env::temp_dir().join(format!("impure-frames-{}", std::process::id()));
+    export(&m, &remap(&m, None), &dir).unwrap();
+    let said: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("model.json")).unwrap()).unwrap();
+    assert_eq!(said["faces"][0]["frames"], serde_json::json!(["front.png", "front.frame2.png", "front.png"]));
+    let color = |f: &str| Image::load(&dir.join(f)).unwrap().get(3, 3);
+    assert_eq!((color("front.png"), color("front.frame2.png")), ([255, 0, 0, 255], [0, 255, 0, 255]));
+    assert!(!dir.join("front.frame3.png").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_object_says_in_which_order_frames_are_played() {
+    let file = |more: &str| {
+        let model = |name: &str, frames: &str| {
+            format!(
+                "[[model]]\nname = \"{name}\"\n{}[[model.picture]]\nname = \"p\"\nprojection = {{ kind = \"face\" }}\n{frames}\n",
+                SQUARE.replace("[[part", "[[model.part")
+            )
+        };
+        let text = format!("format = 1\n{more}\n{}{}", model("a", "frames = [\"red\", \"green\", \"red\"]"), model("b", "file = \"red\""));
+        Impure::parse(&text, Path::new("x.toml"), plain)
+    };
+    let all = file("").unwrap();
+    assert_eq!((all.frames(), all.animations.len(), all.animations[0].frames.clone()), (3, 1, vec![0, 1, 2]), "without a word all of them");
+    // More than there are for now is fine: nothing is shown then.
+    let own = file("[[animation]]\nname = \"walk\"\nfps = 2\nframes = [2, 1, 9]").unwrap().animations;
+    assert_eq!((own[0].at(0.0), own[0].at(0.6), own[0].at(1.5)), (Some(1), Some(0), Some(1)));
+    assert_eq!(own[0].at(1.2), Some(8));
+    for wrong in ["frames = [0]", "fps = 0", "loop = true"] {
+        assert!(file(&format!("[[animation]]\nname = \"walk\"\n{wrong}")).is_err(), "{wrong}");
+    }
 }

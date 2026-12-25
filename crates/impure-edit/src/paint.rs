@@ -12,11 +12,11 @@ use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Key {
-    Still { version: usize, picture: usize },
-    Texture { version: usize, colors: Colors, seams: bool, unfold: bool, face: usize },
-    Side { version: usize, picture: usize, side: Side },
-    Model { version: usize, colors: Colors, seams: bool, orbit: Orbit, size: [usize; 2] },
-    Whole { version: usize, colors: Colors, clear: bool, orbit: Orbit, size: [usize; 2] },
+    Still { version: usize, picture: usize, frame: usize },
+    Texture { version: usize, frame: usize, colors: Colors, seams: bool, unfold: bool, face: usize },
+    Side { version: usize, picture: usize, side: Side, frame: usize, faint: bool },
+    Model { version: usize, frame: usize, colors: Colors, seams: bool, orbit: Orbit, size: [usize; 2] },
+    Whole { version: usize, frame: usize, colors: Colors, clear: bool, orbit: Orbit, size: [usize; 2] },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -97,6 +97,8 @@ fn texel(t: &Texture, i: usize, colors: Colors, seams: bool) -> Color32 {
     match (x.source, colors) {
         (Source::Outside, _) => Color32::TRANSPARENT,
         (Source::Open, _) => open,
+        // Only other frames have something there.
+        (Source::Picture(_) | Source::Filled, Colors::Texture) if x.color[3] == 0 => open,
         (_, Colors::Texture) if x.color[3] == 0 => Color32::TRANSPARENT,
         (_, Colors::Texture) => solid(x.color),
         (Source::Filled, _) => mixed(FILLED),
@@ -112,16 +114,18 @@ fn image(w: usize, h: usize, px: Vec<Color32>) -> ColorImage {
 
 /// The texture of a face; `large` for the middle, always with its neighbours.
 pub fn texture(ctx: &egui::Context, s: &mut State, face: usize, large: bool) -> Option<egui::TextureId> {
+    let frame = s.shown()?.1;
     let l = s.loaded.as_ref()?;
-    let t = &l.remap.textures[face];
+    let all = l.textures(frame);
+    let t = &all[face];
     let (colors, seams, unfold) = (s.colors, s.seams, s.unfold || large);
-    let key = Key::Texture { version: s.version, colors, seams, unfold, face };
+    let key = Key::Texture { version: s.version, frame, colors, seams, unfold, face };
     let draw = || {
         let own = |i: usize| texel(t, i, colors, seams);
         if !unfold {
             return image(t.w, t.h, (0..t.px.len()).map(own).collect());
         }
-        let around = with_neighbours(&l.model, &l.remap.textures, face, MARGIN);
+        let around = with_neighbours(&l.model, all, face, MARGIN);
         let color = |(i, c): (usize, &Rgba)| {
             let (x, y) = ((i % around.w).wrapping_sub(MARGIN), (i / around.w).wrapping_sub(MARGIN));
             let within = x < t.w && y < t.h && t.px[y * t.w + x].source != Source::Outside;
@@ -144,11 +148,12 @@ pub fn matched(ctx: &egui::Context, s: &mut State) -> Option<egui::TextureId> {
 
 /// The chosen picture for tying points to it: not bent to them, or it would run away from the mouse.
 pub fn still(ctx: &egui::Context, s: &mut State) -> Option<egui::TextureId> {
-    let key = Key::Still { version: s.version, picture: s.picture };
+    let key = Key::Still { version: s.version, picture: s.picture, frame: s.play.frame };
     let p = s.loaded.as_ref()?.model.pictures.get(s.picture)?;
     let draw = || {
         let filters = p.filters.without_anchors();
-        let look = |i: usize| filters.look(&p.image, None, Vec2::new((i % p.image.w) as f32 + 0.5, (i / p.image.w) as f32 + 0.5));
+        let sheet = p.sheet(s.play.frame);
+        let look = |i: usize| filters.look(sheet?, None, Vec2::new((i % p.image.w) as f32 + 0.5, (i / p.image.w) as f32 + 0.5));
         let color = |c: Rgba| Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3]);
         image(p.image.w, p.image.h, (0..p.image.px.len()).map(|i| look(i).map_or(Color32::TRANSPARENT, |l| color(l.1))).collect())
     };
@@ -156,17 +161,28 @@ pub fn still(ctx: &egui::Context, s: &mut State) -> Option<egui::TextureId> {
 }
 
 fn of_picture(ctx: &egui::Context, s: &mut State, side: Side, place: Place) -> Option<egui::TextureId> {
-    let picture = s.picture;
+    let (picture, frame, on) = (s.picture, s.play.frame, s.play.on);
     let l = s.loaded.as_mut()?;
     l.model.pictures.get(picture)?;
     l.check(picture, matches!(side, Side::Others | Side::OthersDifference));
     let (_, own, others) = l.checks.as_ref()?;
     let others = others.as_ref().unwrap_or(own);
     let p = &l.model.pictures[picture];
-    let key = Key::Side { version: s.version, picture, side };
+    let moves = !p.frames.is_empty();
+    // While it stands still one sees by the others whether it is in its place.
+    let key = Key::Side { version: s.version, picture, side, frame: if moves { frame } else { 0 }, faint: moves && !on };
     let draw = || {
         let rgba = |c: &Rgba| Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3]);
+        let at = |i: usize| Vec2::new((i % p.image.w) as f32 + 0.5, (i / p.image.w) as f32 + 0.5);
+        let faint = |(i, c): (usize, &Rgba)| match p.sheet(frame).map_or([0; 4], |s| s.px[i]) {
+            [.., 0] if !on => Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3] / 4),
+            c => rgba(&c),
+        };
         let px = match side {
+            Side::File if moves => p.image.px.iter().enumerate().map(faint).collect(),
+            Side::Picture if moves => {
+                own.hits.px.iter().enumerate().map(|(i, h)| rgba(&p.color(frame, h.as_ref().map(|h| h.face), at(i)))).collect()
+            }
             Side::File => p.image.px.iter().map(rgba).collect(),
             Side::Picture => own.picture.px.iter().map(rgba).collect(),
             Side::Model => own.image.px.iter().map(rgba).collect(),
@@ -195,16 +211,18 @@ fn fit_color(f: &Fit) -> Color32 {
 
 /// The model as one sees it from where one is.
 pub fn model(ctx: &egui::Context, s: &mut State, size: [usize; 2]) -> Option<egui::TextureId> {
+    let frame = s.shown()?.1;
     let l = s.loaded.as_ref()?;
     let (colors, seams, orbit) = (s.colors, s.seams, s.orbit);
-    let key = Key::Model { version: s.version, colors, seams, orbit, size };
+    let textures = l.textures(frame);
+    let key = Key::Model { version: s.version, frame, colors, seams, orbit, size };
     let mut new = None;
     let draw = || {
         let [w, h] = size;
         let Ok(view) = orbit.view(w, h) else { return image(w, h, vec![Color32::TRANSPARENT; w * h]) };
-        let seen = seen(&l.model, &l.remap.textures, &view, w, h);
+        let seen = seen(&l.model, textures, &view, w, h);
         let look = |m: &Model, h: &impure::raster::Hit| {
-            let t = &l.remap.textures[h.face];
+            let t = &textures[h.face];
             texel(t, t.texel(&m.faces[h.face], h.on), colors, seams)
         };
         let px = seen.px.iter().map(|h| h.as_ref().map_or(Color32::TRANSPARENT, |h| look(&l.model, h))).collect();
@@ -222,12 +240,14 @@ pub fn model(ctx: &egui::Context, s: &mut State, size: [usize; 2]) -> Option<egu
 pub fn whole(ctx: &egui::Context, s: &mut State, size: [usize; 2]) -> Option<egui::TextureId> {
     let (colors, clear, orbit) = (s.colors, s.clear, s.orbit);
     s.whole()?;
+    let frame = s.play.frame;
+    s.object.as_mut()?.ready(frame);
     let o = s.object.as_ref()?;
-    let key = Key::Whole { version: s.version, colors, clear, orbit, size };
+    let key = Key::Whole { version: s.version, frame, colors, clear, orbit, size };
     let draw = || {
         let [w, h] = size;
         let Ok(view) = orbit.view(w, h) else { return image(w, h, vec![Color32::TRANSPARENT; w * h]) };
-        let textures = o.textures();
+        let textures = o.textures(frame);
         let hits = o.scene.seen(&textures, &view, [orbit.yaw, orbit.pitch], clear, w, h);
         let look = |h: &impure::raster::Hit| {
             let p = o.scene.of[h.face];

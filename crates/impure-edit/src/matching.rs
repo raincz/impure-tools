@@ -433,7 +433,10 @@ fn picture(ui: &mut Ui, s: &mut State, kind: &str) {
         let below = r.hover_pos().map(&back).and_then(|q| l.checks.as_ref()?.1.hits.get(q.x.floor() as i32, q.y.floor() as i32));
         let clicked = r.clicked().then(|| r.interact_pointer_pos()).flatten().map(file);
         let there = |q: &Vec2| q.x >= 0.0 && q.y >= 0.0 && q.x < w && q.y < h;
-        let color = clicked.filter(there).map(|q| p.image.get(q.x as usize, q.y as usize)).filter(|c| kind == "key" && c[3] > 0);
+        let color = clicked
+            .filter(there)
+            .and_then(|q| Some(p.sheet(s.play.frame)?.get(q.x as usize, q.y as usize)))
+            .filter(|c| kind == "key" && c[3] > 0);
         s.pointing = below.map(|h| (h.face, h.on)).or(s.pointing);
         if let (Some(c), Some(n)) = (color, s.filter) {
             s.done();

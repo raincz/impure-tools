@@ -197,6 +197,98 @@ impl Document {
         Ok(())
     }
 
+    /// More frames after those a picture has. One with a single file begins to move by that: its file is then the first of them.
+    pub fn add_frames(&mut self, picture: usize, files: &[String]) -> Result<()> {
+        let tables = self.pictures()?;
+        let table = tables.get_mut(picture).ok_or_else(|| format!("there is no picture {picture}"))?;
+        let mut first = None;
+        if !table.contains_key("frames") {
+            let file = table.get("file").and_then(|f| f.as_str()).ok_or("only a picture from a file can have more frames")?.to_string();
+            // Frames may change places, so its name can no longer be that of the first one.
+            if !table.contains_key("name") {
+                let name = name_of(table);
+                name_first(table, &name);
+            }
+            table.remove("file");
+            first = Some(file);
+        }
+        for f in first.iter().chain(files) {
+            self.add_to(picture, "frames", &Value::from(f.as_str()).to_string())?;
+        }
+        Ok(())
+    }
+
+    fn frame(&mut self, picture: usize, n: usize) -> Result<&mut Array> {
+        let all = self.list(picture, "frames")?;
+        if n < all.len() { Ok(all) } else { Err(format!("there is no frame {}", n + 1).into()) }
+    }
+
+    /// This one and the next change places.
+    pub fn swap_frames(&mut self, picture: usize, n: usize) -> Result<()> {
+        let all = self.frame(picture, n + 1)?;
+        let [a, b] = [n, n + 1].map(|i| all.get(i).cloned());
+        let (Some(mut a), Some(mut b)) = (a, b) else { return Ok(()) };
+        // Each line stays as it is written.
+        std::mem::swap(a.decor_mut(), b.decor_mut());
+        all.replace_formatted(n, b);
+        all.replace_formatted(n + 1, a);
+        Ok(())
+    }
+
+    /// Not the last one: then it is the picture that has to go.
+    pub fn remove_frame(&mut self, picture: usize, n: usize) -> Result<()> {
+        let all = self.frame(picture, n)?;
+        if all.len() < 2 {
+            return Err("it is the only frame: remove the picture instead".into());
+        }
+        all.remove(n);
+        Ok(())
+    }
+
+    /// How far it is moved, in pixels to the right and down.
+    pub fn move_frame(&mut self, picture: usize, n: usize, to: [i32; 2]) -> Result<()> {
+        let all = self.frame(picture, n)?;
+        let old = all.get(n).ok_or("no such frame")?;
+        let file = old.as_str().or_else(|| old.as_inline_table()?.get("file")?.as_str()).ok_or("a frame without a file")?;
+        let file = Value::from(file).to_string();
+        let mut new: Value =
+            if to == [0, 0] { file.parse()? } else { format!("{{ file = {file}, at = [{}, {}] }}", to[0], to[1]).parse()? };
+        *new.decor_mut() = old.decor().clone();
+        all.replace_formatted(n, new);
+        Ok(())
+    }
+
+    fn animations(&mut self) -> Result<&mut ArrayOfTables> {
+        let all = self.all.as_table_mut();
+        if !all.contains_key("animation") {
+            all.insert("animation", Item::ArrayOfTables(ArrayOfTables::new()));
+        }
+        all["animation"].as_array_of_tables_mut().ok_or_else(|| "the animations are not written as [[animation]]".into())
+    }
+
+    /// One that plays all frames in their order, until something else is said of it.
+    pub fn add_animation(&mut self, name: &str) -> Result<usize> {
+        let mut new = Table::new();
+        new.insert("name", toml_edit::value(name));
+        new.insert("fps", toml_edit::value(8));
+        new.decor_mut().set_prefix("\n");
+        let all = self.animations()?;
+        all.push(new);
+        Ok(all.len() - 1)
+    }
+
+    pub fn remove_animation(&mut self, n: usize) -> Result<()> {
+        let all = self.animations()?;
+        if n >= all.len() {
+            return Err(format!("there is no animation {n}").into());
+        }
+        all.remove(n);
+        if all.is_empty() {
+            self.all.as_table_mut().remove("animation");
+        }
+        Ok(())
+    }
+
     fn pictures(&mut self) -> Result<&mut ArrayOfTables> {
         self.item(&path!["picture"])?.as_array_of_tables_mut().ok_or_else(|| "the pictures are not written as [[model.picture]]".into())
     }
@@ -219,17 +311,7 @@ impl Document {
         if new.contains_key("name") {
             new["name"] = toml_edit::value(&name);
         } else {
-            // First of all, where one looks for it.
-            let rest: Vec<(String, Item)> = new.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
-            let keys: Vec<_> = rest.iter().map(|(k, _)| new.key(k).cloned()).collect();
-            rest.iter().for_each(|(k, _)| drop(new.remove(k)));
-            new.insert("name", toml_edit::value(&name));
-            for ((k, v), key) in rest.into_iter().zip(keys) {
-                match key {
-                    Some(key) => new.insert_formatted(&key, v),
-                    None => new.insert(&k, v),
-                };
-            }
+            name_first(&mut new, &name);
         }
         if let Some((wide, faces)) = mirrored {
             other_side(&mut new, wide, faces)?;
@@ -509,6 +591,20 @@ impl Document {
         }
         all.iter_mut().for_each(anywhere);
         Ok(())
+    }
+}
+
+/// A name for what has none, before all else, where one looks for it.
+fn name_first(t: &mut Table, name: &str) {
+    let rest: Vec<(String, Item)> = t.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
+    let keys: Vec<_> = rest.iter().map(|(k, _)| t.key(k).cloned()).collect();
+    rest.iter().for_each(|(k, _)| drop(t.remove(k)));
+    t.insert("name", toml_edit::value(name));
+    for ((k, v), key) in rest.into_iter().zip(keys) {
+        match key {
+            Some(key) => t.insert_formatted(&key, v),
+            None => t.insert(&k, v),
+        };
     }
 }
 

@@ -4,7 +4,7 @@ use crate::Result;
 use crate::geometry::Face;
 use crate::image::{Image, save_numbers};
 use crate::model::Model;
-use crate::object::{FORMAT, Impure, Show, VERSION};
+use crate::object::{Animation, FORMAT, Impure, Show, VERSION};
 use crate::relief::nearest;
 use crate::remap::{Remap, Source, Texel, Texture, lost};
 use glam::{Vec2, Vec3, vec2};
@@ -62,7 +62,23 @@ pub fn whole(f: &Face, t: &Texture, edited: Image) -> Image {
 
 /// Into a folder, which is made if it is not there. Files of the same names are written over, others left alone.
 pub fn export(m: &Model, r: &Remap, to: &Path) -> Result<()> {
+    with_frames(m, r, m.frames(), to)
+}
+
+/// `count`: how many frames there are. The model may have fewer.
+fn with_frames(m: &Model, r: &Remap, count: usize, to: &Path) -> Result<()> {
     std::fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
+    // For each face that does, its file in each frame. The same picture is written only once.
+    let mut steps: Vec<Vec<(String, Image)>> = vec![Vec::new(); m.faces.len()];
+    for k in 0..count {
+        for (n, t) in r.frame(m, k).textures.iter().enumerate().filter(|(_, t)| t.same.is_none() && t.moves(m)) {
+            let image = t.image();
+            let old = steps[n].iter().find(|s| s.1 == image).map(|s| s.0.clone());
+            let name = &m.faces[n].name;
+            let file = old.unwrap_or_else(|| if k == 0 { format!("{name}.png") } else { format!("{name}.frame{}.png", k + 1) });
+            steps[n].push((file, image));
+        }
+    }
     let mut faces = Vec::new();
     for (n, (f, t)) in m.faces.iter().zip(&r.textures).enumerate() {
         // One texture for all that have the same.
@@ -78,7 +94,15 @@ pub fn export(m: &Model, r: &Remap, to: &Path) -> Result<()> {
             Source::Patch => PATCH,
         };
         if t.same.is_none() {
-            bled(Image { w, h, px: cut(&t.image().px, t.w, part) }).save(&to.join(file("")))?;
+            let save = |image: &Image, file: &str| bled(Image { w, h, px: cut(&image.px, t.w, part) }).save(&to.join(file));
+            if steps[n].is_empty() {
+                save(&t.image(), &file(""))?;
+            }
+            for (k, (file, image)) in steps[n].iter().enumerate() {
+                if steps[n][..k].iter().all(|s| s.0 != *file) {
+                    save(image, file)?;
+                }
+            }
             let sources: Vec<u8> = t.px.iter().map(source).collect();
             save_numbers(&to.join(file(".source")), w, h, &cut(&sources, t.w, part))?;
             let dense: Vec<u8> = t.px.iter().map(|t| (t.density * 100.0).round().min(255.0) as u8).collect();
@@ -93,6 +117,8 @@ pub fn export(m: &Model, r: &Remap, to: &Path) -> Result<()> {
         faces.push(json!({
             "name": f.name,
             "texture": file(""),
+            // One for each frame. Empty if it is the same in all of them.
+            "frames": steps[t.same.unwrap_or(n)].iter().map(|s| &s.0).collect::<Vec<_>>(),
             "size": [w, h],
             // One of a stack, to be seen from its front only.
             "sheet": f.sheet,
@@ -123,7 +149,7 @@ pub fn export(m: &Model, r: &Remap, to: &Path) -> Result<()> {
 pub fn object(o: &Impure, r: &[Remap], to: &Path, with_mesh: bool) -> Result<()> {
     let folder = |m: &Model| to.join(&m.name);
     for (m, r) in o.models.iter().zip(r) {
-        export(m, r, &folder(m))?;
+        with_frames(m, r, o.frames(), &folder(m))?;
         if with_mesh {
             mesh(m, r, &folder(m))?;
         }
@@ -135,7 +161,12 @@ pub fn object(o: &Impure, r: &[Remap], to: &Path, with_mesh: bool) -> Result<()>
         })
     };
     let models: Vec<&String> = o.models.iter().map(|m| &m.name).collect();
-    let all = json!({ "format": FORMAT, "made_with": VERSION, "name": o.name, "models": models, "shows": o.shows.iter().map(show).collect::<Vec<_>>() });
+    // Numbers as in the file, from 1.
+    let play = |a: &Animation| json!({ "name": a.name, "fps": a.fps, "frames": a.frames.iter().map(|f| f + 1).collect::<Vec<_>>() });
+    let all = json!({
+        "format": FORMAT, "made_with": VERSION, "name": o.name, "models": models, "shows": o.shows.iter().map(show).collect::<Vec<_>>(),
+        "frames": o.frames(), "animations": o.animations.iter().map(play).collect::<Vec<_>>(),
+    });
     write(&to.join("impure.json"), serde_json::to_string_pretty(&all)? + "\n")
 }
 

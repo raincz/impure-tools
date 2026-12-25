@@ -483,8 +483,10 @@ pub fn picture(ui: &mut Ui, s: &mut State) {
             out.push(Change::Put(path!["picture", k].to_vec(), "weight", weight));
         }
     });
+    let moves = spec.contains_key("frames");
+    egui::CollapsingHeader::new("Frames").id_salt(("frames", moves)).default_open(moves).show(ui, |ui| crate::playing::frames(ui, s));
     egui::CollapsingHeader::new("Settings").show(ui, |ui| {
-        table(ui, &path!["picture", k], &spec, &["filters", "file", "name", "shows", "weight"], &mut out);
+        table(ui, &path!["picture", k], &spec, &["filters", "file", "frames", "name", "shows", "weight"], &mut out);
     });
     apply(s, out);
 }

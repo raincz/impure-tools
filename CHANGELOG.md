@@ -2,6 +2,10 @@
 
 The version is that of all three crates together. Before 1.0 the second number goes up when something has to be changed in what uses the library, the third one otherwise. The [format of the files](docs/format.md) has a number of its own, which changes far more rarely; `impure --version` tells both.
 
+## Not released yet
+
+- Pictures with several frames that take turns in the same place, and animations that say in which order and how fast. In the library `Look` has a new field, `frame`, and `Spec`, `Picture` and `Impure` have some as well.
+
 ## 0.1.0, format 1
 
 The first version with a number.

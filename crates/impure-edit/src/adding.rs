@@ -35,7 +35,19 @@ const KINDS: [(Drawn, &str, &str); 6] = [
     (Drawn::Face, "Onto the face", "The whole picture on the whole of the chosen face"),
 ];
 
+/// What several pictures are to each other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum As {
+    Each,
+    /// They take turns: one picture with as many frames.
+    Frames,
+    /// The same, after those the chosen picture has.
+    More,
+}
+
 pub struct Adding {
+    /// What becomes of them.
+    are: As,
     /// The folder one is in.
     dir: PathBuf,
     /// As somebody types it.
@@ -60,9 +72,14 @@ impl Adding {
         Adding::at(s.browsed.clone().unwrap_or_else(|| whole(&s.art())), Vec::new())
     }
 
+    /// The same, for more frames of the chosen picture.
+    pub fn frames(s: &State) -> Adding {
+        Adding { are: As::More, ..Adding::new(s) }
+    }
+
     fn at(dir: PathBuf, chosen: Vec<PathBuf>) -> Adding {
         let typed = dir.display().to_string();
-        Adding { dir, typed, there: None, search: String::new(), chosen, drawn: Drawn::Plane, small: HashMap::new() }
+        Adding { are: As::Each, dir, typed, there: None, search: String::new(), chosen, drawn: Drawn::Plane, small: HashMap::new() }
     }
 
     fn go(&mut self, to: PathBuf) {
@@ -118,7 +135,9 @@ pub fn content(i: &Image) -> [usize; 4] {
 
 pub fn show(ctx: &egui::Context, s: &mut State) {
     // Dropped on the window: chosen already.
-    let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| whole(f.path())).collect());
+    let mut dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| whole(f.path())).collect());
+    // Nobody said in which order; so that 2 comes before 10.
+    dropped.sort_by_key(|f| (f.as_os_str().len(), f.clone()));
     if let Some(dir) = dropped.first().and_then(|f| f.parent()).filter(|_| s.loaded.is_some()) {
         s.adding = Some(Adding::at(dir.into(), dropped.clone()));
     }
@@ -129,6 +148,11 @@ pub fn show(ctx: &egui::Context, s: &mut State) {
         a.drawn = Drawn::Plane;
     }
     let face = l.model.faces[s.face].name.clone();
+    // Not to one that is made here.
+    let chosen = l.model.pictures.get(s.picture).filter(|p| p.file.is_some()).map(|p| p.name.clone());
+    if chosen.is_none() && a.are == As::More {
+        a.are = As::Frames;
+    }
     let there = a.there.take().unwrap_or_else(|| look(&a.dir));
     let (mut open, mut add, mut go) = (true, false, None);
     egui::Window::new("Add pictures")
@@ -168,17 +192,32 @@ pub fn show(ctx: &egui::Context, s: &mut State) {
                     1..=6 => RichText::new(names.join(", ")).strong(),
                     n => RichText::new(format!("{n} pictures")).strong(),
                 });
-                ui.horizontal_wrapped(|ui| {
-                    ui.weak("put on as");
-                    for (kind, name, what) in KINDS {
-                        // Never broken: rather all of it on the next line.
-                        let button = egui::Button::selectable(a.drawn == kind, name).wrap_mode(egui::TextWrapMode::Extend);
-                        if ui.add_enabled(some || kind != Drawn::Alike, button).on_hover_text(what).clicked() {
-                            a.drawn = kind;
+                if names.len() > 1 || a.are == As::More {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.weak("they are");
+                        ui.selectable_value(&mut a.are, As::Each, "Different pictures");
+                        ui.selectable_value(&mut a.are, As::Frames, "Frames of one")
+                            .on_hover_text("They take turns, in the order they were clicked");
+                        if let Some(name) = &chosen {
+                            ui.selectable_value(&mut a.are, As::More, format!("More frames of {name}"));
                         }
-                    }
+                    });
+                }
+                let more = a.are == As::More;
+                ui.add_enabled_ui(!more, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.weak("put on as");
+                        for (kind, name, what) in KINDS {
+                            // Never broken: rather all of it on the next line.
+                            let button = egui::Button::selectable(a.drawn == kind, name).wrap_mode(egui::TextWrapMode::Extend);
+                            if ui.add_enabled(some || kind != Drawn::Alike, button).on_hover_text(what).clicked() {
+                                a.drawn = kind;
+                            }
+                        }
+                    })
                 });
                 ui.weak(match a.drawn {
+                    _ if more => "They lie exactly as the frames it has.".to_string(),
                     Drawn::Plane => "It begins before the side of the model you look at.".to_string(),
                     Drawn::Face => format!("On the whole of {face}, and on nothing else."),
                     _ => format!("It begins about where {face} is, and lands on all that it sees. Points say better where it belongs."),
@@ -221,12 +260,26 @@ pub fn show(ctx: &egui::Context, s: &mut State) {
     }
     let art = s.art();
     let mut wrong = Vec::new();
-    for file in std::mem::take(&mut a.chosen) {
-        match Image::load(&file) {
-            Ok(image) => put(s, &from_there(&art, &file), &image, a.drawn),
-            Err(e) => {
-                wrong.push(e.to_string());
-                a.chosen.push(file);
+    if a.are != As::Each && (a.chosen.len() > 1 || a.are == As::More) {
+        // All or none, or their order would not be the one that was meant.
+        let images: Vec<_> = a.chosen.iter().map(|f| Image::load(f)).collect();
+        wrong.extend(images.iter().filter_map(|i| i.as_ref().err().map(|e| e.to_string())));
+        if wrong.is_empty() {
+            let files: Vec<PathBuf> = a.chosen.iter().map(|f| from_there(&art, f)).collect();
+            match images.into_iter().next() {
+                Some(Ok(first)) if a.are == As::Frames => put_frames(s, &files, &first, a.drawn),
+                _ => more_frames(s, &files),
+            }
+            a.chosen.clear();
+        }
+    } else {
+        for file in std::mem::take(&mut a.chosen) {
+            match Image::load(&file) {
+                Ok(image) => put(s, &from_there(&art, &file), &image, a.drawn),
+                Err(e) => {
+                    wrong.push(e.to_string());
+                    a.chosen.push(file);
+                }
             }
         }
     }
@@ -269,6 +322,26 @@ fn thumb(
     r.on_hover_text(file.display().to_string()).clicked()
 }
 
+/// Paths in a model have the same strokes everywhere.
+fn written(file: &Path) -> String {
+    file.to_string_lossy().replace('\\', "/")
+}
+
+fn more_frames(s: &mut State, files: &[PathBuf]) {
+    let (k, files) = (s.picture, files.iter().map(|f| written(f)).collect::<Vec<_>>());
+    s.done();
+    s.edit("add frames", |d| d.add_frames(k, &files));
+}
+
+/// One picture that has all of these, one after the other. `first`: what is in the first of them.
+fn put_frames(s: &mut State, files: &[PathBuf], first: &Image, drawn: Drawn) {
+    let before = s.loaded.as_ref().map_or(0, |l| l.model.pictures.len());
+    put(s, &files[0], first, drawn);
+    if s.loaded.as_ref().is_some_and(|l| l.model.pictures.len() > before) {
+        more_frames(s, &files[1..]);
+    }
+}
+
 /// Into the model, chosen, and beside it for the first anchors.
 pub fn put(s: &mut State, file: &Path, image: &Image, drawn: Drawn) {
     let Some(l) = &s.loaded else { return };
@@ -285,8 +358,7 @@ pub fn put(s: &mut State, file: &Path, image: &Image, drawn: Drawn) {
         }
         None => begin(l, s.face, &s.orbit, image, drawn),
     };
-    // Paths in a model have the same strokes everywhere.
-    let path = file.to_string_lossy().replace('\\', "/");
+    let path = written(file);
     s.done();
     s.edit("add picture", |d| d.add_picture(&format!("{said}file = {path:?}\n{how}")).map(|_| ()));
     if s.loaded.as_ref().is_some_and(|l| l.model.pictures.len() > last) {

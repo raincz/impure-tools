@@ -109,6 +109,8 @@ pub struct PictureSpec {
     /// The file's name without its ending, if there is none.
     pub name: Option<String>,
     pub file: Option<PathBuf>,
+    /// Instead of a file: several, one for each step of an [animation](crate::object::Animation). All else that is said holds for each.
+    pub frames: Option<Vec<FrameSpec>>,
     /// Instead of a file: a picture that is made here. It is known as made up wherever it is used.
     pub make: Option<Make>,
     pub projection: Projection,
@@ -135,6 +137,78 @@ pub struct PictureSpec {
     /// Not used at all.
     #[serde(default)]
     pub off: bool,
+}
+
+/// One picture of several that take turns in the same place.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum FrameSpec {
+    File(PathBuf),
+    /// One that was cut out smaller, or is a little off: `at` is where its upper left corner belongs, in pixels.
+    Moved(MovedSpec),
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MovedSpec {
+    pub file: PathBuf,
+    #[serde(default)]
+    pub at: [i32; 2],
+}
+
+impl FrameSpec {
+    fn parts(&self) -> (&Path, [i32; 2]) {
+        match self {
+            FrameSpec::File(f) => (f, [0, 0]),
+            FrameSpec::Moved(m) => (&m.file, m.at),
+        }
+    }
+}
+
+/// Ready to be used: as large as all others of its picture, and in its place.
+#[derive(Debug, Clone)]
+pub struct Frame {
+    pub file: PathBuf,
+    pub image: Image,
+}
+
+/// All of them on sheets of one size, which begins at 0, 0. It is as large as the largest of them, and larger only if something would be cut
+/// off: or moving one a little would change how all of them lie on the model.
+fn frames(specs: &[FrameSpec], picture: &mut impl FnMut(&Path) -> Result<Image>) -> Result<Vec<Frame>> {
+    let read = |s: &FrameSpec| {
+        let (file, at) = s.parts();
+        // Far more than any picture is large, and far less than what no longer can be added.
+        if at.iter().any(|v| v.abs() > 16384) {
+            return Err(format!("{}: it cannot be moved that far", file.display()).into());
+        }
+        Ok((file.to_path_buf(), at, picture(file)?))
+    };
+    let all = specs.iter().map(read).collect::<Result<Vec<_>>>()?;
+    let end =
+        |m: &Image, i: usize| (0..m.px.len()).filter(|&k| m.px[k][3] > 0).map(|k| [k % m.w, k / m.w][i] as i32 + 1).max().unwrap_or(0);
+    let most = |i: usize| all.iter().map(|(_, at, m)| (at[i] + end(m, i)).max([m.w, m.h][i] as i32)).max().unwrap_or(1).max(1) as usize;
+    let (w, h) = (most(0), most(1));
+    let put = |(file, [x, y], m): (PathBuf, [i32; 2], Image)| {
+        if [x, y] == [0, 0] && (m.w, m.h) == (w, h) {
+            return Frame { file, image: m };
+        }
+        let of = |v: usize, by: i32, most: usize| usize::try_from(v as i32 - by).ok().filter(|&v| v < most);
+        let image = Image::from_fn(w, h, |px, py| match (of(px, x, m.w), of(py, y, m.h)) {
+            (Some(x), Some(y)) => m.get(x, y),
+            _ => [0; 4],
+        });
+        Frame { file, image }
+    };
+    Ok(all.into_iter().map(put).collect())
+}
+
+/// Each pixel from the first of them that has it.
+fn together(frames: &[Frame]) -> Image {
+    let mut all = frames[0].image.clone();
+    for (i, c) in all.px.iter_mut().enumerate().filter(|(_, c)| c[3] == 0) {
+        *c = frames.iter().map(|f| f.image.px[i]).find(|c| c[3] > 0).unwrap_or(*c);
+    }
+    all
 }
 
 /// A point, or a line by its two ends and all corners between them.
@@ -207,9 +281,12 @@ pub struct PatchSpec {
 
 pub struct Picture {
     pub name: String,
-    /// None if it is made here.
+    /// None if it is made here. Of several frames the first.
     pub file: Option<PathBuf>,
+    /// Of several frames all together, each pixel from the first that has it: how the picture lies on the model is the same for all.
     pub image: Image,
+    /// Empty if it stands still. Then it is there all the time; otherwise only as long as it has frames.
+    pub frames: Vec<Frame>,
     pub view: View,
     pub filters: Chain,
     pub piece: bool,
@@ -236,7 +313,29 @@ impl Picture {
     /// The pixel of the file that ends up at a place of the filtered picture, and its colour there; see-through if nothing is there. None
     /// where nothing is known. Some filters are for some faces only.
     pub fn look(&self, face: Option<usize>, p: Vec2) -> Option<([usize; 2], Rgba)> {
-        self.filters.look(&self.image, face, p).filter(|(_, c)| c[3] > 0 || !self.piece)
+        let found = if self.frames.is_empty() {
+            self.filters.look(&self.image, face, p)
+        } else {
+            // Only after the filters one knows what is see-through.
+            self.filters.look_first(&self.frames.iter().map(|f| &f.image).collect::<Vec<_>>(), face, p)
+        };
+        found.filter(|(_, c)| c[3] > 0 || !self.piece)
+    }
+
+    /// Its colour at a place of the filtered picture in one of its frames, the first being 0. See-through beyond the last one.
+    pub fn color(&self, frame: usize, face: Option<usize>, p: Vec2) -> Rgba {
+        self.sheet(frame).and_then(|i| self.filters.look(i, face, p)).map_or([0; 4], |l| l.1)
+    }
+
+    /// The file's own pixels in one of its frames. None beyond the last one.
+    pub fn sheet(&self, frame: usize) -> Option<&Image> {
+        if self.frames.is_empty() { Some(&self.image) } else { self.frames.get(frame).map(|f| &f.image) }
+    }
+
+    /// All files it is from.
+    pub fn files(&self) -> impl Iterator<Item = &PathBuf> {
+        let one = self.file.iter().filter(|_| self.frames.is_empty());
+        one.chain(self.frames.iter().map(|f| &f.file))
     }
 
     /// Where in the file a place of the filtered picture is from.
@@ -355,9 +454,19 @@ pub struct Model {
 }
 
 impl Model {
+    /// How many frames it has: as many as that of its pictures with the most, or 1 if all stand still.
+    pub fn frames(&self) -> usize {
+        self.pictures.iter().filter(|p| !p.off).map(|p| p.frames.len()).max().unwrap_or(0).max(1)
+    }
+
     /// Out of what a file says about one of its models.
     pub fn of(t: toml::Table, picture: impl FnMut(&Path) -> Result<Image>) -> Result<Model> {
         Model::new(t.try_into::<Spec>().map_err(|e| e.message().to_string())?, picture)
+    }
+
+    /// Whether any of its pictures has frames.
+    pub fn moves(&self) -> bool {
+        self.pictures.iter().any(|p| !p.off && !p.frames.is_empty())
     }
 
     pub fn new(spec: Spec, mut picture: impl FnMut(&Path) -> Result<Image>) -> Result<Model> {
@@ -367,14 +476,19 @@ impl Model {
         let mut pictures: Vec<Picture> = Vec::new();
         for p in spec.pictures {
             let stem = p.file.as_deref().and_then(Path::file_stem).map(|f| f.to_string_lossy().into_owned());
-            let name = p.name.clone().or(stem).ok_or("a picture that is made here needs a name")?;
+            let name = p.name.clone().or(stem).ok_or("a picture that is made here, or has frames, needs a name")?;
             if pictures.iter().any(|q| q.name == name) {
                 return Err(format!("two pictures are called {name}").into());
             }
-            let image = match (&p.file, &p.make) {
-                (Some(f), None) => picture(f)?,
-                (None, Some(m)) => m.image().map_err(|e| format!("picture {name}: {e}"))?,
-                _ => return Err(format!("picture {name}: either a file, or make").into()),
+            let mut moving = Vec::new();
+            let image = match (&p.file, &p.frames, &p.make) {
+                (Some(f), None, None) => picture(f)?,
+                (None, Some(f), None) if !f.is_empty() => {
+                    moving = frames(f, &mut picture).map_err(|e| format!("picture {name}: {e}"))?;
+                    together(&moving)
+                }
+                (None, None, Some(m)) => m.image().map_err(|e| format!("picture {name}: {e}"))?,
+                _ => return Err(format!("picture {name}: either a file, or frames, or make").into()),
             };
             let view = view_of(&p, &faces, spec.tall, [image.w, image.h]).map_err(|e| format!("picture {name}: {e}"))?;
             if !(p.weight >= 0.0 && p.weight.is_finite()) {
@@ -392,8 +506,9 @@ impl Model {
             filters.anchor(&pulls, image.w as f32);
             pictures.push(Picture {
                 name,
-                file: p.file,
+                file: p.file.or(moving.first().map(|f| f.file.clone())),
                 image,
+                frames: moving,
                 view,
                 filters,
                 piece: p.piece,

@@ -6,7 +6,7 @@ use impure::geometry::Face;
 use impure::glam::{Vec2, Vec3, vec3};
 use impure::image::Image;
 use impure::model::Model;
-use impure::object::{self, Scene, Show};
+use impure::object::{self, Animation, Scene, Show};
 use impure::projection::{Projection, View};
 use impure::remap::{Remap, Sight, lost, remap};
 use std::collections::HashMap;
@@ -62,6 +62,39 @@ impl Matching {
     }
 }
 
+/// What is played, and which frame is shown now.
+#[derive(Default)]
+pub struct Play {
+    pub on: bool,
+    /// By its number.
+    pub animation: usize,
+    /// Since it began.
+    pub seconds: f32,
+    /// The first one is 0.
+    pub frame: usize,
+}
+
+/// The textures in each frame, made when somebody wants to see them.
+#[derive(Default)]
+pub struct Frames(Vec<Option<Remap>>);
+
+impl Frames {
+    fn ready(&mut self, m: &Model, all: &Remap, frame: usize) {
+        if !m.moves() {
+            return;
+        }
+        if self.0.len() <= frame {
+            self.0.resize_with(frame + 1, || None);
+        }
+        self.0[frame].get_or_insert_with(|| all.frame(m, frame));
+    }
+
+    /// What stands still is always the same.
+    fn get<'a>(&'a self, all: &'a Remap, frame: usize) -> &'a Remap {
+        self.0.get(frame).and_then(Option::as_ref).unwrap_or(all)
+    }
+}
+
 /// Something is being dragged on a face.
 pub struct Drag {
     pub picture: usize,
@@ -76,7 +109,9 @@ pub struct Drag {
 pub struct Loaded {
     pub model: Model,
     pub sight: Sight,
+    /// All frames together, if there are several.
     pub remap: Remap,
+    frames: Frames,
     /// How much is lost of each picture on the face with this number.
     pub lost: Option<(usize, Vec<f32>)>,
     /// Of the chosen picture: with all pictures, and without itself, if somebody wants to know.
@@ -125,19 +160,26 @@ impl Orbit {
     }
 }
 
+type Made = (Model, Remap, Frames);
+
 /// All models of the file, wired together. Those that cannot be built yet are left out.
 pub struct Object {
     version: usize,
     /// Which of them were read with these pictures.
     art: usize,
-    models: Vec<(toml::Table, Option<(Model, Remap)>)>,
+    models: Vec<(toml::Table, Option<Made>)>,
     pub scene: Scene,
 }
 
 impl Object {
-    /// The textures of each model.
-    pub fn textures(&self) -> Vec<&[impure::remap::Texture]> {
-        self.models.iter().map(|m| m.1.as_ref().map_or(&[][..], |m| &m.1.textures)).collect()
+    /// Before that frame is looked at.
+    pub fn ready(&mut self, frame: usize) {
+        self.models.iter_mut().filter_map(|m| m.1.as_mut()).for_each(|(m, all, each)| each.ready(m, all, frame));
+    }
+
+    /// The textures of each model in that frame.
+    pub fn textures(&self, frame: usize) -> Vec<&[impure::remap::Texture]> {
+        self.models.iter().map(|m| m.1.as_ref().map_or(&[][..], |(_, all, each)| &each.get(all, frame).textures)).collect()
     }
 }
 
@@ -158,6 +200,10 @@ pub struct State {
     pub whole: bool,
     pub show: usize,
     pub object: Option<Object>,
+    /// What can be played, and how many frames the picture with the most has.
+    pub animations: Vec<Animation>,
+    pub count: usize,
+    pub play: Play,
     /// As it was when last read or saved.
     saved: String,
     undo: Vec<String>,
@@ -235,6 +281,9 @@ impl State {
             whole: false,
             show: 0,
             object: None,
+            animations: Vec::new(),
+            count: 0,
+            play: Play::default(),
             saved: String::new(),
             undo: Vec::new(),
             redo: Vec::new(),
@@ -322,10 +371,16 @@ impl State {
     fn build(&mut self) {
         let read = || -> impure::Result<_> {
             let t = object::read(&self.text).map_err(|e| format!("{}: {e}", self.file.display()))?;
-            Ok((object::models(&t)?, object::shows(&t)?, t))
+            let own = object::models(&t)?;
+            let count = own.iter().flat_map(|m| m.1.get("picture")?.as_array()).flatten().filter_map(|p| p.get("frames")?.as_array());
+            let count = count.map(Vec::len).max().unwrap_or(0);
+            Ok((own, object::shows(&t)?, (object::animations(&t, count)?, count), t))
         };
         match read() {
-            Ok((own, shows, t)) => {
+            Ok((own, shows, (animations, count), t)) => {
+                (self.animations, self.count) = (animations, count);
+                self.play.animation = self.play.animation.min(self.animations.len().saturating_sub(1));
+                self.play.frame = self.play.frame.min(count.saturating_sub(1));
                 self.names = own.iter().map(|m| m.0.clone()).collect();
                 self.model = self.model.min(own.len().saturating_sub(1));
                 self.show = self.show.min(shows.len().saturating_sub(1));
@@ -369,7 +424,7 @@ impl State {
                         self.pointed = None;
                     }
                 }
-                self.loaded = Some(Loaded { model, sight, remap, lost: None, checks: None });
+                self.loaded = Some(Loaded { model, sight, remap, frames: Frames::default(), lost: None, checks: None });
                 self.error = None;
                 self.version += 1;
             }
@@ -433,7 +488,7 @@ impl State {
             };
             let made = Model::of(t.clone(), load).ok().map(|m| {
                 let r = remap(&m, None);
-                (m, r)
+                (m, r, Frames::default())
             });
             models.push((t, made));
         }
@@ -452,8 +507,7 @@ impl State {
     fn now(&self) -> Vec<Option<SystemTime>> {
         let art = self.art.as_deref().or(self.file.parent()).unwrap_or(Path::new(""));
         let m = self.loaded.iter().map(|l| &l.model);
-        let files =
-            m.flat_map(|m| m.pictures.iter().filter_map(|p| p.file.as_ref()).chain(m.patches.iter().map(|p| &p.file))).map(|f| art.join(f));
+        let files = m.flat_map(|m| m.pictures.iter().flat_map(|p| p.files()).chain(m.patches.iter().map(|p| &p.file))).map(|f| art.join(f));
         // Those of the other models as well.
         let mut others: Vec<PathBuf> = self.images.keys().map(|f| art.join(f)).collect();
         others.sort();
@@ -600,6 +654,33 @@ impl State {
         self.read();
     }
 
+    /// To the frame that is to be seen now, so much later than last time.
+    pub fn advance(&mut self, seconds: f32) {
+        if self.count == 0 {
+            (self.play.on, self.play.frame) = (false, 0);
+        }
+        if self.play.on
+            && let Some(a) = self.animations.get(self.play.animation)
+        {
+            self.play.seconds += seconds;
+            self.play.frame = a.at(self.play.seconds).unwrap_or(0);
+        }
+    }
+
+    /// The model that is being worked on, with its textures in the frame that is shown now, and which one that is: 0 if nothing moves.
+    pub fn shown(&mut self) -> Option<(&Loaded, usize)> {
+        let l = self.loaded.as_mut()?;
+        let frame = if l.model.moves() { self.play.frame } else { 0 };
+        // Only here: a button may have changed it a moment ago.
+        l.frames.ready(&l.model, &l.remap, frame);
+        Some((l, frame))
+    }
+
+    /// Stop, and go on to another frame: one of the picture's own, whatever is played.
+    pub fn stop_at(&mut self, frame: usize) {
+        (self.play.on, self.play.frame) = (false, frame);
+    }
+
     /// What kind of filter is being edited.
     pub fn editing(&self) -> Option<String> {
         let f = self.table.get("picture")?.get(self.picture)?.get("filters")?.get(self.filter?)?;
@@ -642,6 +723,11 @@ impl State {
 }
 
 impl Loaded {
+    /// The textures in that frame.
+    pub fn textures(&self, frame: usize) -> &[impure::remap::Texture] {
+        &self.frames.get(&self.remap, frame).textures
+    }
+
     pub fn lost(&mut self, face: usize) {
         if self.lost.as_ref().is_none_or(|l| l.0 != face) {
             self.lost = Some((face, lost(&self.model, &self.remap.textures[face], face)));

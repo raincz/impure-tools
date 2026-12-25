@@ -30,7 +30,23 @@ struct FileSpec {
     #[serde(default)]
     show: Vec<ShowSpec>,
     #[serde(default)]
+    animation: Vec<AnimationSpec>,
+    #[serde(default)]
     model: Vec<Spec>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AnimationSpec {
+    name: String,
+    #[serde(default = "usual_fps")]
+    fps: f32,
+    /// Counted from 1. All in their order if left out.
+    frames: Option<Vec<usize>>,
+}
+
+fn usual_fps() -> f32 {
+    8.0
 }
 
 /// As it is written in a file.
@@ -134,6 +150,46 @@ impl Show {
     }
 }
 
+/// A sequence of frames that is played over and over, by all models of an object in step.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Animation {
+    pub name: String,
+    pub fps: f32,
+    /// The first frame is 0 here. A model that has no such frame shows nothing of its pictures with frames then.
+    pub frames: Vec<usize>,
+}
+
+impl Animation {
+    /// The frame that is shown after so many seconds. None if there is none at all.
+    pub fn at(&self, seconds: f32) -> Option<usize> {
+        let step = (f64::from(seconds.max(0.0)) * f64::from(self.fps)) as usize;
+        self.frames.get(step % self.frames.len().max(1)).copied()
+    }
+}
+
+/// What can be played. If nothing is said about that, it is all `frames` there are, one after the other; nothing if there is only one.
+pub fn animations(file: &Table, frames: usize) -> Result<Vec<Animation>> {
+    let all = || (0..frames).collect::<Vec<_>>();
+    let Some(said) = file.get("animation") else {
+        let one = Animation { name: "all".into(), fps: usual_fps(), frames: all() };
+        return Ok(Some(one).filter(|_| frames > 1).into_iter().collect());
+    };
+    let specs: Vec<AnimationSpec> = said.clone().try_into().map_err(|e: toml::de::Error| format!("animation: {}", e.message()))?;
+    let mut out: Vec<Animation> = Vec::new();
+    for s in specs {
+        if out.iter().any(|a| a.name == s.name) {
+            return Err(format!("two animations are called {}", s.name).into());
+        }
+        if !(s.fps > 0.0 && s.fps.is_finite()) {
+            return Err(format!("animation {}: fps must be more than 0", s.name).into());
+        }
+        let numbers = s.frames.map(|f| f.into_iter().map(|n| n.checked_sub(1)).collect::<Option<Vec<_>>>());
+        let frames = numbers.unwrap_or_else(|| Some(all())).ok_or_else(|| format!("animation {}: frames count from 1", s.name))?;
+        out.push(Animation { name: s.name, fps: s.fps, frames });
+    }
+    Ok(out)
+}
+
 /// The format of files that is written here. It counts up only when an older file would be read wrongly or not at all; what is merely added
 /// leaves it as it is. That of the library follows its own [version](VERSION).
 pub const FORMAT: i64 = 1;
@@ -196,9 +252,15 @@ pub struct Impure {
     pub models: Vec<Model>,
     /// Later ones lie on top of earlier ones where both are in the same place; everywhere else the nearer one is seen.
     pub shows: Vec<Show>,
+    pub animations: Vec<Animation>,
 }
 
 impl Impure {
+    /// As many as the model with the most has.
+    pub fn frames(&self) -> usize {
+        self.models.iter().map(Model::frames).max().unwrap_or(1)
+    }
+
     /// `art`: the folder the pictures are in; that of the file itself if None.
     pub fn load(file: &Path, art: Option<&Path>) -> Result<Impure> {
         let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
@@ -216,7 +278,9 @@ impl Impure {
         for (name, t) in own {
             models.push(Model::of(t, &mut picture).map_err(|e| format!("model {name}: {e}"))?);
         }
-        Ok(Impure { name, models, shows })
+        let frames = models.iter().map(Model::frames).max().unwrap_or(1);
+        let animations = animations(&table, frames)?;
+        Ok(Impure { name, models, shows, animations })
     }
 
     pub fn scene(&self) -> Scene {

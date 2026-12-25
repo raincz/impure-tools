@@ -68,6 +68,7 @@ Faces are flat, except linings and those with a `line`, which are bent like a sh
 | | |
 |---|---|
 | `file`, `name` | the name is the file's without its ending if left out |
+| `frames` | instead of `file`, several that take turns: [below](#several-frames). It then needs a `name` |
 | `make` | instead of `file`, a picture made here: [below](#pictures-that-are-made) |
 | `projection` | below |
 | `turn`, `at` | where the model stands in this picture: first turned, then moved. One picture from each side is one projection with four values of `turn` |
@@ -143,6 +144,43 @@ They work from the first to the last, each on what the one before made, and plac
 | `key` | `color`, `near`: see-through where it is of this colour, or so near to it |
 
 A **stretch** moves a `line` with two ends square to itself, `by` so many pixels: to the right hand of who goes along it, so down for a line from left to right. What is beside it gives way as far as `reach` says, on the side it comes from and on the side it goes to. A far reach stretches much a little, a near one little and much. It has to be longer than the move, or the picture would be folded over. Beyond its ends it comes to nothing within `fade` pixels (8). `soft = true`: most of it beside the line and hardly any at the end of its reach.
+
+## Several frames
+
+    [[animation]]
+    name = "walk"
+    fps = 8
+    frames = [1, 2, 3, 2]
+
+    [[model]]
+    name = "front"
+    ...
+    [[model.picture]]
+    name = "front"
+    frames = [
+        "walk-1.png",
+        "walk-2.png",
+        { file = "walk-3.png", at = [3, 0] },
+    ]
+    projection = { kind = "flat", pixels = 80, origin = [80, 100] }
+
+A picture may have several files that take turns in the same place ([sample](../samples/torch.toml)). All that is said of it, its projection, filters and anchors, is said once and holds for each. They are taken to be of the same size and to lie in the same way. One that was cut out smaller to save space, or is a little off, says how far it is moved, `at` so many pixels to the right and down; there is nothing else to align. They all lie on a sheet as large as the largest file, which grows to the right and down if something would be cut off. What is moved beyond its left or upper edge is lost.
+
+**A phase without a picture is empty.** Nothing checks that all pictures and models have the same number of frames, or files the same size, as one sees that, and it is so for a while whenever frames are added or change places. A picture with only a `file` or `make` stands still and is always there.
+
+| `[[animation]]` | |
+|---|---|
+| `name` | for the game to choose by |
+| `fps` | 8 if left out |
+| `frames` | which ones, one after the other, counted from 1; then it begins again. The same number twice in a row holds it for longer. All in their order if left out |
+
+It is said once for the whole file, so that all models keep in step: a figure that is drawn from eight sides goes on walking when one passes from one side to the next. Without any all frames are played in their order. Timing that is left to chance is for the game.
+
+**How the frames lie on the model is worked out for all of them together**: a pixel counts as there if it is in any of them. So it is the same picture that gives a texel in every frame, and only the colour changes. Where a frame has nothing one sees the best picture that stands still, such as the wall behind a flame, or else nothing. A [patch](#modelpatch-by-hand) lies on all frames, and what is below it stands still. `fill` takes what is filled along with each frame.
+
+In the editor there is a line for playing above everything else as soon as something moves; space does the same as *Play*. *Frames*, at the chosen picture, has them in their order, to be moved up and down, taken out, and shifted by pulling at x and y. While it stands still, *File* shows the other frames faintly behind the chosen one. *Add pictures* makes several files into frames of one picture, or into more frames of the chosen one. On the command line `look` has `--frame N`.
+
+In the library, `Animation::at` says which frame there is after so many seconds, and `Remap::frame` gives the textures in it.
 
 ## `[[model.face]]`: wishes
 
@@ -246,4 +284,4 @@ Sheets are seen from their front only. When to show something else instead is fo
 
 ## What comes out
 
-`impure export` writes `impure.json`, with what is shown from where, and each model into a folder of its own. In there is for each face `NAME.png`, `NAME.source.png` (0 open, 1 and up the pictures in the order of `model.json`, 253 filled, 254 by hand, 255 not on the face), `NAME.density.png` (100 is one pixel to a texel), and `model.json` with all numbers, among them `lost`: how much of what a picture has there found no texel. Of a sheet only the part with something on it is written, and `corners` are those of that part; `part_of` says where it is in the whole. `impure patch` takes it as it was written. `--mesh` adds `model.obj`. See-through pixels have the colour of the nearest one that is there, so that smoothed edges stay clean.
+`impure export` writes `impure.json`, with what is shown from where, and each model into a folder of its own. In there is for each face `NAME.png`, `NAME.source.png` (0 open, 1 and up the pictures in the order of `model.json`, 253 filled, 254 by hand, 255 not on the face), `NAME.density.png` (100 is one pixel to a texel), and `model.json` with all numbers, among them `lost`: how much of what a picture has there found no texel. Of a sheet only the part with something on it is written, and `corners` are those of that part; `part_of` says where it is in the whole. Of a face that moves `NAME.png` is the first frame and the others are `NAME.frame2.png` and so on; one that looks like an earlier one is not written again. `frames` in `model.json` has the file for each frame, and is empty for a face that stands still; `impure.json` has the `animations` and how many frames there are. `impure patch` takes it as it was written. `--mesh` adds `model.obj`. See-through pixels have the colour of the nearest one that is there, so that smoothed edges stay clean.
