@@ -12,11 +12,11 @@ It knows no game. Any game's converter can use it, for faux 3D as well as for is
 
 A file that does not exist yet begins a new model. Try the sample first: `cargo run --release -p impure-view -- samples/cottage.toml`
 
-    cargo run --release -p impure-view -- MODEL.toml --art FOLDER       # look at a model and change it
-    cargo run --release -p impure-cli -- show MODEL.toml --art FOLDER   # what each picture gives to each face
-    cargo run --release -p impure-cli -- export MODEL.toml OUT --art FOLDER --mesh
+    cargo run --release -p impure-view -- MODEL.toml       # look at a model and change it
+    cargo run --release -p impure-cli -- show MODEL.toml   # what each picture gives to each face
+    cargo run --release -p impure-cli -- export MODEL.toml OUT --mesh
 
-`impure-cli` can also draw a model back through its pictures (`redraw`), find a number of the shape that fits best (`vary`) and take what was painted by hand out of an exported texture (`patch`). `--art` is the folder with the pictures.
+`impure-cli` can also draw a model back through its pictures (`redraw`), find a number of the shape that fits best (`vary`) and take what was painted by hand out of an exported texture (`patch`). Pictures are found from where the model is.
 
 - [docs/format.md](docs/format.md): the file that describes a model.
 - [docs/design.md](docs/design.md): the idea, how it works, what comes next.

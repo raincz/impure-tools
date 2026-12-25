@@ -4,7 +4,7 @@ One TOML file says everything about a model: its shape, its pictures, how each w
 
 Not settled yet; it will change as more is built with it.
 
-A new model: give the viewer the name of a file that does not exist yet, and choose a shape. *Add picture* takes one from the folder of the pictures, or drop a file on the window; it then floats beside the model, before the side you look at, and is drawn from there onto all it meets. More shapes are under *Shape*. A picture is taken out again with the x beside it, and its file stays. Nothing is written before it is saved.
+A new model: give the viewer the name of a file that does not exist yet, and choose a shape. *Add picture* takes one or several from any folder, beginning where the model is, or drop files on the window; it then floats beside the model, before the side you look at, and is drawn from there onto all it meets. More shapes are under *Shape*. A picture is taken out again with the x beside it, and its file stays. Nothing is written before it is saved.
 
 **Changing a filter.** Click it in the list. Its picture is then shown large beside the model, all other filters as they are, with what this one has to pull at. *Back* or Esc leads to the whole model again.
 
@@ -13,7 +13,7 @@ A new model: give the viewer the name of a file that does not exist yet, and cho
 A picture is never tied to a face. It lands on what is before it, unless `shows` says which faces it may be on.
 
 **Space**: x to the right, y up, z towards who looks at the front. A unit is what you like, such as a square of the game's map.
-**Pictures**: places are in pixels from the upper left corner. PNG files, looked for in the folder given with `--art`, or else beside the model.
+**Pictures**: places are in pixels from the upper left corner. PNG files; a path begins where the model is, such as `../art/wall.png`. If they were moved, `--art FOLDER` says where paths begin instead.
 
 | At the top | |
 |---|---|

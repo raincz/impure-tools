@@ -196,13 +196,10 @@ fn pictures(ui: &mut Ui, s: &mut State) {
     // As wide as it is, also with little in it.
     ui.set_min_width(ui.available_width());
     let before = s.picture;
-    let mut asked = None;
+    let (mut asked, mut add) = (None, false);
     let Some(l) = &s.loaded else { return };
     ui.horizontal_wrapped(|ui| {
-        let add = ui.button("Add picture").on_hover_text("From the folder of the pictures; or drop a file on the window").clicked();
-        if add {
-            s.adding = Some(adding::Adding::default());
-        }
+        add = ui.button("Add picture").on_hover_text("From any folder; or drop files on the window").clicked();
         for (i, p) in l.model.pictures.iter().enumerate() {
             let name = if p.off { RichText::new(&p.name).strikethrough() } else { RichText::new(&p.name) };
             swatch(ui, color_of(i));
@@ -221,6 +218,10 @@ fn pictures(ui: &mut Ui, s: &mut State) {
             }
         }
     });
+    if add {
+        let new = adding::Adding::new(s);
+        s.adding = Some(new);
+    }
     let faces: Vec<String> = l.model.faces.iter().map(|f| f.name.clone()).collect();
     if let Some((i, what)) = asked {
         let wide = l.model.pictures[i].image.w as f64;

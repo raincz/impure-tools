@@ -17,11 +17,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const USAGE: &str = "\
-usage: impure-view MODEL.toml [--art FOLDER] [--size WxH] [--shot OUT.png [--click X,Y | --drag X,Y,X,Y]... [--point X,Y]]
+usage: impure-view MODEL.toml [--size WxH] [--art FOLDER] [--shot OUT.png [--click X,Y | --drag X,Y,X,Y]... [--point X,Y]]
 
 If there is no such file yet, a new model begins.
 
---art: the folder the pictures are in; without it, that of the model
+--art: only for a model whose pictures were moved: where its paths begin, instead of where it is itself
 --shot: write what the window shows to a file and end; --click and --drag: after these, in their order; --point: with the mouse there";
 
 type Shot = Arc<Mutex<Option<Arc<egui::ColorImage>>>>;

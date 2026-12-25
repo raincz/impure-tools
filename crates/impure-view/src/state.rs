@@ -163,6 +163,8 @@ pub struct State {
     pub content: Option<(usize, usize, [usize; 4])>,
     /// The file is not there yet.
     pub new: bool,
+    /// The folder pictures were last chosen from.
+    pub browsed: Option<PathBuf>,
     /// Choosing a picture to add.
     pub adding: Option<crate::adding::Adding>,
     /// What the mouse was on in the last frame, and what it is on in this one: a face, and the place on it.
@@ -209,6 +211,7 @@ impl State {
             turning: None,
             content: None,
             new: false,
+            browsed: None,
             adding: None,
             pointed: None,
             pointing: None,

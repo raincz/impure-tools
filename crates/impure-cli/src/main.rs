@@ -25,7 +25,7 @@ usage: impure COMMAND MODEL.toml ... [--art FOLDER]
                                       put into the model by hand; --turned: the near end is on the right
   patch MODEL FACE EDITED.png OUT.png what was changed by hand in an exported texture, as a patch
 
---art: the folder the pictures are in; without it, that of the model";
+--art: only for a model whose pictures were moved: where its paths begin, instead of where it is itself";
 
 fn main() -> std::process::ExitCode {
     match run() {

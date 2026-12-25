@@ -124,7 +124,7 @@ Plain data. How a renderer shows it is not our business, but [lessons.md](lesson
 
 ## The model file
 
-One readable file per thing, and the only truth: a text editor changes it and the viewer shows it at once; later the viewer changes it too. Paths to pictures are relative to a folder given from outside, so models can be published and art cannot. See [format.md](format.md).
+One readable file per thing, and the only truth: a text editor changes it and the viewer shows it at once; later the viewer changes it too. Paths to pictures begin where the model is, or in a folder given from outside, so models can be published where art cannot. See [format.md](format.md).
 
 ## Shapes
 
