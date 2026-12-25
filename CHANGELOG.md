@@ -6,6 +6,9 @@ The version is that of all three crates together. Before 1.0 the second number g
 
 - Pictures with several frames that take turns in the same place, and animations that say in which order and how fast. In the library `Look` has a new field, `frame`, and `Spec`, `Picture` and `Impure` have some as well.
 
+- `impure export` writes a finished impure, `impure.toml` with its textures, which everything here reads like any other, instead of `impure.json`, `model.json` and pictures of source and density. In the library `export::bake` takes the place of `export` and `object`, and `mesh` takes what was baked.
+- `faces` may say `up` and `sheet`. There may be more than 200 pictures in a model.
+
 ## 0.1.0, format 1
 
 The first version with a number.

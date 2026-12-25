@@ -21,7 +21,8 @@ A file is one object, made of one model or of several that are wired together. I
 export, look from and judge take the whole file as well.
 
   show MODEL                          what each picture gives to each face
-  export MODEL FOLDER [--mesh]        a texture for each face, where it is from, model.json; with --mesh also model.obj
+  export MODEL FOLDER [--mesh]        the finished thing: impure.toml, which all commands read as well, with only faces and a texture for each;
+                                      with --mesh also NAME.obj for each model
   unfold MODEL FACE OUT.png           a face with its neighbours folded flat around it: do lines go on across the edge?
   look MODEL OUT.png [WHAT] [--plain] a picture to work by, enlarged and with a grid whose numbers are those of the file. WHAT:
       from YAW PITCH                    the model from there, in degrees: 0 0 is the front, 90 0 its right, 0 90 from above (30 20)
@@ -100,22 +101,16 @@ fn run() -> Result<()> {
         }
         ["export", file, to] => {
             let (o, to) = (open(file)?, Path::new(to));
-            let count = if o.name.is_none() {
-                let r: Vec<Remap> = o.all.models.iter().map(|m| remap(m, None)).collect();
-                export::object(&o.all, &r, to, mesh)?;
-                r.iter().flat_map(|r| &r.warnings).for_each(|w| eprintln!("{w}"));
-                r.iter().map(|r| r.textures.len()).sum()
-            } else {
-                let m = o.model()?;
-                let r = remap(&m, None);
-                export::export(&m, &r, to)?;
-                if mesh {
-                    export::mesh(&m, &r, to)?;
-                }
-                r.warnings.iter().for_each(|w| eprintln!("{w}"));
-                r.textures.len()
-            };
-            println!("{count} textures in {}", to.display());
+            let o = if o.name.is_none() { o.all } else { Impure::of(o.model()?) };
+            let baked = export::bake(&o)?;
+            // Only what can be loaded again is written.
+            let done = baked.load()?;
+            baked.save(to)?;
+            if mesh {
+                export::mesh(&done, to)?;
+            }
+            baked.notes.iter().for_each(|n| eprintln!("{n}"));
+            println!("{} and {} textures", to.join(export::FILE).display(), baked.pictures.len());
         }
         ["unfold", file, face, out] => {
             let m = load(file)?;

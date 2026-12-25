@@ -177,6 +177,9 @@ pub fn remap(m: &Model, without: Option<usize>) -> Remap {
 
 impl Sight {
     pub fn new(m: &Model) -> Sight {
+        if m.resolved {
+            return Sight { faces: Vec::new() };
+        }
         let seen: Vec<Option<Hits>> = each(&m.pictures, |_, p| {
             // Each sheet is drawn on as if the others were not there, and what is behind them as well.
             (!p.off).then(|| hits_where(&m.faces, &p.view, p.image.w, p.image.h, FINE, |f, _| !m.faces[f].sheet))
@@ -186,6 +189,9 @@ impl Sight {
 
     /// `without`: as if that picture were not there. The textures stay as large as they are with it.
     pub fn remap(&self, m: &Model, without: Option<usize>) -> Remap {
+        if m.resolved {
+            return Remap { textures: each(&m.faces, |n, _| finished(m, n, without)), warnings: Vec::new() };
+        }
         let mut warnings = Vec::new();
         let mut textures: Vec<Texture> = self.faces.iter().enumerate().map(|(n, f)| texture(m, n, f, without, &mut warnings)).collect();
         for n in 0..textures.len() {
@@ -195,6 +201,34 @@ impl Sight {
         }
         Remap { textures, warnings }
     }
+}
+
+/// The texture of a face that has a picture for itself, just as it is.
+fn finished(m: &Model, n: usize, without: Option<usize>) -> Texture {
+    let face = &m.faces[n];
+    let of = m.pictures.iter().position(|p| p.shows.as_ref().is_some_and(|s| s.contains(&n))).filter(|k| Some(*k) != without);
+    let blank = Image::new(1, 1, [0; 4]);
+    let image = of.map_or(&blank, |k| &m.pictures[k].image);
+    let (w, h) = (image.w, image.h);
+    let step = face.size / vec2(w as f32, h as f32);
+    // Of several that share it the one it is called like has it, or else the first.
+    let shared = of.and_then(|k| {
+        let all = m.pictures[k].shows.as_ref()?;
+        all.iter().find(|&&f| m.faces[f].name == m.pictures[k].name).or(all.first()).copied()
+    });
+    let same = shared.filter(|&f| f != n);
+    let texel = |(i, &color): (usize, &Rgba)| match of {
+        Some(k) if color[3] > 0 => Texel { color, source: Source::Picture(k), pixel: [i % w, i / w], density: 1.0, ..NOTHING },
+        _ if face.has(middle(face, w, h, i), step * 0.75) => NOTHING,
+        _ => Texel { source: Source::Outside, ..NOTHING },
+    };
+    let px = image.px.iter().enumerate().map(texel).collect();
+    let mut t = Texture { w, h, px, scores: vec![Score::default(); m.pictures.len()], base: of, same, made_for: made_for(face, w, h) };
+    if let Some(k) = of {
+        let used = t.share(|t| t.source == Source::Picture(k));
+        t.scores[k] = Score { shows: used, worth: used, used, tone: None };
+    }
+    t
 }
 
 /// The same for each of them, on as many threads as there are processors, eight at most.

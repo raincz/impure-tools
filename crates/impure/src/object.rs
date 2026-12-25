@@ -27,6 +27,7 @@ struct FileSpec {
     format: u32,
     name: Option<String>,
     tall: Option<f32>,
+    resolved: Option<bool>,
     #[serde(default)]
     show: Vec<ShowSpec>,
     #[serde(default)]
@@ -233,6 +234,9 @@ pub fn models(file: &Table) -> Result<Vec<(String, Table)>> {
         if let (Some(tall), false) = (file.get("tall"), m.contains_key("tall")) {
             m.insert("tall".into(), tall.clone());
         }
+        if let Some(resolved) = file.get("resolved") {
+            m.insert("resolved".into(), resolved.clone());
+        }
         out.push((name, m));
     }
     Ok(out)
@@ -256,6 +260,18 @@ pub struct Impure {
 }
 
 impl Impure {
+    /// Of one model alone, shown from everywhere.
+    pub fn of(model: Model) -> Impure {
+        let frames = if model.moves() { model.frames() } else { 0 };
+        let animations = animations(&Table::new(), frames).unwrap_or_default();
+        Impure { name: model.name.clone(), models: vec![model], shows: vec![Show::always(0)], animations }
+    }
+
+    /// Nothing is left to be found out: its pictures are the finished textures. As [`bake`](crate::export::bake) makes it.
+    pub fn resolved(&self) -> bool {
+        self.models.iter().all(|m| m.resolved)
+    }
+
     /// As many as the model with the most has.
     pub fn frames(&self) -> usize {
         self.models.iter().map(Model::frames).max().unwrap_or(1)

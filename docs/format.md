@@ -37,6 +37,7 @@ A picture is never tied to a face. It lands on what is before it, unless `shows`
 | `format` | 1; has to be there |
 | `name` | the file's name if left out |
 | `tall` | how many times as high as wide a pixel is, for all models; 1.2 for 320 x 200 on an old screen |
+| `resolved` | true: it is [finished](#what-comes-out). Written by `impure export`, not by hand |
 
 | `[[model]]` | |
 |---|---|
@@ -57,11 +58,11 @@ A picture is never tied to a face. It lands on what is before it, unless `shows`
 | `cross-gable` | `size`, `eaves`, `ridge` | `front` and so on, and for each side `front-roof-left` `front-roof-right` |
 | `arch` | `size = [w, h]` of the wall, `depth`, `opening = [w, h]`, `rise` = how much of that height is curved, `steps` = pieces of the curve (16). Around the middle of its front's foot; it goes back from z = 0 | `front` `back` `left` `right` `top`, and `lining`: the inside of the opening as one sheet, from the left foot over to the right one, its upper edge at the front |
 | `sheets` | `size = [w, h]` of each, around the middle of its foot; `depths` = how far back each stands, the nearest first. For [what is uneven](#something-uneven-in-sheets) | `1`, `2` and so on |
-| `faces` | `faces = [{ name, corners = [[x, y, z], ...] }]`, or for a bent one, such as a lid, `{ name, line = [[x, y, z], ...], across = [x, y, z] }`: the points it is bent at, from left to right as seen from outside, and the way down to its other edge | as named |
+| `faces` | `faces = [{ name, corners = [[x, y, z], ...] }]`, or for a bent one, such as a lid, `{ name, line = [[x, y, z], ...], across = [x, y, z] }`: the points it is bent at, from left to right as seen from outside, and the way down to its other edge. A flat one may have `up = [x, y, z]`, where the upper end of its texture is, if not as usual, and `sheet = true` | as named |
 
 Faces are flat, except linings and those with a `line`, which are bent like a sheet of paper. They may have corners that go inwards, but no holes yet. Corners go counter-clockwise as seen from outside. A face is called `part.face`, or only `face` if the part has no name.
 
-**How textures lie**, which a game has to know: upright, as seen from outside. On what lies flat the upper end is the far one (-z), on a ceiling the near one. `model.json` has the texture coordinates of every corner.
+**How textures lie**, which a game has to know: upright, as seen from outside. On what lies flat the upper end is the far one (-z), on a ceiling the near one. The library has the place of every corner on the texture, from 0 to 1 when divided by the face's size (`Face::outline`), and the triangles.
 
 ## `[[model.picture]]`
 
@@ -119,7 +120,7 @@ In the editor both are one thing, the filter *anchors*: add it, or press *Anchor
 
 A gradient from one colour at the upper edge to another at the lower one, as large as `size`; in so many bands as `steps` says, or smooth with 0. Beside pixel art bands look better. The same colour twice is a plain one. *Add gradient* in the editor makes one for the chosen face.
 
-It is a picture like any other, with filters, a projection and a weight. With weight 0 it fills what is in no picture: the top of a lid, the back of a frame. If several do, the first in the file comes first. A picture that shows such a place nearly edge-on still goes before it; keep that one to its own faces with `shows`. In `model.json` all of these are listed as `made_up`.
+It is a picture like any other, with filters, a projection and a weight. With weight 0 it fills what is in no picture: the top of a lid, the back of a frame. If several do, the first in the file comes first. A picture that shows such a place nearly edge-on still goes before it; keep that one to its own faces with `shows`. 
 
 ## Filters
 
@@ -186,7 +187,7 @@ In the library, `Animation::at` says which frame there is after so many seconds,
 
 `name` (may end in `*`), and any of `density`, `from` (only these pictures), `fill`: a list of ways, one after the other, to fill what no picture shows: `"nearest"`, `{ step = [dx, dy] }` (as so many texels further that way). Without it gaps stay open.
 
-`same = "wall.front"`: this face has the texture of that one, with all that is done to it. Both have to be as large. It is written once, and `model.json` names it for both.
+`same = "wall.front"`: this face has the texture of that one, with all that is done to it. Both have to be as large. It is written once, for both.
 
 ## Several models in one
 
@@ -251,10 +252,10 @@ In the library, `object::angles` gives the angles for the way from the object to
 
 Without a `density` the size follows the pictures and their filters, so give the face one before painting much by hand.
 
-To make one, export, paint in the texture, and let the tool take out what you changed:
+To make one, export, paint in the texture, which is in a folder called like the model, and let the tool take out what you changed:
 
     impure export MODEL out
-    impure patch MODEL wall.front out/wall.front.png patches/wall.front.png
+    impure patch MODEL wall.front out/NAME/wall.front.png patches/wall.front.png
 
 ## Two common cases
 
@@ -278,10 +279,39 @@ Rock or a wood has no surface to put a picture on. Taken apart into flat sheets 
 
 **Nothing can check the depths.** From the picture's own place the stack looks like the picture, however far apart the sheets stand. Look at it from aside.
 
-Sheets are seen from their front only. When to show something else instead is for the game to know; `model.json` says which faces are sheets.
+Sheets are seen from their front only. When to show something else instead is for the game to know; `Face::sheet` says which faces are sheets.
 
 **A front folded around its edge**, so that the side shows the same stones. For a side that looks to the right (+x), with the front at `x = X`: the same picture again, with `{ kind = "mirror" }` as a filter, `shows` for that side only, and a sheared projection: `{ kind = "linear", origin = [W - ox, oy], x = [-p, 0], y = [0, -p / tall], z = [-k, 0] }`, where W is how wide the picture is, `ox`, `oy` and `p` are the front's origin and pixels, and `k` how many pixels of the front go to a unit of depth. It has to be mirrored, as a fold turns the picture over. This should become simpler.
 
 ## What comes out
 
-`impure export` writes `impure.json`, with what is shown from where, and each model into a folder of its own. In there is for each face `NAME.png`, `NAME.source.png` (0 open, 1 and up the pictures in the order of `model.json`, 253 filled, 254 by hand, 255 not on the face), `NAME.density.png` (100 is one pixel to a texel), and `model.json` with all numbers, among them `lost`: how much of what a picture has there found no texel. Of a sheet only the part with something on it is written, and `corners` are those of that part; `part_of` says where it is in the whole. Of a face that moves `NAME.png` is the first frame and the others are `NAME.frame2.png` and so on; one that looks like an earlier one is not written again. `frames` in `model.json` has the file for each frame, and is empty for a face that stands still; `impure.json` has the `animations` and how many frames there are. `impure patch` takes it as it was written. `--mesh` adds `model.obj`. See-through pixels have the colour of the nearest one that is there, so that smoothed edges stay clean.
+`impure export MODEL FOLDER` bakes a model: all that has to be found out is found out, and what is left is the finished thing. That is an impure as well, `impure.toml`, with a folder of pictures for each model beside it:
+
+    format = 1
+    name = "torch"
+    resolved = true
+
+    [[model]]
+    name = "flame"
+
+    [[model.part]]
+    shape = { kind = "faces", faces = [
+        { name = "front", corners = [[-0.2, 0.45, 0.0], [0.2, 0.45, 0.0], [0.2, 1.05, 0.0], [-0.2, 1.05, 0.0]] },
+    ] }
+
+    [[model.picture]]
+    name = "front"
+    file = "flame/front.png"
+    projection = { kind = "face" }
+    shows = ["front"]
+
+- **It looks the same** from everywhere and in every frame. `[[show]]` and `[[animation]]` are as they were.
+- **Nothing is left of what it was made from**: no pictures, projections, filters, anchors or patches. A game can bake from the player's own copy when it is installed, and keep only this. It is no less made from that game's art, though.
+- **`resolved = true`** says that each picture is the texture of the faces in its `shows`, pixel for pixel. The library takes it as it is, without the work of finding that out. A file that says so and still has something to do is refused.
+- **It is never changed, but made anew** from the file it came from. Painting by hand belongs there, as a [patch](#modelpatch-by-hand).
+- **All commands and the editor read it**, so anybody can look into it: `impure show`, `impure look`, `impurer`. What each picture gave, and what was lost, `show` and `judge` tell of the file it was made from.
+- To bake it again changes nothing.
+
+Each texture is as fine as it takes to keep the pixels it is made of, see `density`. Faces with nothing on them are left out, and named. Of a sheet only the part with something on it is kept. Faces that are the `same` share a picture. See-through pixels have the colour of the nearest one that is there, so that smoothed edges stay clean. Of a face that moves `NAME.png` is the first frame and the others are `NAME.frame2.png` and so on; one that looks like an earlier one is not written again. `--mesh` adds an OBJ file for each model.
+
+In the library `export::bake` does this in memory, so that neither what goes in nor what comes out has to be a file: `Impure::parse` asks a function of yours for each picture, and `Baked` has the text and the pictures, to `save` them or to keep them your own way. `Impure::load` reads the finished thing from its folder, `remap` gives the textures, and `Impure::scene` all faces in their places.

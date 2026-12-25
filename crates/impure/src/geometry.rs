@@ -46,21 +46,24 @@ pub enum Form {
     Bent { line: Vec<Vec3>, across: Vec3 },
     /// The corners of a [sheet](Face::sheet).
     Sheet(Vec<Vec3>),
+    /// The same as one of these, but `up` is where the texture's upper end is.
+    Turned { corners: Vec<Vec3>, up: Vec3, sheet: bool },
 }
 
 impl Face {
     pub fn new(name: String, form: Form) -> Result<Face> {
         let made = match form {
-            Form::Flat(corners) => Face::flat(name.clone(), corners),
+            Form::Flat(corners) => Face::flat(name.clone(), corners, None),
             Form::Bent { line, across } => Face::bent(name.clone(), line, across),
-            Form::Sheet(corners) => Face::flat(name.clone(), corners).map(|f| Face { sheet: true, ..f }),
+            Form::Sheet(corners) => Face::flat(name.clone(), corners, None).map(|f| Face { sheet: true, ..f }),
+            Form::Turned { corners, up, sheet } => Face::flat(name.clone(), corners, Some(up)).map(|f| Face { sheet, ..f }),
         };
         made.map_err(|e| format!("face {name}: {e}").into())
     }
 
     /// The texture stands upright. On what lies flat its upper end is the far one, on a ceiling the near one, as one sees them looking
-    /// ahead with the head bent down or up.
-    fn flat(name: String, corners: Vec<Vec3>) -> Result<Face> {
+    /// ahead with the head bent down or up. Unless `up` says where it is.
+    fn flat(name: String, corners: Vec<Vec3>, up: Option<Vec3>) -> Result<Face> {
         if corners.len() < 3 {
             return Err("needs three corners or more".into());
         }
@@ -71,8 +74,9 @@ impl Face {
         if corners.iter().any(|&c| (c - corners[0]).dot(normal).abs() > 1e-3 * large) {
             return Err("is not flat".into());
         }
-        let up = if normal.y.abs() > 0.99 { vec3(0.0, 0.0, -normal.y.signum()) } else { Vec3::Y };
-        let up = (up - normal * up.dot(normal)).normalize();
+        let usual = if normal.y.abs() > 0.99 { vec3(0.0, 0.0, -normal.y.signum()) } else { Vec3::Y };
+        let up = up.unwrap_or(usual);
+        let up = (up - normal * up.dot(normal)).try_normalize().ok_or("up leads straight away from it")?;
         let (right, down) = (up.cross(normal), -up);
         let on = |c: &Vec3| vec2(c.dot(right), c.dot(down));
         let least = corners.iter().map(on).fold(Vec2::INFINITY, Vec2::min);
@@ -116,6 +120,28 @@ impl Face {
             [[a, b, c], [a, c, d]]
         });
         Ok(Face { name, corners, outline, size: vec2(wide, high), sheet: false, triangles: pieces.collect(), panels, mirrored: false })
+    }
+
+    /// As a file says it, with nothing left of how it came about. `corners`: if it is only a part of a flat one.
+    pub fn piece(&self, corners: Option<Vec<Vec3>>) -> Piece {
+        // As fine as one ever sees, and corners that meet become the same.
+        let round = |v: Vec3| v.to_array().map(|v| (f64::from(v) * 1e5).round() as f32 / 1e5 + 0.0);
+        let all = |c: &[Vec3]| c.iter().map(|&c| round(c)).collect::<Vec<_>>();
+        let mut piece =
+            Piece { name: self.name.clone(), corners: Vec::new(), line: Vec::new(), across: [0.0; 3], up: None, sheet: self.sheet };
+        if !self.is_flat() {
+            let (below, above) = self.corners.split_at(self.corners.len() / 2);
+            piece.line = above.iter().rev().map(|&c| round(c)).collect();
+            piece.across = round(below[0] - above[above.len() - 1]);
+            return piece;
+        }
+        piece.corners = all(corners.as_ref().unwrap_or(&self.corners));
+        let up = -self.panels[0].down;
+        let usual = Face::flat(String::new(), piece.corners.iter().map(|&c| c.into()).collect(), None);
+        if usual.is_ok_and(|f| f.panels[0].down.distance(-up) > 1e-4) {
+            piece.up = Some(round(up));
+        }
+        piece
     }
 
     /// The point in space for a place on the texture, measured in space from its upper left corner.
@@ -273,12 +299,25 @@ pub struct Piece {
     pub line: Vec<[f32; 3]>,
     #[serde(default)]
     pub across: [f32; 3],
+    /// Of a flat one: which way the upper end of its texture is, if not as usual.
+    pub up: Option<[f32; 3]>,
+    /// A flat one that is a [sheet](Face::sheet).
+    #[serde(default)]
+    pub sheet: bool,
 }
 
 impl Piece {
     fn form(&self) -> Form {
         let of = |p: &[[f32; 3]]| p.iter().map(|&p| p.into()).collect();
-        if self.line.is_empty() { Form::Flat(of(&self.corners)) } else { Form::Bent { line: of(&self.line), across: self.across.into() } }
+        if !self.line.is_empty() {
+            return Form::Bent { line: of(&self.line), across: self.across.into() };
+        }
+        let corners = of(&self.corners);
+        match (self.up, self.sheet) {
+            (Some(up), sheet) => Form::Turned { corners, up: up.into(), sheet },
+            (None, true) => Form::Sheet(corners),
+            (None, false) => Form::Flat(corners),
+        }
     }
 }
 

@@ -19,6 +19,9 @@ pub struct Spec {
     pub tall: f32,
     /// Texels to a unit of space, across. Without it each face gets as many as its finest picture has.
     pub density: Option<f32>,
+    /// Nothing is left to be found out: each picture is the finished texture of the faces it shows.
+    #[serde(default)]
+    pub resolved: bool,
     #[serde(default)]
     pub pick: Pick,
     #[serde(default, rename = "part")]
@@ -444,6 +447,8 @@ pub struct Patch {
 
 pub struct Model {
     pub name: String,
+    /// Each picture is the finished texture of the faces it shows.
+    pub resolved: bool,
     pub tall: f32,
     pub pick: Pick,
     pub faces: Vec<Face>,
@@ -472,6 +477,9 @@ impl Model {
     pub fn new(spec: Spec, mut picture: impl FnMut(&Path) -> Result<Image>) -> Result<Model> {
         let positive = |v: f32, what: &str| if v > 0.0 && v.is_finite() { Ok(()) } else { Err(format!("{what} must be more than 0")) };
         positive(spec.tall, "tall")?;
+        if spec.resolved {
+            finished(&spec)?;
+        }
         let faces = faces_of(&spec.parts)?;
         let mut pictures: Vec<Picture> = Vec::new();
         for p in spec.pictures {
@@ -518,10 +526,6 @@ impl Model {
                 off: p.off,
             });
         }
-        // Their numbers must fit into a byte, with some left for other things.
-        if pictures.len() > 200 {
-            return Err("more than 200 pictures".into());
-        }
 
         let number = |n: &String| pictures.iter().position(|p| p.name == *n).ok_or_else(|| format!("there is no picture {n}"));
         let mut wishes = vec![Wish { density: spec.density, ..Wish::default() }; faces.len()];
@@ -561,8 +565,23 @@ impl Model {
             }
             patches.push(Patch { face, image: picture(&p.file)?, file: p.file, made_for: p.made_for });
         }
-        Ok(Model { name: spec.name, tall: spec.tall, pick: spec.pick, faces, wishes, pictures, patches })
+        Ok(Model { name: spec.name, resolved: spec.resolved, tall: spec.tall, pick: spec.pick, faces, wishes, pictures, patches })
     }
+}
+
+/// Whoever says that nothing is left to be found out is taken at their word, so what would then be passed over must not be there.
+fn finished(spec: &Spec) -> Result<()> {
+    let wrong = |what: &str| Err(format!("{what}, but the file is resolved: change what it was made from, or take that word out").into());
+    if !spec.patches.is_empty() || !spec.faces.is_empty() {
+        return wrong("there are patches or wishes for faces");
+    }
+    for p in &spec.pictures {
+        let plain = matches!(p.projection, Projection::Face {}) && p.turn == 0.0 && p.filters.is_empty() && !p.off && p.make.is_none();
+        if !plain || p.shows.is_none() {
+            return wrong(&format!("picture {} is not simply the texture of its faces", p.name.as_deref().unwrap_or_default()));
+        }
+    }
+    Ok(())
 }
 
 /// The numbers of the faces of that name, which may end in `*`.

@@ -3,7 +3,7 @@
 use impure::align::drag;
 use impure::check::{Check, Fit, misfit};
 use impure::edit::Document;
-use impure::export::{export, part, whole};
+use impure::export::{bake, part, whole};
 use impure::fit;
 use impure::fit::{fit, groups};
 use impure::glam::{self, Vec2};
@@ -41,6 +41,10 @@ fn model(text: &str, real: Option<&str>) -> Model {
         })
         .collect();
     Model::new(spec(text), |f| drawn.get(f).cloned().ok_or("no such picture".into())).unwrap()
+}
+
+fn alone(m: Model) -> Impure {
+    Impure::of(Model { name: "m".into(), ..m })
 }
 
 fn texture<'a>(m: &Model, all: &'a [Texture], face: &str) -> &'a Texture {
@@ -485,10 +489,10 @@ fn of_a_sheet_only_what_is_on_it_is_written() {
     let trimmed = SHEETS.to_string() + "filters = [{ kind = \"trim\", line = [[15, 60], [15, 0]], faces = [\"row.1\"] }]";
     let m = Model::new(toml::from_str(&trimmed).unwrap(), |_| Ok(posts())).unwrap();
     let r = remap(&m, None);
-    let dir = std::env::temp_dir().join(format!("impure-sheet-{}", std::process::id()));
-    export(&m, &r, &dir).unwrap();
-    let written = Image::load(&dir.join("row.1.png")).unwrap();
-    std::fs::remove_dir_all(&dir).unwrap();
+    let m = alone(m);
+    let baked = bake(&m).unwrap();
+    let written = baked.pictures.iter().find(|p| p.0.ends_with("/row.1.png")).unwrap().1.clone();
+    let m = &m.models[0];
     let (f, t) = (&m.faces[0], &r.textures[0]);
     let [x, y, w, h] = part(f, t);
     assert!((written.w, written.h) == (w, h) && w * h < t.w * t.h / 3, "{w} x {h} of {} x {}", t.w, t.h);
@@ -558,12 +562,20 @@ fn a_face_may_be_the_same_as_another() {
     let r = remap(&m, None);
     let (front, back) = (texture(&m, &r.textures, "front"), texture(&m, &r.textures, "back"));
     assert!(back.same == Some(0) && back.image() == front.image());
-    let dir = std::env::temp_dir().join(format!("impure-same-{}", std::process::id()));
-    export(&m, &r, &dir).unwrap();
-    let list = std::fs::read_to_string(dir.join("model.json")).unwrap();
-    let there = [dir.join("front.png").exists(), dir.join("back.png").exists()];
-    std::fs::remove_dir_all(&dir).unwrap();
-    assert!(there == [true, false] && list.matches("\"texture\": \"front.png\"").count() == 2);
+    let baked = bake(&alone(m)).unwrap();
+    assert!(
+        baked.text.contains("shows = [\"front\", \"back\"]") && !baked.pictures.iter().any(|p| p.0.ends_with("back.png")),
+        "{}",
+        baked.text
+    );
+    // Also if the one that has it comes later.
+    let later =
+        [BLOCK, FRONT, ASLANT, "[[face]]\nname = \"front\"\nsame = \"back\"\n[[face]]\nname = \"left\"\nsame = \"right\"\n"].concat();
+    for text in [same("front"), later] {
+        let baked = bake(&alone(model(&text, None))).unwrap();
+        let again = bake(&baked.load().unwrap()).unwrap();
+        assert!(again.text == baked.text && again.pictures == baked.pictures, "{}", again.text);
+    }
     let tall = same("front").replace("1.0, 1.0, 1.0", "1.0, 0.5, 1.0").replace("same = \"front\"", "same = \"top\"");
     assert!(Model::new(toml::from_str(&tall).unwrap(), |_| Ok(Image::new(9, 9, [0; 4]))).is_err(), "not as large");
 }
@@ -1203,14 +1215,15 @@ fn filters_and_what_is_filled_go_along_with_each_frame() {
 #[test]
 fn of_each_frame_is_written_what_differs() {
     let m = framed(r#"frames = ["red", "green", "red"]"#).unwrap();
-    let dir = std::env::temp_dir().join(format!("impure-frames-{}", std::process::id()));
-    export(&m, &remap(&m, None), &dir).unwrap();
-    let said: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("model.json")).unwrap()).unwrap();
-    assert_eq!(said["faces"][0]["frames"], serde_json::json!(["front.png", "front.frame2.png", "front.png"]));
-    let color = |f: &str| Image::load(&dir.join(f)).unwrap().get(3, 3);
-    assert_eq!((color("front.png"), color("front.frame2.png")), ([255, 0, 0, 255], [0, 255, 0, 255]));
-    assert!(!dir.join("front.frame3.png").exists());
-    std::fs::remove_dir_all(dir).unwrap();
+    let baked = bake(&alone(m)).unwrap();
+    let files: Vec<&str> = baked.pictures.iter().map(|p| p.0.as_str()).collect();
+    assert_eq!(files, ["m/front.png", "m/front.frame2.png"]);
+    assert_eq!(baked.pictures.iter().map(|p| p.1.get(3, 3)).collect::<Vec<_>>(), [[255, 0, 0, 255], [0, 255, 0, 255]]);
+    assert!(
+        baked.text.contains("frames = [\n    \"m/front.png\",\n    \"m/front.frame2.png\",\n    \"m/front.png\",\n]"),
+        "{}",
+        baked.text
+    );
 }
 
 #[test]
@@ -1234,4 +1247,50 @@ fn an_object_says_in_which_order_frames_are_played() {
     for wrong in ["frames = [0]", "fps = 0", "loop = true"] {
         assert!(file(&format!("[[animation]]\nname = \"walk\"\n{wrong}")).is_err(), "{wrong}");
     }
+}
+
+#[test]
+fn what_is_baked_is_exact_whichever_way_a_part_stands() {
+    let text = |how: &str| {
+        format!(
+            "format = 1\n[[model]]\nname = \"m\"\n[[model.part]]\nname = \"a b\"\nat = [0.3, 0.1, -0.2]\n{how}\n\
+             shape = {{ kind = \"block\", size = [1, 0.7, 0.4] }}\n[[model.part]]\nname = \"gate\"\nat = [2, 0, 0]\nturn = 20\n\
+             shape = {{ kind = \"arch\", size = [1, 1], depth = 0.2, opening = [0.5, 0.8], rise = 0.2 }}\n\
+             [[model.picture]]\nname = \"p\"\nfile = \"any\"\nprojection = {{ kind = \"face\" }}\n"
+        )
+    };
+    let any = Image::from_fn(9, 7, |x, y| [x as u8 * 20, y as u8 * 30, 7, 255]);
+    for how in ["", "turn = 45", "roll = 90", "tilt = 90\nroll = 30", "turn = 33\ntilt = -20\nroll = 200"] {
+        let o = Impure::parse(&text(how), Path::new("x.toml"), |_| Ok(any.clone())).unwrap();
+        let done = bake(&o).unwrap().load().unwrap();
+        assert!(done.resolved() && !o.resolved());
+        let (a, b) = (&o.models[0], &done.models[0]);
+        let (r, q) = (remap(a, None), remap(b, None));
+        assert_eq!(a.faces.len(), b.faces.len());
+        for (n, (f, g)) in a.faces.iter().zip(&b.faces).enumerate() {
+            assert_eq!(f.name, g.name);
+            // The same place of the texture is in the same place in space.
+            for at in [Vec2::new(0.1, 0.2), Vec2::new(0.9, 0.3), Vec2::new(0.5, 0.8)] {
+                assert!(f.at(at * f.size).distance(g.at(at * g.size)) < 1e-4, "{how}, {}", f.name);
+            }
+            assert!(f.normal().distance(g.normal()) < 1e-3);
+            let there = |t: &Texture| t.image().px.iter().map(|c| if c[3] == 0 { [0; 4] } else { *c }).collect::<Vec<_>>();
+            assert!(there(&r.textures[n]) == there(&q.textures[n]), "{how}, {}", f.name);
+        }
+    }
+}
+
+#[test]
+fn what_says_it_is_resolved_has_nothing_left_to_do() {
+    let m = framed("file = \"red\"").unwrap();
+    let baked = bake(&Impure { name: "x".into(), ..alone(m) }).unwrap();
+    let again = |text: &str| Impure::parse(text, Path::new("x.toml"), |_| Ok(Image::new(8, 8, [1; 4])));
+    assert!(again(&baked.text).is_ok());
+    for more in ["filters = [{ kind = \"mirror\" }]", "turn = 90", "off = true"] {
+        let e = again(&format!("{}{more}\n", baked.text)).err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(e.contains("resolved"), "{more}: {e}");
+    }
+    assert!(bake(&Impure::of(framed("file = \"red\"").unwrap())).is_err(), "without a name it has no folder");
+    // Nothing on it at all.
+    assert!(bake(&alone(framed("file = \"none\"").unwrap())).is_err());
 }

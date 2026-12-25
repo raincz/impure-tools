@@ -14,7 +14,7 @@ A file that does not exist yet begins a new model. Try a sample first, `cottage.
 
     cargo run --release -p impure-edit -- MODEL.toml       # look at a model and change it
     cargo run --release -p impure-cli -- show MODEL.toml   # what each picture gives to each face
-    cargo run --release -p impure-cli -- export MODEL.toml OUT --mesh
+    cargo run --release -p impure-cli -- export MODEL.toml OUT   # the finished thing, for a game
 
 Once built, the editor is `impurer` and the command line `impure`. The command line can also draw a model back through its pictures (`redraw`), find a number of the shape that fits best (`vary`) and take what was painted by hand out of an exported texture (`patch`). Pictures are found from where the model is.
 

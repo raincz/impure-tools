@@ -3,12 +3,14 @@
 //! After a change to a sample or to this file: `UPDATE_SAMPLES=1 cargo test -p impure --test samples`
 
 use impure::check::misfit;
+use impure::export::bake;
 use impure::filter::Filter;
-use impure::glam::Vec2;
+use impure::glam::{Vec2, Vec3};
 use impure::image::{Image, Rgba};
 use impure::look;
 use impure::model::{Model, Spec};
 use impure::object::Impure;
+use impure::projection::{Projection, View};
 use impure::raster::hits;
 use impure::remap::{Source, remap};
 use std::collections::BTreeSet;
@@ -235,5 +237,49 @@ fn the_torch_burns_and_its_post_stands_still() {
         let now: Vec<_> = o.models.iter().zip(&all).map(|(m, r)| r.frame(m, k)).collect();
         assert!(now[1].textures[0].image() == *drawn, "frame {k}, pixel for pixel");
         assert!(now[0].textures.iter().zip(&all[0].textures).all(|(a, b)| a.image() == b.image()));
+    }
+}
+
+/// Always through the same camera, however large the object is: what is cut to its content is smaller.
+fn from_there(o: &Impure, r: &[impure::remap::Remap], [yaw, pitch]: [f32; 2]) -> Image {
+    let (y, p) = (yaw.to_radians(), pitch.to_radians());
+    let eye = Vec3::new(y.sin() * p.cos(), p.sin(), y.cos() * p.cos()) * 3.0 + Vec3::Y * 0.4;
+    let camera = Projection::Camera { eye: eye.to_array(), to: [0.0, 0.4, 0.0], focal: 500.0, middle: [200.0, 150.0] };
+    let view = View::new(&camera, 0.0, [0.0; 3], 1.0, |_| None).unwrap();
+    let (scene, textures) = (o.scene(), r.iter().map(|r| r.textures.as_slice()).collect::<Vec<_>>());
+    let hits = scene.seen(&textures, &view, [yaw, pitch], true, 400, 300);
+    let color = |h: &impure::raster::Hit| {
+        let of = scene.of[h.face];
+        let t = &textures[of.model][of.face];
+        t.px[t.texel(&scene.faces[h.face], h.on)].color
+    };
+    Image { w: 400, h: 300, px: hits.px.iter().map(|h| h.as_ref().map_or([0; 4], color)).collect() }
+}
+
+#[test]
+fn what_is_baked_looks_the_same_and_baking_it_again_changes_nothing() {
+    for name in SAMPLES {
+        let o = Impure::load(&root().join(format!("samples/{name}.toml")), None).unwrap();
+        let baked = bake(&o).unwrap();
+        let done = baked.load().unwrap();
+        assert_eq!((o.name.as_str(), o.frames(), &o.animations), (done.name.as_str(), done.frames(), &done.animations));
+        assert_eq!(o.shows, done.shows);
+        let again = bake(&done).unwrap();
+        assert!(again.text == baked.text && again.pictures == baked.pictures && again.notes.is_empty(), "{name}: {:?}", again.notes);
+
+        let all = |o: &Impure| o.models.iter().map(|m| remap(m, None)).collect::<Vec<_>>();
+        let (r, q) = (all(&o), all(&done));
+        for frame in 0..o.frames() {
+            let now = |o: &Impure, r: &[impure::remap::Remap]| o.models.iter().zip(r).map(|(m, r)| r.frame(m, frame)).collect::<Vec<_>>();
+            let (r, q) = (now(&o, &r), now(&done, &q));
+            // Not where something is fading: there it is in a pattern of texels, and these are counted from another corner.
+            for from in [[0.0, 10.0], [20.0, 30.0], [100.0, 5.0], [200.0, 60.0]] {
+                let (a, b) = (from_there(&o, &r, from), from_there(&done, &q, from));
+                assert!(a.px.iter().filter(|c| c[3] > 0).count() > 500, "{name}: there is something to see");
+                let differ = a.px.iter().zip(&b.px).filter(|(a, b)| a != b).count() as f32 / a.px.len() as f32;
+                let [yaw, pitch] = from;
+                assert!(differ < 0.001, "{name}, frame {frame}, from {yaw} {pitch}: {differ}");
+            }
+        }
     }
 }

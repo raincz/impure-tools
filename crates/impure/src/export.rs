@@ -1,22 +1,15 @@
-//! The results as files: a texture for each face, where its texels are from, and the mesh.
+//! The finished thing: an impure whose pictures are its textures, and the mesh.
 
 use crate::Result;
 use crate::geometry::Face;
-use crate::image::{Image, save_numbers};
+use crate::image::Image;
 use crate::model::Model;
-use crate::object::{Animation, FORMAT, Impure, Show, VERSION};
+use crate::object::{FORMAT, Impure, Show, VERSION};
 use crate::relief::nearest;
-use crate::remap::{Remap, Source, Texel, Texture, lost};
+use crate::remap::{Remap, Texture, remap};
 use glam::{Vec2, Vec3, vec2};
-use serde_json::json;
 use std::fmt::Write;
 use std::path::Path;
-
-/// Numbers in `NAME.source.png`: pictures count from 1, in the order of the list in `model.json`.
-pub const OUTSIDE: u8 = 255;
-pub const PATCH: u8 = 254;
-pub const FILLED: u8 = 253;
-pub const OPEN: u8 = 0;
 
 /// What of a texture is written: left, top, width, height, in texels. All of it, but of a sheet only where something is, and one texel
 /// around for smoothing.
@@ -60,114 +53,164 @@ pub fn whole(f: &Face, t: &Texture, edited: Image) -> Image {
     all
 }
 
-/// Into a folder, which is made if it is not there. Files of the same names are written over, others left alone.
-pub fn export(m: &Model, r: &Remap, to: &Path) -> Result<()> {
-    with_frames(m, r, m.frames(), to)
+/// A finished impure: what [`bake`] made, not written anywhere yet. All of its files lie in one folder.
+pub struct Baked {
+    /// The file that describes it, an impure like any other.
+    pub text: String,
+    /// Its pictures, with their paths as they are in the text.
+    pub pictures: Vec<(String, Image)>,
+    /// What one should know, such as faces that were left out as nothing is on them.
+    pub notes: Vec<String>,
 }
 
-/// `count`: how many frames there are. The model may have fewer.
-fn with_frames(m: &Model, r: &Remap, count: usize, to: &Path) -> Result<()> {
-    std::fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
-    // For each face that does, its file in each frame. The same picture is written only once.
-    let mut steps: Vec<Vec<(String, Image)>> = vec![Vec::new(); m.faces.len()];
-    for k in 0..count {
-        for (n, t) in r.frame(m, k).textures.iter().enumerate().filter(|(_, t)| t.same.is_none() && t.moves(m)) {
-            let image = t.image();
-            let old = steps[n].iter().find(|s| s.1 == image).map(|s| s.0.clone());
-            let name = &m.faces[n].name;
-            let file = old.unwrap_or_else(|| if k == 0 { format!("{name}.png") } else { format!("{name}.frame{}.png", k + 1) });
-            steps[n].push((file, image));
+/// What the file is called in its folder.
+pub const FILE: &str = "impure.toml";
+
+impl Baked {
+    /// Into a folder, which is made if it is not there. Files of the same names are written over, others left alone.
+    pub fn save(&self, to: &Path) -> Result<()> {
+        for (file, image) in &self.pictures {
+            let file = to.join(file);
+            let dir = file.parent().unwrap_or(to);
+            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            image.save(&file)?;
         }
+        // Last of all: when it is there, so is everything it speaks of.
+        write(&to.join(FILE), self.text.clone())
     }
-    let mut faces = Vec::new();
-    for (n, (f, t)) in m.faces.iter().zip(&r.textures).enumerate() {
-        // One texture for all that have the same.
-        let of = t.same.map_or(&f.name, |n| &m.faces[n].name);
-        let file = |end: &str| format!("{of}{end}.png");
-        let part = part(f, t);
-        let [_, _, w, h] = part;
-        let source = |t: &Texel| match t.source {
-            Source::Outside => OUTSIDE,
-            Source::Open => OPEN,
-            Source::Picture(p) => p as u8 + 1,
-            Source::Filled => FILLED,
-            Source::Patch => PATCH,
-        };
-        if t.same.is_none() {
-            let save = |image: &Image, file: &str| bled(Image { w, h, px: cut(&image.px, t.w, part) }).save(&to.join(file));
-            if steps[n].is_empty() {
-                save(&t.image(), &file(""))?;
-            }
-            for (k, (file, image)) in steps[n].iter().enumerate() {
-                if steps[n][..k].iter().all(|s| s.0 != *file) {
-                    save(image, file)?;
+
+    /// The same as if it were saved and read again.
+    pub fn load(&self) -> Result<Impure> {
+        let picture = |f: &Path| self.pictures.iter().find(|p| Path::new(&p.0) == f).map(|p| p.1.clone());
+        Impure::parse(&self.text, Path::new(FILE), |f| picture(f).ok_or_else(|| format!("there is no {}", f.display()).into()))
+    }
+}
+
+/// All that has to be found out, found out: an impure that looks the same, but consists of nothing but faces where they are in the end, each
+/// with a picture that is its texture. What it was made from is no longer needed. To bake it again changes nothing.
+pub fn bake(o: &Impure) -> Result<Baked> {
+    let mut out = Baked { text: String::new(), pictures: Vec::new(), notes: Vec::new() };
+    let mut models = String::new();
+    let mut there = Vec::new();
+    for m in &o.models {
+        // It becomes a folder, and without it that would be the root of all.
+        if m.name.is_empty() {
+            return Err("a model needs a name to be baked".into());
+        }
+        let text = resolved(m, o.frames(), &mut out)?;
+        there.push(text.is_some());
+        models += &text.unwrap_or_default();
+    }
+    let shows: Vec<&Show> = o.shows.iter().filter(|s| there[s.model]).collect();
+    if shows.is_empty() {
+        return Err("no picture is on anything that is shown, so nothing would be left".into());
+    }
+    let t = &mut out.text;
+    writeln!(t, "# Made by impure {VERSION}, and not to be changed by hand: it is made anew from what it was made of.")?;
+    writeln!(t, "format = {FORMAT}\nname = {}\nresolved = true", quoted(&o.name))?;
+    for a in &o.animations {
+        // Numbers as in any file, from 1.
+        let frames: Vec<usize> = a.frames.iter().map(|f| f + 1).collect();
+        writeln!(t, "\n[[animation]]\nname = {}\nfps = {:?}\nframes = {frames:?}", quoted(&a.name), a.fps)?;
+    }
+    // Without a word all are shown, always.
+    let all = (0..o.models.len()).filter(|&n| there[n]).map(Show::always);
+    if !all.eq(shows.iter().map(|s| (*s).clone())) {
+        for s in shows {
+            let usual = Show::always(s.model);
+            writeln!(t, "\n[[show]]\nmodel = {}", quoted(&o.models[s.model].name))?;
+            for (name, now, usual) in [("around", s.around, usual.around), ("above", s.above, usual.above)] {
+                if now != usual {
+                    writeln!(t, "{name} = {now:?}")?;
                 }
             }
-            let sources: Vec<u8> = t.px.iter().map(source).collect();
-            save_numbers(&to.join(file(".source")), w, h, &cut(&sources, t.w, part))?;
-            let dense: Vec<u8> = t.px.iter().map(|t| (t.density * 100.0).round().min(255.0) as u8).collect();
-            save_numbers(&to.join(file(".density")), w, h, &cut(&dense, t.w, part))?;
+            for (name, now) in [("fade", s.fade), ("turn", s.turn)] {
+                if now != 0.0 {
+                    writeln!(t, "{name} = {now:?}")?;
+                }
+            }
+            if s.mirror {
+                writeln!(t, "mirror = true")?;
+            }
+            if s.at != Vec3::ZERO {
+                writeln!(t, "at = {:?}", s.at.to_array())?;
+            }
         }
-        let lost = lost(m, t, n);
-        let pictures: Vec<_> = (m.pictures.iter().zip(&t.scores).zip(&lost))
-            .filter(|((_, s), _)| s.shows > 0.0)
-            .map(|((p, s), l)| json!({ "picture": p.name, "shows": s.shows, "worth": s.worth, "used": s.used, "lost": l }))
-            .collect();
-        let (corners, uv) = corners(f, t);
-        faces.push(json!({
-            "name": f.name,
-            "texture": file(""),
-            // One for each frame. Empty if it is the same in all of them.
-            "frames": steps[t.same.unwrap_or(n)].iter().map(|s| &s.0).collect::<Vec<_>>(),
-            "size": [w, h],
-            // One of a stack, to be seen from its front only.
-            "sheet": f.sheet,
-            // Where this part is in the whole of it, which is what a patch is painted for.
-            "part_of": { "at": [part[0], part[1]], "size": [t.w, t.h] },
-            "corners": corners.iter().map(|c| c.to_array()).collect::<Vec<_>>(),
-            "uv": uv.iter().map(|p| p.to_array()).collect::<Vec<_>>(),
-            // Corners by their numbers, for what is bent or has a corner that goes inwards.
-            "triangles": triangles(f),
-            "made_for": t.made_for,
-            "open": t.share(|t| t.source == Source::Open),
-            // By a picture that was made here.
-            "made_up": t.share(|t| matches!(t.source, Source::Picture(p) if m.pictures[p].file.is_none())),
-            "filled": t.share(|t| t.source == Source::Filled),
-            "patched": t.share(|t| t.source == Source::Patch),
-            "density": t.mean_density(),
-            "pictures": pictures,
-        }));
     }
-    let pictures: Vec<_> = m.pictures.iter().map(|p| &p.name).collect();
-    let made: Vec<_> = m.pictures.iter().filter(|p| p.file.is_none()).map(|p| &p.name).collect();
-    let all = json!({ "name": m.name, "tall": m.tall, "pictures": pictures, "made_up": made, "faces": faces, "warnings": r.warnings });
-    write(&to.join("model.json"), serde_json::to_string_pretty(&all)? + "\n")
+    *t += &models;
+    Ok(out)
 }
 
-/// A whole object: each of its models into a folder of its own, as [`export`] does it, and `impure.json`, which says what is shown from where.
-/// `r`: for each model.
-pub fn object(o: &Impure, r: &[Remap], to: &Path, with_mesh: bool) -> Result<()> {
-    let folder = |m: &Model| to.join(&m.name);
-    for (m, r) in o.models.iter().zip(r) {
-        with_frames(m, r, o.frames(), &folder(m))?;
-        if with_mesh {
-            mesh(m, r, &folder(m))?;
-        }
+/// One of the models as text; its pictures are added to what there is. None if nothing is on it. `count`: how many frames there are in all.
+fn resolved(m: &Model, count: usize, out: &mut Baked) -> Result<Option<String>> {
+    let r = remap(m, None);
+    out.notes.extend(r.warnings.iter().map(|w| format!("{}: {w}", m.name)));
+    let steps: Vec<Remap> = (0..if m.moves() { count } else { 0 }).map(|k| r.frame(m, k)).collect();
+    // Faces that have the same texture share its picture; but of a sheet only a part is kept.
+    let own = |n: usize| r.textures[n].same.filter(|&of| m.faces[of].sheet == m.faces[n].sheet).unwrap_or(n);
+    let empty = |n: usize| r.textures[n].px.iter().all(|t| t.color[3] == 0);
+    let (gone, faces): (Vec<usize>, Vec<usize>) = (0..m.faces.len()).partition(|&n| empty(n));
+    if !gone.is_empty() {
+        let names: Vec<&str> = gone.iter().map(|&n| m.faces[n].name.as_str()).collect();
+        out.notes.push(format!("{}: nothing is on {}, left out", m.name, names.join(", ")));
     }
-    let show = |s: &Show| {
-        json!({
-            "model": o.models[s.model].name, "around": s.around, "above": s.above, "fade": s.fade,
-            "mirror": s.mirror, "turn": s.turn, "at": s.at.to_array(),
-        })
-    };
-    let models: Vec<&String> = o.models.iter().map(|m| &m.name).collect();
-    // Numbers as in the file, from 1.
-    let play = |a: &Animation| json!({ "name": a.name, "fps": a.fps, "frames": a.frames.iter().map(|f| f + 1).collect::<Vec<_>>() });
-    let all = json!({
-        "format": FORMAT, "made_with": VERSION, "name": o.name, "models": models, "shows": o.shows.iter().map(show).collect::<Vec<_>>(),
-        "frames": o.frames(), "animations": o.animations.iter().map(play).collect::<Vec<_>>(),
-    });
-    write(&to.join("impure.json"), serde_json::to_string_pretty(&all)? + "\n")
+    if faces.is_empty() {
+        return Ok(None);
+    }
+    let mut t = format!("\n[[model]]\nname = {}\n", quoted(&m.name));
+    if m.tall != 1.0 {
+        writeln!(t, "tall = {:?}", m.tall)?;
+    }
+    writeln!(t, "\n[[model.part]]\nshape = {{ kind = \"faces\", faces = [")?;
+    for &n in &faces {
+        let (f, x) = (&m.faces[n], &r.textures[n]);
+        let piece = f.piece(f.is_flat().then(|| corners(f, x).0));
+        write!(t, "    {{ name = {}, ", quoted(&piece.name))?;
+        if piece.line.is_empty() {
+            write!(t, "corners = {:?}", piece.corners)?;
+        } else {
+            write!(t, "line = {:?}, across = {:?}", piece.line, piece.across)?;
+        }
+        if let Some(up) = piece.up {
+            write!(t, ", up = {up:?}")?;
+        }
+        writeln!(t, "{} }},", if piece.sheet { ", sheet = true" } else { "" })?;
+    }
+    writeln!(t, "] }}")?;
+    for &n in faces.iter().filter(|&&n| own(n) == n) {
+        let (name, x) = (&m.faces[n].name, &r.textures[n]);
+        let part = part(&m.faces[n], x);
+        let picture = |x: &Texture| bled(Image { w: part[2], h: part[3], px: cut(&x.image().px, x.w, part) });
+        let shows: Vec<String> = faces.iter().filter(|&&k| own(k) == n).map(|&k| quoted(&m.faces[k].name)).collect();
+        writeln!(t, "\n[[model.picture]]\nname = {}", quoted(name))?;
+        if x.moves(m) {
+            // One that looks like an earlier one is that one.
+            let mut files: Vec<(String, Image)> = Vec::new();
+            writeln!(t, "frames = [")?;
+            for (k, step) in steps.iter().enumerate() {
+                let image = picture(&step.textures[n]);
+                let old = files.iter().find(|f| f.1 == image).map(|f| f.0.clone());
+                let file = old.unwrap_or_else(|| {
+                    let end = if k == 0 { String::new() } else { format!(".frame{}", k + 1) };
+                    files.push((format!("{}/{name}{end}.png", m.name), image));
+                    files[files.len() - 1].0.clone()
+                });
+                writeln!(t, "    {},", quoted(&file))?;
+            }
+            writeln!(t, "]")?;
+            out.pictures.append(&mut files);
+        } else {
+            let file = format!("{}/{name}.png", m.name);
+            writeln!(t, "file = {}", quoted(&file))?;
+            out.pictures.push((file, picture(x)));
+        }
+        writeln!(t, "projection = {{ kind = \"face\" }}\nshows = [{}]", shows.join(", "))?;
+    }
+    Ok(Some(t))
+}
+
+fn quoted(s: &str) -> String {
+    toml::Value::from(s).to_string()
 }
 
 /// See-through pixels in the colour of the nearest one that is not. One does not see it, but smoothing an edge takes some of it.
@@ -188,29 +231,34 @@ fn triangles(f: &Face) -> Vec<[usize; 3]> {
     f.triangles.iter().map(|t| t.map(number)).collect()
 }
 
-/// `model.obj` and `model.mtl` beside the textures, for any program that shows meshes.
-pub fn mesh(m: &Model, r: &Remap, to: &Path) -> Result<()> {
-    let (mut obj, mut mtl) = (String::from("mtllib model.mtl\n"), String::new());
-    let mut n = 1;
-    for (f, t) in m.faces.iter().zip(&r.textures) {
-        let (corners, uv) = corners(f, t);
-        // Names with spaces end at the first one there.
-        let name = f.name.replace(char::is_whitespace, "_");
-        writeln!(mtl, "newmtl {name}\nKd 1 1 1\nillum 0\nmap_Kd {}.png\n", t.same.map_or(&f.name, |n| &m.faces[n].name))?;
-        for c in &corners {
-            writeln!(obj, "v {} {} {}", c.x, c.y, c.z)?;
+/// `MODEL.obj` and `MODEL.mtl` beside [what was baked](Baked::save), for any program that shows meshes: each model by itself, and of what
+/// moves the first frame.
+pub fn mesh(o: &Impure, to: &Path) -> Result<()> {
+    for m in &o.models {
+        let (mut obj, mut mtl) = (format!("mtllib {}.mtl\n", m.name), String::new());
+        let mut n = 1;
+        for (k, f) in m.faces.iter().enumerate() {
+            let of = m.pictures.iter().find(|p| p.shows.as_ref().is_some_and(|s| s.contains(&k)));
+            let Some(file) = of.and_then(|p| p.file.as_ref()) else { continue };
+            // Names with spaces end at the first one there.
+            let name = f.name.replace(char::is_whitespace, "_");
+            writeln!(mtl, "newmtl {name}\nKd 1 1 1\nillum 0\nmap_Kd {}\n", file.display())?;
+            for c in &f.corners {
+                writeln!(obj, "v {} {} {}", c.x, c.y, c.z)?;
+            }
+            for p in f.outline().iter().map(|&p| p / f.size) {
+                writeln!(obj, "vt {} {}", p.x, 1.0 - p.y)?;
+            }
+            writeln!(obj, "o {name}\nusemtl {name}")?;
+            for [a, b, c] in triangles(f).into_iter().map(|t| t.map(|i| n + i)) {
+                writeln!(obj, "f {a}/{a} {b}/{b} {c}/{c}")?;
+            }
+            n += f.corners.len();
         }
-        for p in &uv {
-            writeln!(obj, "vt {} {}", p.x, 1.0 - p.y)?;
-        }
-        writeln!(obj, "o {name}\nusemtl {name}")?;
-        for [a, b, c] in triangles(f).into_iter().map(|t| t.map(|i| n + i)) {
-            writeln!(obj, "f {a}/{a} {b}/{b} {c}/{c}")?;
-        }
-        n += corners.len();
+        write(&to.join(format!("{}.obj", m.name)), obj)?;
+        write(&to.join(format!("{}.mtl", m.name)), mtl)?;
     }
-    write(&to.join("model.obj"), obj)?;
-    write(&to.join("model.mtl"), mtl)
+    Ok(())
 }
 
 fn write(path: &Path, text: String) -> Result<()> {

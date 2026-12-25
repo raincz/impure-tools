@@ -3,7 +3,7 @@
 //!
 //! [`model`] is what one has: a shape, pictures of it, and how each was projected. [`remap`] makes a texture for every face out of that,
 //! and says for every texel where it is from and how dense it was there. [`check`] draws the result through a picture's own projection to
-//! compare the two. [`export`] writes it all down.
+//! compare the two. [`export`] bakes it into a finished one, which is all a game needs.
 //!
 //! For who works without a window, [`look`] draws pictures, faces and the model with numbers to read places off, [`fit`] finds where a picture
 //! was drawn from, and [`judge`] says what does not agree. See `docs/agents.md`.
