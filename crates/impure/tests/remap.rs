@@ -656,6 +656,39 @@ fn each_piece_of_a_line_tells_how_far_it_is_beside_its_own() {
 }
 
 #[test]
+fn links_tell_how_a_floating_picture_was_turned_even_if_one_is_wrong() {
+    let look = |plane: &str| format!("{BLOCK}[[picture]]\nfile = \"p-200x200\"\nprojection = {{ kind = \"plane\", {plane} }}\n");
+    let right = model(&look("at = [1.2, 1.7, 1.6], pixels = 100, turn = 37, tilt = 32, roll = 5"), None);
+    let run = |links: &str| {
+        let table: toml::Table = toml::from_str(&(look("at = [0, 0.5, 2], pixels = 80, turn = 10, tilt = 10, roll = 0") + links)).unwrap();
+        let usual: Vec<_> = groups(&table, 0).into_iter().filter(|g| g.usual).collect();
+        let names: Vec<String> = usual.iter().flat_map(|g| g.knobs.iter().map(|_| g.name.clone())).collect();
+        let knobs: Vec<_> = usual.into_iter().flat_map(|g| g.knobs).collect();
+        (names, fit(&table, 0, &knobs, [200, 200]).unwrap())
+    };
+    let near = |links: &str, most: f64| {
+        let (names, found) = run(links);
+        for (name, right) in [("turn", 37.0), ("tilt", 32.0), ("roll", 5.0), ("pixels", 100.0)] {
+            let v = found.values[names.iter().position(|n| n == name).unwrap()];
+            assert!((v - right).abs() < most, "{name} {v}");
+        }
+        found
+    };
+    let links = clicked(&right, &CORNERS);
+    near(&links, 0.2);
+    // One of the clicks went 30 pixels wide. The others are right, and it is known which one was wrong.
+    let at = links.find("at = [").unwrap() + 6;
+    let end = at + links[at..].find(',').unwrap();
+    let wrong = format!("{}{}{}", &links[..at], links[at..end].parse::<f32>().unwrap() + 30.0, &links[end..]);
+    let found = near(&wrong, 1.0);
+    assert!(found.links[0] > 25.0 && found.links[1..].iter().all(|&l| l < 1.0), "{:?}", found.links);
+
+    // From one flat side nobody can tell, so it is not asked for.
+    let (names, _) = run(&clicked(&right, &CORNERS[..4]));
+    assert!(!names.contains(&"turn".to_string()) && names.contains(&"pixels".to_string()), "{names:?}");
+}
+
+#[test]
 fn links_find_a_camera_and_the_height_of_a_shape() {
     let look = |high: &str, camera: &str| {
         let block = BLOCK.replace("1.0, 1.0, 1.0", &format!("1.0, {high}, 1.0"));
