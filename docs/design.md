@@ -60,7 +60,9 @@ Taken alone, "the densest wins" switches back and forth, and puts pixels of two 
 2. Then the one that adds most to what is there, and so on. What is still open it may always fill.
 3. What another picture shows already it takes only if it is denser by `margin`, and in one piece of at least `patch` of the face.
 
-How fine the texture is decides much: with texels as large as the pixels of a middling picture that shows nearly all, that one wins alone; with finer ones a closer picture becomes worth a seam. Without a wish, a face is as fine as the middle of its finest picture. **A known fault:** on a long face in perspective the near end is much denser than the middle, and there pixels are lost: a quarter or more on a face four units long, nearly none with twice as many texels.
+How fine the texture is decides much: with texels as large as the pixels of a middling picture that shows nearly all, that one wins alone; with finer ones a closer picture becomes worth a seam. Without a wish, a texture is as fine as the pictures it is made of are where they are finest, across and down each by itself. So no pixel that is taken is lost, also on a long face in perspective, and a floor, which has many pixels across and few in depth, does not get more texels in depth than it can use. A picture that gives less than a twentieth of a face has no say in it. What is lost is measured and said for each picture (`lost`).
+
+That does not make a coarse place any finer: there a pixel fills several texels. Smoothing those, and averaging where a texture is made coarser than its picture, is not built yet.
 
 Still to come: seams that run along what is dark in both, as such lines hide a change: joints, outlines, shadows (the cheapest way through a cost, as `imposter::cut` does).
 
@@ -107,7 +109,7 @@ The other way round, `impure vary` tries values for one number of the model and 
 
 - One texture per face, or one sheet for all, and the mesh with its texture coordinates.
 - For every texel: which picture, from where, how dense. For the user interface, and for finding faults.
-- Later, impures: slices with their depth; pictures by direction with the angle where they change.
+- Sheets, as faces of their own. Later, impures: pictures by direction with the angle where they change.
 
 Plain data. How a renderer shows it is not our business, but [lessons.md](lessons.md) says what it has to mind.
 
@@ -133,13 +135,13 @@ Every number of a picture, a filter or a shape can be changed beside it, and pla
 
 The library does all of it without the viewer as well, so that a model can be worked on by someone, or something, that only has a command line.
 
-## Slices, for later
+## Sheets
 
-Foliage, as a wall of trees, is a case between real geometry and an impure: slices parallel to the picture, one behind the other, each with its depth. Real geometry has to work first. What is known so far:
+Rock, and foliage, as flat sheets parallel to the picture, one behind the other, each with its depth (built, see [format.md](format.md#something-uneven-in-sheets)). For all else they are faces like any other. Only one rule differs: in a solid thing the nearest face hides what is behind it, sheets hide nothing while a picture is laid on them.
 
-- The model may be seen at a steeper angle than any picture was drawn from. So each slice also keeps all that stands before it: hidden from the picture's own place, but without it one would look into nothing when turning. `imposter.rs` does this for ragged rock.
-- So several faces share the same pixel of a picture on purpose. For closed shapes that is what hiding one face behind another prevents; slices need a rule of their own there.
-- To be found out: how a picture is cut into trees, and where the depth of each comes from. Its foot on the floor gives it, where one sees the foot.
+What makes them different is what cannot be known. From the picture's own place a stack looks right with any depths, so drawing it back proves the cuts but not where the sheets stand. The foot on the ground tells it, where one sees it; the rest is for a person.
+
+Still open: trees. What stands behind the first ones may have to come from elsewhere, or one sees the same trunk twice.
 
 ## Order of work
 
@@ -148,12 +150,12 @@ Foliage, as a wall of trees, is a case between real geometry and an impure: slic
 3. *Done:* the viewer, only to look at.
 4. *Done:* faces with corners that go inwards; bent faces with one texture; an arch, fitted to a front view and a view past it.
 5. *Done:* filters; values changed in the viewer, joints dragged, all saved.
-6. More models, and what they turn out to need: seams along dark lines, other shapes. A chest with four pictures.
-7. Slices.
+6. *Done:* sheets, with a first proposal for the cuts. Test: a wall of rock, against one taken apart by hand.
+7. More models, and what they turn out to need: seams along dark lines, other shapes. A chest with four pictures.
 
 ## Open
 
 - Two pictures drawn from different art, not only from different places: can the tool tell, by the difference left after shading?
-- Pixels are taken by the nearest. Where a texture is coarser than its picture, some are lost.
+- Pixels are taken by the nearest. Where one asks for a texture coarser than its picture, some are lost.
 - Colour numbers of the game's palette are not kept, only RGB.
 - The licence: GPL-3.0-or-later for now, as the code carried over. Decide before others use it.

@@ -5,8 +5,8 @@ use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureOptions};
 use impure::check::Fit;
 use impure::image::Rgba;
 use impure::model::Model;
-use impure::raster::{Hits, hits};
-use impure::remap::{Source, Texture, with_neighbours};
+use impure::raster::Hits;
+use impure::remap::{Source, Texture, seen, with_neighbours};
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -176,7 +176,7 @@ pub fn model(ctx: &egui::Context, s: &mut State, size: [usize; 2]) -> Option<egu
     let draw = || {
         let [w, h] = size;
         let Ok(view) = orbit.view(w, h) else { return image(w, h, vec![Color32::TRANSPARENT; w * h]) };
-        let seen = hits(&l.model.faces, &view, w, h, 1);
+        let seen = seen(&l.model, &l.remap.textures, &view, w, h);
         let look = |m: &Model, h: &impure::raster::Hit| {
             let t = &l.remap.textures[h.face];
             texel(t, t.texel(&m.faces[h.face], h.on), colors, seams)

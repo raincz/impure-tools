@@ -31,6 +31,11 @@ const MOST: usize = 160;
 
 /// `scale`: so many places to a pixel of the picture, each way. Only what is seen from outside is there.
 pub fn hits(faces: &[Face], view: &View, w: usize, h: usize, scale: usize) -> Hits {
+    hits_where(faces, view, w, h, scale, |_, _| true)
+}
+
+/// Only of what is there: `there` says it for a face and a place on its texture. Elsewhere one looks through it.
+pub fn hits_where(faces: &[Face], view: &View, w: usize, h: usize, scale: usize, there: impl Fn(usize, Vec2) -> bool) -> Hits {
     let mut out = Hits { w: w * scale, h: h * scale, px: vec![None; w * h * scale * scale] };
     for (n, f) in faces.iter().enumerate() {
         let place = |on: Vec2| view.place(f.at(on), n, on).map(|p| (p.xy() * scale as f32).extend(p.z));
@@ -49,9 +54,9 @@ pub fn hits(faces: &[Face], view: &View, w: usize, h: usize, scale: usize) -> Hi
                 let row: Vec<_> = (0..=steps - j).map(|i| (on(i, j), place(on(i, j)))).collect();
                 for i in 0..row.len() {
                     if j > 0 {
-                        piece(&mut out, n, [before[i], before[i + 1], row[i]]);
+                        piece(&mut out, n, [before[i], before[i + 1], row[i]], &there);
                         if i + 1 < row.len() {
-                            piece(&mut out, n, [before[i + 1], row[i + 1], row[i]]);
+                            piece(&mut out, n, [before[i + 1], row[i + 1], row[i]], &there);
                         }
                     }
                 }
@@ -62,7 +67,7 @@ pub fn hits(faces: &[Face], view: &View, w: usize, h: usize, scale: usize) -> Hi
     out
 }
 
-fn piece(out: &mut Hits, face: usize, p: [(Vec2, Option<Vec3>); 3]) {
+fn piece(out: &mut Hits, face: usize, p: [(Vec2, Option<Vec3>); 3], there: &impl Fn(usize, Vec2) -> bool) {
     let [(oa, Some(a)), (ob, Some(b)), (oc, Some(c))] = p else { return };
     let area = (b.xy() - a.xy()).perp_dot(c.xy() - a.xy());
     if area.is_nan() || area <= 1e-9 {
@@ -82,8 +87,9 @@ fn piece(out: &mut Hits, face: usize, p: [(Vec2, Option<Vec3>); 3]) {
             }
             let away = a.z * wa + b.z * wb + c.z * wc;
             let old = &mut out.px[y * out.w + x];
-            if old.is_none_or(|o| away < o.away) {
-                *old = Some(Hit { face, on: oa * wa + ob * wb + oc * wc, away });
+            let on = oa * wa + ob * wb + oc * wc;
+            if old.is_none_or(|o| away < o.away) && there(face, on) {
+                *old = Some(Hit { face, on, away });
             }
         }
     }

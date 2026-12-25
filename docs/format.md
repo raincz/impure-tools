@@ -11,7 +11,7 @@ Not settled yet; it will change as more is built with it.
 |---|---|
 | `name` | the file's name if left out |
 | `tall` | how many times as high as wide a pixel is; 1.2 for 320 x 200 on an old screen |
-| `density` | texels to a unit, across. Left out, each face is as fine as the finest picture of it |
+| `density` | texels to a unit, across. Left out, each face has as many as it takes, across and down, to keep every pixel of the pictures it is made of |
 | `pick` | `{ margin = 0.25, patch = 0.05, least = 0.05 }`, see [picking](design.md#picking) |
 
 ## `[[part]]`: the shape
@@ -25,6 +25,7 @@ Not settled yet; it will change as more is built with it.
 | `gable` | `size = [w, d]`, `eaves`, `ridge` (heights) | `front` `back`, slopes `left` `right`, `left-side` `right-side` below the eaves |
 | `cross-gable` | `size`, `eaves`, `ridge` | `front` and so on, and for each side `front-roof-left` `front-roof-right` |
 | `arch` | `size = [w, h]` of the wall, `depth`, `opening = [w, h]`, `rise` = how much of that height is curved, `steps` = pieces of the curve (16). Around the middle of its front's foot; it goes back from z = 0 | `front` `back` `left` `right` `top`, and `lining`: the inside of the opening as one sheet, from the left foot over to the right one, its upper edge at the front |
+| `sheets` | `size = [w, h]` of each, around the middle of its foot; `depths` = how far back each stands, the nearest first. For [what is uneven](#something-uneven-in-sheets) | `1`, `2` and so on |
 | `faces` | `faces = [{ name, corners = [[x, y, z], ...] }]` | as named |
 
 Faces are flat, except linings, which are bent like a sheet of paper. They may have corners that go inwards, but no holes yet. Corners go counter-clockwise as seen from outside. A face is called `part.face`, or only `face` if the part has no name.
@@ -67,6 +68,7 @@ They work from the first to the last, each on what the one before made, and plac
 |---|---|
 | `crop` | `rect = [left, top, right, bottom]`: what there is of it. Beyond, nothing is known |
 | `cut` | `rect`: a part that is not to be used |
+| `trim` | `line = [[x, y], ...]`, with as many corners as one likes, going on straight beyond its ends. What is to the right hand of who goes along it is taken away: what is right of it, if it goes up |
 | `mirror` | turned over, left and right |
 | `stretch` | see below |
 | `gain` | `color = [r, g, b]`: colours times this. *Match* in the viewer adds one that makes the picture as bright as the first one of the chosen face |
@@ -83,6 +85,8 @@ A **stretch** moves a `line` with two ends square to itself, `by` so many pixels
 ## `[[patch]]`: by hand
 
 `face`, `file`, `made_for`. Laid on top of everything else, last. It is as large as the texture; see-through pixels change nothing, those with an opacity of 1 of 255 make a hole. `made_for` stands for the face and the size of its texture: if either changes, the patch is left out with a warning, instead of landing in the wrong place.
+
+Without a `density` the size follows the pictures and their filters, so give the face one before painting much by hand.
 
 To make one, export, paint in the texture, and let the tool take out what you changed:
 
@@ -101,8 +105,20 @@ Two pictures of one thing may have the same stones in different sizes. Where fac
 
 `impure unfold MODEL FACE OUT.png` gives the same view as a picture.
 
+### Something uneven, in sheets
+
+Rock or a wood has no surface to put a picture on. Taken apart into flat sheets that look to the front, one behind the other, it still moves as it should when one passes by.
+
+**A picture goes through all sheets of a stack**, as if the others were not there; only solid things hide something from them. So without any cut each sheet has the whole picture. A `trim` for one sheet (`faces = ["rock.2"]`) says where it ends. If that is all, each sheet has its own piece and also all that stands before it, and there is no hole behind the nearer ones when one looks from aside. If the same thing should not be seen twice, trim the other side as well; what is then open can be filled or left open.
+
+*Cut up* in the viewer, in the shape of a chosen sheet, makes a first proposal for the picture chosen on the left; `impure cut MODEL PICTURE PART` prints the same. It cuts along what is dark, and puts each sheet where its foot is drawn on the ground. A foot that is beyond the picture's edge is only guessed at from the others. With *turned* the near end is on the right.
+
+**Nothing can check the depths.** From the picture's own place the stack looks like the picture, however far apart the sheets stand. Look at it from aside.
+
+Sheets are seen from their front only. When to show something else instead is for the game to know; `model.json` says which faces are sheets.
+
 **A front folded around its edge**, so that the side shows the same stones. For a side that looks to the right (+x), with the front at `x = X`: the same picture again, with `{ kind = "mirror" }` as a filter, `shows` for that side only, and a sheared projection: `{ kind = "linear", origin = [W - ox, oy], x = [-p, 0], y = [0, -p / tall], z = [-k, 0] }`, where W is how wide the picture is, `ox`, `oy` and `p` are the front's origin and pixels, and `k` how many pixels of the front go to a unit of depth. It has to be mirrored, as a fold turns the picture over. This should become simpler.
 
 ## What comes out
 
-`impure export` writes for each face `NAME.png`, `NAME.source.png` (0 open, 1 and up the pictures in the order of `model.json`, 253 filled, 254 by hand, 255 not on the face), `NAME.density.png` (100 is one pixel to a texel), and `model.json` with all numbers. `--mesh` adds `model.obj`.
+`impure export` writes for each face `NAME.png`, `NAME.source.png` (0 open, 1 and up the pictures in the order of `model.json`, 253 filled, 254 by hand, 255 not on the face), `NAME.density.png` (100 is one pixel to a texel), and `model.json` with all numbers, among them `lost`: how much of what a picture has there found no texel. Of a sheet only the part with something on it is written, and `corners` are those of that part; `part_of` says where it is in the whole. `impure patch` takes it as it was written. `--mesh` adds `model.obj`. See-through pixels have the colour of the nearest one that is there, so that smoothed edges stay clean.

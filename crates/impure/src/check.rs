@@ -5,8 +5,8 @@
 
 use crate::image::{Image, Rgba};
 use crate::model::{Model, Picture};
-use crate::raster::{Hits, hits};
-use crate::remap::{Remap, Sight, Source, each};
+use crate::raster::Hits;
+use crate::remap::{Remap, Sight, Source, each, seen};
 use glam::vec2;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -34,7 +34,7 @@ pub struct Check {
 
 impl Check {
     pub fn new(m: &Model, r: &Remap, p: &Picture) -> Check {
-        let hits = hits(&m.faces, &p.view, p.image.w, p.image.h, 1);
+        let hits = seen(m, &r.textures, &p.view, p.image.w, p.image.h);
         let mut image = Image::new(p.image.w, p.image.h, [0; 4]);
         let mut picture = image.clone();
         let mut fit = Vec::with_capacity(image.px.len());

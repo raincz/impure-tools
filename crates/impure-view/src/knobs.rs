@@ -6,6 +6,7 @@ use impure::edit::Step;
 use impure::filter::{Chain, Filter, FilterSpec, Stretch};
 use impure::glam;
 use impure::path;
+use impure::slice::propose;
 use toml::Value;
 
 enum Change {
@@ -117,11 +118,47 @@ pub fn shape(ui: &mut Ui, s: &mut State) {
         let mut out = Vec::new();
         table(ui, &path!["part", n], part, &["name"], &mut out);
         apply(s, out);
+        ui.horizontal(|ui| cuts(ui, s, n));
+    });
+}
+
+/// For the sheets of a part: where to cut the chosen picture, and how far back each piece stands.
+fn cuts(ui: &mut Ui, s: &mut State, part: usize) {
+    let Some(l) = &s.loaded else { return };
+    let Some(p) = l.model.pictures.get(s.picture) else { return };
+    let faces = &l.model.faces;
+    let of = |f: usize| faces[f].name.rsplit_once('.').map(|n| n.0);
+    if !faces[s.face].sheet {
+        return;
+    }
+    let sheets: Vec<usize> = (0..faces.len()).filter(|&f| faces[f].sheet && of(f) == of(s.face)).collect();
+    let what = "Cuts the chosen picture along what is dark, one piece to a sheet, and puts each as far back as its foot is drawn. A first proposal: \
+                every line can be dragged afterwards";
+    let mut turned = None;
+    if ui.button(format!("Cut up {}", p.name)).on_hover_text(what).clicked() {
+        turned = Some(false);
+    }
+    if ui.button("turned").on_hover_text("The same, with the near end on the right").clicked() {
+        turned = Some(true);
+    }
+    let Some(made) = turned.and_then(|t| propose(p, faces, &sheets, t)) else { return };
+    let names: Vec<String> = sheets.iter().map(|&f| faces[f].name.clone()).collect();
+    let k = s.picture;
+    let depths = path!["part", part, "shape", "depths"];
+    let now = |s: &State| -> Option<Vec<f32>> {
+        let all = s.table.get("part")?.get(part)?.get("shape")?.get("depths")?.as_array()?;
+        all.iter().map(|v| v.as_float().or(v.as_integer().map(|n| n as f64)).map(|v| v as f32)).collect()
+    };
+    let Some(now) = now(s) else { return };
+    s.done();
+    s.edit("cut up", |d| {
+        made.filters(&names).iter().try_for_each(|f| d.add_filter(k, f).map(|_| ()))?;
+        made.depths(&now).iter().enumerate().try_for_each(|(i, v)| d.set_number(&with(&depths, i), f64::from(*v)))
     });
 }
 
 /// New filters, with values one can begin with. `w` and `h`: of the picture.
-fn new_filters(w: usize, h: usize) -> [(&'static str, &'static str, String); 8] {
+fn new_filters(w: usize, h: usize) -> [(&'static str, &'static str, String); 9] {
     let (x, y) = (w / 2, h / 2);
     [
         (
@@ -135,6 +172,11 @@ fn new_filters(w: usize, h: usize) -> [(&'static str, &'static str, String); 8] 
         ),
         ("Crop", "What there is of the picture; beyond, nothing is known", format!("{{ kind = \"crop\", rect = [0, 0, {w}, {h}] }}")),
         ("Cut", "A part that is not to be used", format!("{{ kind = \"cut\", rect = [{x}, {y}, {}, {}] }}", x + 10, y + 10)),
+        (
+            "Trim",
+            "Takes away what is to the right of a line that goes up; double click on the line for another corner",
+            format!("{{ kind = \"trim\", line = [[{x}, {h}], [{x}, {y}], [{x}, 0]] }}"),
+        ),
         ("Mirror", "Turned over, left and right", "{ kind = \"mirror\" }".into()),
         ("Gain", "Red, green and blue times something", "{ kind = \"gain\", color = [1.0, 1.0, 1.0] }".into()),
         ("Gamma", "Above 1 brighter in the middle, below 1 darker", "{ kind = \"gamma\", value = 1.0 }".into()),
@@ -348,6 +390,48 @@ pub fn handles(ui: &Ui, painter: &Painter, s: &mut State, screen: impl Fn(Vec2) 
                     set.push((with(&path, first), to.x.round().into()));
                     set.push((with(&path, first + 1), to.y.round().into()));
                 }
+            }
+        }
+        Filter::Trim { line } => {
+            let at: Vec<Pos2> = line.iter().map(|p| screen(point(*p))).collect();
+            for w in at.windows(2) {
+                painter.line_segment([w[0], w[1]], Stroke::new(2.0, LINE));
+            }
+            let mut new = None;
+            for (i, at) in at.iter().enumerate() {
+                let name = format!("Corner {}: drag it, or take it out with the right button", i + 1);
+                if let Some(to) = handle(ui, painter, *at, LINE, &name) {
+                    place(with(&with(&here, "line"), i), back(to));
+                }
+                let gone = ui.input(|i| i.pointer.secondary_clicked() && i.pointer.interact_pos().is_some_and(|p| p.distance(*at) < 8.0));
+                if gone && line.len() > 2 {
+                    let mut l = line.clone();
+                    l.remove(i);
+                    new = Some(l);
+                }
+            }
+            // On the line, but not on a corner.
+            let clicked =
+                ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary).then(|| i.pointer.interact_pos()).flatten());
+            if let Some(p) = clicked.filter(|p| at.iter().all(|c| c.distance(*p) > 8.0)) {
+                let far = |w: &[Pos2]| {
+                    let along = w[1] - w[0];
+                    let part = ((p - w[0]).dot(along) / along.length_sq().max(1e-6)).clamp(0.0, 1.0);
+                    p.distance(w[0] + along * part)
+                };
+                let near = at.windows(2).map(far).enumerate().min_by(|a, b| a.1.total_cmp(&b.1)).filter(|n| n.1 < 6.0);
+                if let Some((i, _)) = near {
+                    let mut l = line.clone();
+                    let to = back(p);
+                    l.insert(i + 1, [round(to.x) as f32, round(to.y) as f32]);
+                    new = Some(l);
+                }
+            }
+            if let Some(line) = new {
+                let points: Vec<String> = line.iter().map(|p| format!("[{}, {}]", p[0], p[1])).collect();
+                s.done();
+                s.edit("corners", |d| d.set(&with(&here, "line"), format!("[{}]", points.join(", ")).parse::<impure::edit::Value>()?));
+                return true;
             }
         }
         Filter::Gradient { from, to, .. } => {

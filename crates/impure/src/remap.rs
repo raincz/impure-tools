@@ -3,10 +3,11 @@
 use crate::geometry::Face;
 use crate::image::{Image, Rgba};
 use crate::model::{Fill, Model, Picture};
+use crate::projection::View;
 use crate::projection::density;
-use crate::raster::{Hits, hits};
+use crate::raster::{Hits, hits_where};
 use glam::{Vec2, Vec3Swizzles, vec2};
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
@@ -88,6 +89,12 @@ impl Texture {
     }
 }
 
+/// What one sees of the finished model: through sheets where nothing is on them.
+pub fn seen(m: &Model, textures: &[Texture], view: &View, w: usize, h: usize) -> Hits {
+    let there = |f: usize, on: Vec2| !m.faces[f].sheet || textures[f].px[textures[f].texel(&m.faces[f], on)].color[3] > 0;
+    hits_where(&m.faces, view, w, h, 1, there)
+}
+
 pub struct Remap {
     /// One for each face of the model.
     pub textures: Vec<Texture>,
@@ -121,7 +128,10 @@ pub fn remap(m: &Model, without: Option<usize>) -> Remap {
 
 impl Sight {
     pub fn new(m: &Model) -> Sight {
-        let seen: Vec<Option<Hits>> = each(&m.pictures, |_, p| (!p.off).then(|| hits(&m.faces, &p.view, p.image.w, p.image.h, FINE)));
+        let seen: Vec<Option<Hits>> = each(&m.pictures, |_, p| {
+            // Each sheet is drawn on as if the others were not there, and what is behind them as well.
+            (!p.off).then(|| hits_where(&m.faces, &p.view, p.image.w, p.image.h, FINE, |f, _| !m.faces[f].sheet))
+        });
         Sight { faces: each(&m.faces, |n, _| face_sight(m, n, &seen)) }
     }
 
@@ -217,13 +227,56 @@ fn finest(m: &Model, n: usize, allowed: &[bool], seen: &[Option<Hits>]) -> Optio
 }
 
 fn face_sight(m: &Model, n: usize, seen: &[Option<Hits>]) -> FaceSight {
-    let (face, wish) = (&m.faces[n], &m.wishes[n]);
+    let wish = &m.wishes[n];
     let wanted =
         |k: usize| wish.from.as_ref().is_none_or(|f| f.contains(&k)) && m.pictures[k].shows.as_ref().is_none_or(|f| f.contains(&n));
     let allowed: Vec<bool> = (0..m.pictures.len()).map(|k| seen[k].is_some() && wanted(k)).collect();
-    let rate = wish.density.or_else(|| finest(m, n, &allowed, seen)).unwrap_or(UNKNOWN);
+    let square = |rate: f32| vec2(rate, rate / m.tall);
+    if let Some(d) = wish.density {
+        return sight_of(m, n, seen, &allowed, square(d));
+    }
+    let Some(rate) = finest(m, n, &allowed, seen) else { return sight_of(m, n, seen, &allowed, square(UNKNOWN)) };
+    // First to see which pictures are taken, then as fine as those are where they are finest: so none of their pixels is lost.
+    let first = sight_of(m, n, seen, &allowed, square(rate));
+    let t = texture(m, n, &first, None, &mut Vec::new());
+    match needed(m, n, &t) {
+        Some(rate) => sight_of(m, n, seen, &allowed, rate),
+        None => first,
+    }
+}
+
+/// Texels to a unit of space, across and down, so that there is one at least for each pixel that is taken.
+fn needed(m: &Model, n: usize, t: &Texture) -> Option<Vec2> {
+    // Nearly all: a single place at an edge should not make all of it larger.
+    const PART: f32 = 0.995;
+    /// A picture that gives less than this part of the face has no say.
+    const LEAST: f32 = 0.05;
+    let face = &m.faces[n];
+    let step = face.size / vec2(t.w as f32, t.h as f32);
+    let (mut across, mut down) = (Vec::new(), Vec::new());
+    for (i, x) in t.px.iter().enumerate() {
+        let Source::Picture(k) = x.source else { continue };
+        if t.scores[k].used < LEAST {
+            continue;
+        }
+        let from = |on: Vec2| Some(m.pictures[k].back(n, m.pictures[k].place(&m.faces, n, on)?.xy()));
+        let on = t.middle(face, i);
+        // Both ways added up: aslant one crosses more pixels than the way is long.
+        let way = |d: Vec2| Some((from(on + d / 2.0)? - from(on - d / 2.0)?).abs().element_sum() / d.length());
+        across.extend(way(vec2(step.x, 0.0)));
+        down.extend(way(vec2(0.0, step.y)));
+    }
+    let most = |mut of: Vec<f32>| {
+        of.sort_by(f32::total_cmp);
+        of.get(((of.len() as f32 * PART) as usize).min(of.len().saturating_sub(1))).copied().filter(|v| *v > 0.0)
+    };
+    Some(vec2(most(across)?, most(down)?))
+}
+
+fn sight_of(m: &Model, n: usize, seen: &[Option<Hits>], allowed: &[bool], rate: Vec2) -> FaceSight {
+    let face = &m.faces[n];
     // Just above a whole number is only the arithmetic.
-    let size = (face.size * vec2(rate, rate / m.tall) - 1e-2).ceil().clamp(Vec2::ONE, Vec2::splat(LARGEST));
+    let size = (face.size * rate - 2e-2).ceil().clamp(Vec2::ONE, Vec2::splat(LARGEST));
     let (w, h, step) = (size.x as usize, size.y as usize, face.size / size);
     // Also texels the edge only touches, or it would be ragged.
     let on: Vec<bool> = (0..w * h).map(|i| face.has(middle(face, w, h, i), step * 0.75)).collect();
@@ -344,6 +397,31 @@ pub fn with_neighbours(m: &Model, textures: &[Texture], n: usize, margin: usize)
             }
         }
     })
+}
+
+/// How much is lost of what a face takes from each picture, from 0 to 1: pixels that belong there, but no texel has them.
+pub fn lost(m: &Model, t: &Texture, n: usize) -> Vec<f32> {
+    let one = |k: usize| {
+        let p = &m.pictures[k];
+        if t.scores[k].used == 0.0 {
+            return 0.0;
+        }
+        let taken: HashSet<[usize; 2]> = t.px.iter().filter(|x| x.source == Source::Picture(k)).map(|x| x.pixel).collect();
+        let alone = hits_where(&m.faces, &p.view, p.image.w, p.image.h, 1, |f, on| {
+            f == n && t.px[t.texel(&m.faces[n], on)].source == Source::Picture(k)
+        });
+        let (mut all, mut gone) = (HashSet::new(), 0);
+        for i in (0..alone.px.len()).filter(|&i| alone.px[i].is_some()) {
+            let at = vec2((i % alone.w) as f32 + 0.5, (i / alone.w) as f32 + 0.5);
+            if let Some((pixel, _)) = p.look(Some(n), at).filter(|l| l.1[3] > 0)
+                && all.insert(pixel)
+            {
+                gone += usize::from(!taken.contains(&pixel));
+            }
+        }
+        gone as f32 / all.len().max(1) as f32
+    };
+    (0..m.pictures.len()).map(one).collect()
 }
 
 /// How opaque a pixel of a patch is that makes its texel see-through. 0 leaves the texel alone.

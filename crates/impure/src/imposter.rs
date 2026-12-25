@@ -21,16 +21,10 @@ pub struct Slice {
 
 /// `shade`: how bright a colour is, 0-255.
 pub fn slices(b: &Bitmap, count: usize, shade: impl Fn(u8) -> f32) -> Vec<Slice> {
-    let last = (0..b.w).rfind(|&x| (0..b.h).any(|y| b.get(x, y) != CLEAR)).unwrap_or(0);
-    let margin = (last + 1) as f32 / (2 * count) as f32;
-    let step = (last as f32 + 1.0 - 2.0 * margin) / (count.max(2) - 1) as f32;
-    let mut cuts: Vec<Vec<usize>> = (0..count - 1).map(|k| cut(b, margin + step * k as f32, &shade)).collect();
-    cuts.push(vec![last; b.h]);
+    let cuts = cuts(b, count, shade);
     let mut before = vec![None; b.h];
     let mut out = Vec::new();
     for cut in cuts {
-        // Two cuts may meet, but never cross.
-        let cut: Vec<usize> = cut.iter().zip(&before).map(|(&x, b)| b.map_or(x, |b: usize| x.max(b))).collect();
         let mut px = b.clone();
         let (mut columns, mut lowest, mut n) = (0, None, 0);
         for (y, row) in px.px.chunks_mut(b.w).enumerate() {
@@ -44,6 +38,21 @@ pub fn slices(b: &Bitmap, count: usize, shade: impl Fn(u8) -> f32) -> Vec<Slice>
             out.push(Slice { px, column: columns as f32 / n as f32 + 0.5, foot: lowest.filter(|&y| y < b.h) });
         }
         before = cut.into_iter().map(Some).collect();
+    }
+    out
+}
+
+/// Where the slices end: for each the last column it has, line by line. The last one has all there is.
+pub fn cuts(b: &Bitmap, count: usize, shade: impl Fn(u8) -> f32) -> Vec<Vec<usize>> {
+    let last = (0..b.w).rfind(|&x| (0..b.h).any(|y| b.get(x, y) != CLEAR)).unwrap_or(0);
+    let margin = (last + 1) as f32 / (2 * count) as f32;
+    let step = (last as f32 + 1.0 - 2.0 * margin) / (count.max(2) - 1) as f32;
+    let mut out: Vec<Vec<usize>> = (0..count - 1).map(|k| cut(b, margin + step * k as f32, &shade)).collect();
+    out.push(vec![last; b.h]);
+    // Two cuts may meet, but never cross.
+    for k in 1..out.len() {
+        let (before, after) = out.split_at_mut(k);
+        after[0].iter_mut().zip(&before[k - 1]).for_each(|(x, b)| *x = (*x).max(*b));
     }
     out
 }

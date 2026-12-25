@@ -6,7 +6,7 @@ use impure::glam::{Vec2, Vec3, vec3};
 use impure::image::Image;
 use impure::model::Model;
 use impure::projection::{Projection, View};
-use impure::remap::{Remap, Sight};
+use impure::remap::{Remap, Sight, lost};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
@@ -58,6 +58,8 @@ pub struct Loaded {
     pub model: Model,
     pub sight: Sight,
     pub remap: Remap,
+    /// How much is lost of each picture on the face with this number.
+    pub lost: Option<(usize, Vec<f32>)>,
     /// Of the chosen picture: with all pictures, and without itself, if somebody wants to know.
     pub checks: Option<(usize, Check, Option<Check>)>,
 }
@@ -240,7 +242,7 @@ impl State {
                         self.pointed = None;
                     }
                 }
-                self.loaded = Some(Loaded { model, sight, remap, checks: None });
+                self.loaded = Some(Loaded { model, sight, remap, lost: None, checks: None });
                 self.error = None;
                 self.version += 1;
             }
@@ -377,6 +379,12 @@ impl State {
 }
 
 impl Loaded {
+    pub fn lost(&mut self, face: usize) {
+        if self.lost.as_ref().is_none_or(|l| l.0 != face) {
+            self.lost = Some((face, lost(&self.model, &self.remap.textures[face], face)));
+        }
+    }
+
     /// `others`: also what the others make of it.
     pub fn check(&mut self, picture: usize, others: bool) {
         if self.checks.as_ref().is_none_or(|c| c.0 != picture) {

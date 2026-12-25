@@ -41,6 +41,11 @@ pub enum Filter {
     Cut {
         rect: [f32; 4],
     },
+    /// A line with as many corners as one likes, going on straight beyond its ends. What is to the right hand of who goes along it is not to
+    /// be used: what is right of it, if it goes up.
+    Trim {
+        line: Vec<[f32; 2]>,
+    },
     /// Turned over, left and right.
     Mirror {},
     Stretch(Stretch),
@@ -165,6 +170,7 @@ impl Filter {
                 }
                 Ok(())
             }
+            Filter::Trim { line } if line.len() < 2 || line.first() == line.last() => Err("the line of a trim needs two ends".into()),
             Filter::Gain { color } => positive(color, "gain"),
             Filter::Gamma { value } => positive(&[*value], "gamma"),
             Filter::Gradient { gain, .. } => positive(gain, "gain"),
@@ -219,6 +225,7 @@ impl Chain {
             match f {
                 Filter::Crop { rect } if !within(rect) => return None,
                 Filter::Cut { rect } if within(rect) => return None,
+                Filter::Trim { line } if beyond(line, at) => return None,
                 _ => {}
             }
         }
@@ -254,11 +261,26 @@ impl Chain {
                         return Some((pixel, [0; 4]));
                     }
                 }
-                Filter::Crop { .. } | Filter::Cut { .. } => {}
+                Filter::Crop { .. } | Filter::Cut { .. } | Filter::Trim { .. } => {}
             }
         }
         Some((pixel, c))
     }
+}
+
+/// Whether a place is to the right hand of who goes along a line.
+fn beyond(line: &[[f32; 2]], p: Vec2) -> bool {
+    // Far further than any picture is large.
+    const FAR: f32 = 1e5;
+    let at = |i: usize| Vec2::from(line[i]);
+    let n = line.len();
+    let (first, last) = (at(0) - (at(1) - at(0)).normalize_or_zero() * FAR, at(n - 1) + (at(n - 1) - at(n - 2)).normalize_or_zero() * FAR);
+    let all = || std::iter::once(first).chain((0..n).map(at)).chain([last]);
+    // From there to a place that is surely to its right, one crosses it an even number of times or an odd one.
+    let sure = (at(0) + at(n - 1)) / 2.0 + (at(n - 1) - at(0)).perp().normalize_or_zero() * FAR * 0.9;
+    let side = |a: Vec2, b: Vec2, c: Vec2| (b - a).as_dvec2().perp_dot((c - a).as_dvec2()) > 0.0;
+    let crossed = all().zip(all().skip(1)).filter(|&(a, b)| side(p, sure, a) != side(p, sure, b) && side(a, b, p) != side(a, b, sure));
+    crossed.count() % 2 == 0
 }
 
 fn step_back(f: &Filter, p: Vec2, wide: f32) -> Vec2 {
@@ -325,6 +347,20 @@ mod tests {
         assert_eq!((look(&key, 5.5, 1.5).unwrap().1[3], look(&key, 6.5, 1.5).unwrap().1[3]), (0, 255));
         let gamma = chain(r#"{ kind = "gamma", value = 2 }"#);
         assert_eq!(look(&gamma, 0.5, 0.5).unwrap().1, [0, 0, 160, 255]);
+    }
+
+    #[test]
+    fn a_trim_takes_away_what_is_right_of_its_line() {
+        // Up, with a bay to the right half way.
+        let c = chain(r#"{ kind = "trim", line = [[4, 8], [4, 6], [7, 5], [4, 4], [4, 2]] }"#);
+        let image = Image::new(10, 10, [9, 9, 9, 255]);
+        let there = |x: f32, y: f32| c.look(&image, None, vec2(x, y)).is_some();
+        assert!(there(3.5, 9.5) && !there(4.5, 9.5), "below its end it goes on");
+        assert!(there(3.5, 0.5) && !there(4.5, 0.5), "and above");
+        assert!(there(5.5, 5.0) && !there(7.5, 5.0) && !there(5.5, 7.0) && !there(5.5, 3.0), "in the bay");
+        // The other way round it takes the other side.
+        let c = chain(r#"{ kind = "trim", line = [[4, 2], [4, 8]] }"#);
+        assert!(c.look(&image, None, vec2(3.5, 5.0)).is_none() && c.look(&image, None, vec2(4.5, 5.0)).is_some());
     }
 
     #[test]

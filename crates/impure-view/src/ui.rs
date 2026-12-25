@@ -301,18 +301,23 @@ fn swatch(ui: &mut Ui, color: Color32) {
 
 /// What each picture gives to the chosen face.
 fn scores(ui: &mut Ui, s: &mut State) {
+    let face = s.face;
+    if let Some(l) = &mut s.loaded {
+        l.lost(face);
+    }
     let Some(l) = &s.loaded else { return };
     let t = &l.remap.textures[s.face];
     ui.strong(&l.model.faces[s.face].name);
     let share = |is: Source| t.share(|t| t.source == is) * 100.0;
     let (open, filled, patched) = (share(Source::Open), share(Source::Filled), share(Source::Patch));
     ui.label(format!("{} x {}, open {open:.0} %, filled {filled:.0} %, by hand {patched:.0} %", t.w, t.h));
-    egui::Grid::new("scores").striped(true).num_columns(5).show(ui, |ui| {
+    egui::Grid::new("scores").striped(true).num_columns(6).show(ui, |ui| {
         for (name, what) in [
             ("picture", "* the one it began with"),
             ("shows", "How much of the face it shows"),
             ("worth", "The same, each texel counting by its density"),
             ("used", "How much of the face is taken from it"),
+            ("lost", "How much of what belongs there has no texel. More texels keep more: `density` of the face"),
             ("tone", "How many times brighter the first picture is: the gain that would make them equal"),
         ] {
             ui.weak(name).on_hover_text(what);
@@ -329,6 +334,8 @@ fn scores(ui: &mut Ui, s: &mut State) {
             ui.label(format!("{:.0} %", score.shows * 100.0));
             ui.label(format!("{:.2}", score.worth));
             ui.label(format!("{:.0} %", score.used * 100.0));
+            let lost = l.lost.as_ref().map_or(0.0, |l| l.1[k]);
+            ui.label(if score.used > 0.0 { format!("{:.0} %", lost * 100.0) } else { String::new() });
             ui.label(score.tone.map_or(String::new(), |t| format!("{:.2} {:.2} {:.2}", t[0], t[1], t[2])));
             ui.end_row();
         }

@@ -3,11 +3,13 @@
 use impure::align::drag;
 use impure::check::{Check, Fit, misfit};
 use impure::edit::Document;
+use impure::export::{export, part, whole};
 use impure::glam::Vec2;
 use impure::image::{Image, Rgba};
 use impure::model::{Model, Spec};
 use impure::raster::hits;
-use impure::remap::{Source, Texture, patch, remap, with_neighbours};
+use impure::remap::{Source, Texture, lost, patch, remap, with_neighbours};
+use impure::slice::propose;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -301,7 +303,7 @@ fn what_is_drawn_in_the_wrong_place_can_be_moved_to_the_right_one() {
     assert!(apart.compared == 64 * 64 && apart.apart < 0.01, "{apart:?}");
     // The pixel is that of the file.
     let t = &r.textures[0];
-    assert_eq!(t.px[16].pixel[0], 30, "where the line is drawn");
+    assert_eq!(t.px[t.texel(&m.faces[0], Vec2::new(0.255, 0.5))].pixel[0], 30, "where the line is drawn");
 }
 
 #[test]
@@ -378,4 +380,118 @@ fn a_mirrored_copy_shows_the_mirror_image_on_the_other_side() {
             }
         }
     }
+}
+
+/// Three posts of one colour each with dark gaps between, the further ones ending higher up, before nothing.
+fn posts() -> Image {
+    Image::from_fn(60, 60, |x, y| match x {
+        x if x >= 48 || y < 10 || y >= 55 - x / 16 * 10 => [0; 4],
+        x if x % 16 == 15 => [2, 2, 2, 255],
+        x => [100 + (x / 16 * 50) as u8, 100, 100, 255],
+    })
+}
+
+const SHEETS: &str = r#"
+    [[part]]
+    name = "row"
+    shape = { kind = "sheets", size = [2, 1.5], depths = [0.5, 1, 1.5] }
+    [[picture]]
+    file = "posts"
+    projection = { kind = "steps", sizes = [50], factor = 0.7, middle = [30, 10], eye = 1 }
+"#;
+
+#[test]
+fn a_picture_goes_through_all_sheets_and_a_cut_ends_each() {
+    let load = |text: &str| Model::new(toml::from_str(text).unwrap(), |_| Ok(posts())).unwrap();
+    let m = load(SHEETS);
+    let r = remap(&m, None);
+    let colors = |t: &Texture| -> Vec<u8> {
+        let mut c: Vec<u8> = t.px.iter().filter(|t| t.color[3] > 0 && t.color[0] > 10).map(|t| t.color[0]).collect();
+        c.sort_unstable();
+        c.dedup();
+        c
+    };
+    assert!(r.textures.iter().all(|t| colors(t) == [100, 150, 200]), "each has all of it, as if the others were not there");
+
+    let made = propose(&m.pictures[0], &m.faces, &[0, 1, 2], false).unwrap();
+    let names: Vec<String> = m.faces.iter().map(|f| f.name.clone()).collect();
+    let mut d = Document::new(SHEETS).unwrap();
+    for f in made.filters(&names) {
+        d.add_filter(0, &f).unwrap();
+    }
+    let depths = made.depths(&[0.5, 1.0, 1.5]);
+    for (i, &v) in depths.iter().enumerate() {
+        d.set_number(&impure::path!["part", 0, "shape", "depths", i], v.into()).unwrap();
+    }
+    let m = load(&d.text());
+    let r = remap(&m, None);
+    let on: Vec<Vec<u8>> = r.textures.iter().map(colors).collect();
+    assert_eq!(on, [vec![100], vec![100, 150], vec![100, 150, 200]], "each has its own and all that stands before it");
+    // The feet are on lines 55, 45 and 35, and the ground is drawn there at these depths.
+    for (d, line) in depths.iter().zip([55.0f32, 45.0, 35.0]) {
+        assert!((10.0 + 50.0 * 0.7f32.powf(*d) - line).abs() < 0.1, "{depths:?}");
+    }
+    // From its own place the stack looks like the picture.
+    let c = Check::new(&m, &r, &m.pictures[0]).sum();
+    assert!(c.apart == 0.0 && c.extra == 0 && c.missing + c.bare < 40, "{c:?}");
+}
+
+#[test]
+fn a_solid_thing_hides_from_sheets_what_is_behind_it() {
+    let post = "[[part]]\nname = \"post\"\nat = [0, 0, 0.2]\nshape = { kind = \"block\", size = [0.3, 2, 0.2] }";
+    let m = Model::new(toml::from_str(&[SHEETS, post].concat()).unwrap(), |_| Ok(Image::new(60, 60, [50, 60, 70, 255]))).unwrap();
+    let r = remap(&m, None);
+    let there = |face: &str, x: f32| {
+        let n = m.faces.iter().position(|f| f.name == face).unwrap();
+        r.textures[n].px[r.textures[n].texel(&m.faces[n], Vec2::new(m.faces[n].size.x / 2.0 + x, m.faces[n].size.y - 0.5))].color[3] > 0
+    };
+    assert!(!there("row.1", 0.0) && !there("row.3", 0.0) && there("row.1", 0.4) && there("post.front", 0.0));
+}
+
+#[test]
+fn no_pixel_is_lost_on_a_long_face_in_perspective() {
+    let look = r#"
+        [[picture]]
+        file = "p"
+        projection = { kind = "steps", sizes = [160, 100], factor = 0.645, middle = [160, 80], eye = 0.5 }"#;
+    // Every pixel is another one.
+    let load = |shape: &str| {
+        let image = Image::from_fn(320, 200, |x, y| [x as u8, y as u8, (x / 256) as u8, 255]);
+        Model::new(toml::from_str(&[shape, look].concat()).unwrap(), |_| Ok(image.clone())).unwrap()
+    };
+    let wall = "[[part]]\nat = [-0.7, 0.4, -1.5]\nshape = { kind = \"plane\", size = [4, 0.8], facing = \"right\" }";
+    let floor = "[[part]]\nat = [0, 0, -1.5]\nshape = { kind = \"plane\", size = [1, 4], facing = \"up\" }";
+    for shape in [wall, floor] {
+        let m = load(shape);
+        let t = &remap(&m, None).textures[0];
+        assert!(lost(&m, t, 0)[0] < 0.005, "{} x {}: {:?}", t.w, t.h, lost(&m, t, 0));
+        assert!(t.w * t.h < 8 * 10_000, "but not at any price: {} x {}", t.w, t.h);
+        // Coarser if one asks for it, and then it says so.
+        let m = load(&format!("density = 60\n{shape}"));
+        assert!(lost(&m, &remap(&m, None).textures[0], 0)[0] > 0.2);
+    }
+}
+
+#[test]
+fn of_a_sheet_only_what_is_on_it_is_written() {
+    let trimmed = SHEETS.to_string() + "filters = [{ kind = \"trim\", line = [[15, 60], [15, 0]], faces = [\"row.1\"] }]";
+    let m = Model::new(toml::from_str(&trimmed).unwrap(), |_| Ok(posts())).unwrap();
+    let r = remap(&m, None);
+    let dir = std::env::temp_dir().join(format!("impure-sheet-{}", std::process::id()));
+    export(&m, &r, &dir).unwrap();
+    let written = Image::load(&dir.join("row.1.png")).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let (f, t) = (&m.faces[0], &r.textures[0]);
+    let [x, y, w, h] = part(f, t);
+    assert!((written.w, written.h) == (w, h) && w * h < t.w * t.h / 3, "{w} x {h} of {} x {}", t.w, t.h);
+    let all = t.px.iter().filter(|p| p.color[3] > 0).count();
+    assert_eq!(written.px.iter().filter(|c| c[3] > 0).count(), all, "nothing on it is cut off");
+    assert!(written.px.iter().all(|c| c[0] > 0), "and what is see-through has a colour");
+    // Edited as it was written, it is a patch for the whole.
+    let mut edited = written.clone();
+    let i = (0..edited.px.len()).find(|&i| edited.px[i][3] > 0).unwrap();
+    edited.px[i] = [1, 2, 3, 255];
+    let p = patch(t, &whole(f, t, edited)).unwrap();
+    let changed: Vec<usize> = (0..p.px.len()).filter(|&i| p.px[i][3] > 0).collect();
+    assert_eq!(changed, [(y + i / w) * t.w + x + i % w]);
 }

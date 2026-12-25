@@ -1,7 +1,9 @@
 //! Changing a model's file without touching what one did not mean to change: comments, order and spaces stay as they are.
 
 use crate::Result;
-use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, Value};
+use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table};
+
+pub use toml_edit::Value;
 
 /// One step down into a file: `picture`, 3, `filters`, 0, `by`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

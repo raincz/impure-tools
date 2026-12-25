@@ -18,6 +18,9 @@ pub struct Face {
     pub size: Vec2,
     /// From left to right on the texture; a flat one has one.
     panels: Vec<Panel>,
+    /// One of a stack that stand one behind the other. It hides nothing when pictures are laid on, only when one looks at it, and there
+    /// only where something is on it.
+    pub sheet: bool,
     /// All of it in triangles, on the texture. They go round like the corners, and none lies on two panels.
     pub triangles: Vec<[Vec2; 3]>,
 }
@@ -39,6 +42,8 @@ pub enum Form {
     Flat(Vec<Vec3>),
     /// A line with bends, and the way across it, from the upper edge of the texture, which is that line, to the lower one.
     Bent { line: Vec<Vec3>, across: Vec3 },
+    /// The corners of a [sheet](Face::sheet).
+    Sheet(Vec<Vec3>),
 }
 
 impl Form {
@@ -47,6 +52,7 @@ impl Form {
         match self {
             Form::Flat(corners) => Form::Flat(to(corners)),
             Form::Bent { line, across } => Form::Bent { line: to(line), across: turn * across },
+            Form::Sheet(corners) => Form::Sheet(to(corners)),
         }
     }
 }
@@ -56,6 +62,7 @@ impl Face {
         let made = match form {
             Form::Flat(corners) => Face::flat(name.clone(), corners),
             Form::Bent { line, across } => Face::bent(name.clone(), line, across),
+            Form::Sheet(corners) => Face::flat(name.clone(), corners).map(|f| Face { sheet: true, ..f }),
         };
         made.map_err(|e| format!("face {name}: {e}").into())
     }
@@ -82,7 +89,15 @@ impl Face {
         let origin = right * least.x + down * least.y + normal * corners[0].dot(normal);
         let outline: Vec<Vec2> = corners.iter().map(|c| on(c) - least).collect();
         let triangles = triangles(&outline).ok_or("its edge crosses itself")?;
-        Ok(Face { name, corners, outline, size: most - least, panels: vec![Panel { from: 0.0, origin, right, down }], triangles })
+        Ok(Face {
+            name,
+            corners,
+            outline,
+            size: most - least,
+            panels: vec![Panel { from: 0.0, origin, right, down }],
+            sheet: false,
+            triangles,
+        })
     }
 
     /// The line goes from left to right as seen from outside.
@@ -108,7 +123,7 @@ impl Face {
             let [a, b, c, d] = [vec2(l, high), vec2(r, high), vec2(r, 0.0), vec2(l, 0.0)];
             [[a, b, c], [a, c, d]]
         });
-        Ok(Face { name, corners, outline, size: vec2(wide, high), triangles: pieces.collect(), panels })
+        Ok(Face { name, corners, outline, size: vec2(wide, high), sheet: false, triangles: pieces.collect(), panels })
     }
 
     /// The point in space for a place on the texture, measured in space from its upper left corner.
@@ -218,6 +233,9 @@ pub enum Shape {
         #[serde(default = "steps")]
         steps: usize,
     },
+    /// Something uneven, such as rock or a wood, as flat sheets that look to the front, one behind the other. All are as large, around the
+    /// middle of their foot; what is on each is for the pictures' filters to say. `depths`: how far back each stands, the nearest first.
+    Sheets { size: [f32; 2], depths: Vec<f32> },
     /// Anything else, face by face.
     Faces { faces: Vec<Corners> },
 }
@@ -347,6 +365,10 @@ impl Shape {
                     named("left", end(3)),
                     named("top", moved(lying(w, depth, h, true), back / 2.0)),
                 ]
+            }
+            Shape::Sheets { size: [w, h], depths } => {
+                let one = |(k, d): (usize, &f32)| ((k + 1).to_string(), Form::Sheet(quad(*w, 0.0, *h, -d)));
+                depths.iter().enumerate().map(one).collect()
             }
             Shape::Faces { faces } => faces.iter().map(|f| named(&f.name, f.corners.iter().map(|&c| c.into()).collect())).collect(),
         }

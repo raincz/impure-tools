@@ -5,7 +5,8 @@ use impure::check::{Check, Fit, misfit};
 use impure::export;
 use impure::image::Image;
 use impure::model::{Model, Spec};
-use impure::remap::{Remap, Sight, Source, patch, remap, with_neighbours};
+use impure::remap::{Remap, Sight, Source, lost, patch, remap, with_neighbours};
+use impure::slice::propose;
 use std::path::{Path, PathBuf};
 
 const USAGE: &str = "\
@@ -16,6 +17,8 @@ usage: impure COMMAND MODEL.toml ... [--art FOLDER]
   unfold MODEL FACE OUT.png           a face with its neighbours folded flat around it: do lines go on across the edge?
   redraw MODEL FOLDER                 the model as each picture would show it, beside the picture and what differs
   vary MODEL WHAT FROM TO STEP        try values for a number of the model, such as part.0.shape.ridge, and say which fits best
+  cut MODEL PICTURE PART [--turned]   where to cut a picture for the sheets of a part, and how far back each stands: a proposal, to be
+                                      put into the model by hand; --turned: the near end is on the right
   patch MODEL FACE EDITED.png OUT.png what was changed by hand in an exported texture, as a patch
 
 --art: the folder the pictures are in; without it, that of the model";
@@ -32,11 +35,13 @@ fn main() -> std::process::ExitCode {
 
 fn run() -> Result<()> {
     let (mut words, mut art, mut mesh) = (Vec::new(), None, false);
+    let mut turned = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--art" => art = Some(PathBuf::from(args.next().ok_or("--art needs a folder")?)),
             "--mesh" => mesh = true,
+            "--turned" => turned = true,
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return Ok(());
@@ -59,7 +64,7 @@ fn run() -> Result<()> {
             let r = remap(&m, None);
             export::export(&m, &r, to)?;
             if mesh {
-                export::mesh(&m, to)?;
+                export::mesh(&m, &r, to)?;
             }
             r.warnings.iter().for_each(|w| eprintln!("{w}"));
             println!("{} textures in {}", r.textures.len(), to.display());
@@ -71,11 +76,27 @@ fn run() -> Result<()> {
         }
         ["redraw", file, to] => redraw(&load(file)?, Path::new(to))?,
         ["vary", file, what, from, to, step] => vary(file, art, what, [from.parse()?, to.parse()?, step.parse()?])?,
+        ["cut", file, picture, part] => {
+            let m = load(file)?;
+            let p = m.pictures.iter().find(|p| p.name == picture).ok_or_else(|| format!("there is no picture {picture}"))?;
+            let of = |n: &str| n.rsplit_once('.').map_or("", |n| n.0) == part;
+            let sheets: Vec<usize> = (0..m.faces.len()).filter(|&f| m.faces[f].sheet && of(&m.faces[f].name)).collect();
+            let made =
+                propose(p, &m.faces, &sheets, turned).ok_or_else(|| format!("{part} has no two sheets, or {picture} shows nothing"))?;
+            println!("For the filters of {picture}:\n");
+            let names: Vec<String> = sheets.iter().map(|&f| m.faces[f].name.clone()).collect();
+            made.filters(&names).iter().for_each(|f| println!("    {f},"));
+            println!("\nHow much further back than now, by where their feet are drawn:\n");
+            for (n, b) in names.iter().zip(&made.back) {
+                println!("  {n}: {}", b.map_or("its foot is not in the picture".into(), |b| format!("{b:+.3}")));
+            }
+        }
         ["patch", file, face, edited, out] => {
             let m = load(file)?;
             let n = m.faces.iter().position(|f| f.name == face).ok_or_else(|| format!("there is no face {face}"))?;
             let t = &remap(&m, None).textures[n];
-            let p = patch(t, &Image::load(Path::new(edited))?)?;
+            // Of a sheet only a part was written.
+            let p = patch(t, &export::whole(&m.faces[n], t, Image::load(Path::new(edited))?))?;
             let changed = p.px.iter().filter(|c| c[3] > 0).count();
             p.save(Path::new(out))?;
             println!("{changed} texels changed. For the model, with the path as seen from the folder of the pictures:\n");
@@ -88,7 +109,8 @@ fn run() -> Result<()> {
 
 fn show(m: &Model, r: &Remap) {
     let percent = |v: f32| format!("{:.0} %", v * 100.0);
-    for (f, t) in m.faces.iter().zip(&r.textures) {
+    for (n, (f, t)) in m.faces.iter().zip(&r.textures).enumerate() {
+        let lost = lost(m, t, n);
         let mut line = format!("{}: {} x {}", f.name, t.w, t.h);
         for (what, is) in [("open", Source::Open), ("filled", Source::Filled), ("patched", Source::Patch)] {
             let share = t.share(|t| t.source == is);
@@ -103,7 +125,14 @@ fn show(m: &Model, r: &Remap) {
         for (k, (p, s)) in m.pictures.iter().zip(&t.scores).enumerate().filter(|(_, (_, s))| s.shows > 0.0) {
             let tone = s.tone.map_or(String::new(), |t| format!("  tone {:.2} {:.2} {:.2}", t[0], t[1], t[2]));
             let base = if t.base == Some(k) { "*" } else { " " };
-            println!("  {base} {:20} shows {:>5}  worth {:.2}  used {:>5}{tone}", p.name, percent(s.shows), s.worth, percent(s.used));
+            println!(
+                "  {base} {:20} shows {:>5}  worth {:.2}  used {:>5}  lost {:>5}{tone}",
+                p.name,
+                percent(s.shows),
+                s.worth,
+                percent(s.used),
+                percent(lost[k])
+            );
         }
     }
     r.warnings.iter().for_each(|w| println!("{w}"));

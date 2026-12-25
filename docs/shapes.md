@@ -11,8 +11,8 @@ What the pictures of old games turn out to show, and ways that worked to make it
 | [metal frames](#metal-frames) | frame of blocks | front and side | inside from the side view | |
 | [holes](#holes) | rim and shaft | one, in perspective | cut apart | |
 | [ladders](#ladders) | posts and rungs | front and side | solid | `solid.rs` |
-| [trees](#trees) | slices | front and side | later | |
-| [ragged rock](#ragged-rock) | slices | front and side | later | `imposter.rs` |
+| [trees](#trees) | sheets | front and side | later | |
+| [ragged rock](#ragged-rock) | sheets | from aside | cut along what is dark | built |
 | [things on a wall](#things-on-a-wall) | none | front and side | by direction | |
 | [chests](#chests) | block | four sides | one each | next |
 
@@ -75,7 +75,7 @@ Front and side view with the same lines. The front says where there is wood, the
 
 ## Trees
 
-Slices parallel to the picture, see [design.md](design.md#slices-for-later).
+Slices parallel to the picture, see [design.md](design.md#sheets).
 
 - From the front the row, flat. Along it single trees across the row, alternating, so that each covers the gap behind the one before.
 - What the picture has below the foot of the trees, roots drawn as lying before them, is folded onto the ground, as deep as the perspective says.
