@@ -9,4 +9,4 @@ The first version with a number.
 - A file is an impure: one model or several, and what is seen from where.
 - Models: shapes with flat and bent faces, sheets; pictures with projections, filters and anchors; textures out of these.
 - Found from anchors: where a picture was drawn from, and in which kind of projection.
-- A viewer, a command line that does the same without a window, and the library both are made of.
+- An editor, `impurer`, a command line that does the same without a window, `impure`, and the library both are made of.

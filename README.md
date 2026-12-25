@@ -10,13 +10,13 @@ It knows no game. Any game's converter can use it, for faux 3D as well as for is
 
 ## Using it
 
-A file that does not exist yet begins a new model. Try a sample first, `cottage.toml` with one model, `grass.toml` and `floor.toml` with others from other sides: `cargo run --release -p impure-view -- samples/cottage.toml`
+A file that does not exist yet begins a new model. Try a sample first, `cottage.toml` with one model, `grass.toml` and `floor.toml` with others from other sides: `cargo run --release -p impure-edit -- samples/cottage.toml`
 
-    cargo run --release -p impure-view -- MODEL.toml       # look at a model and change it
+    cargo run --release -p impure-edit -- MODEL.toml       # look at a model and change it
     cargo run --release -p impure-cli -- show MODEL.toml   # what each picture gives to each face
     cargo run --release -p impure-cli -- export MODEL.toml OUT --mesh
 
-`impure-cli` can also draw a model back through its pictures (`redraw`), find a number of the shape that fits best (`vary`) and take what was painted by hand out of an exported texture (`patch`). Pictures are found from where the model is.
+Once built, the editor is `impurer` and the command line `impure`. The command line can also draw a model back through its pictures (`redraw`), find a number of the shape that fits best (`vary`) and take what was painted by hand out of an exported texture (`patch`). Pictures are found from where the model is.
 
 - [docs/format.md](docs/format.md): the file that describes a model.
 - [docs/agents.md](docs/agents.md): the same without a window, by commands: for scripts and agents.
@@ -27,7 +27,7 @@ A file that does not exist yet begins a new model. Try a sample first, `cottage.
 
 ## State
 
-Shapes with flat faces work, from the model file to textures, with a viewer in which values can be changed and what is drawn in the wrong place dragged to the right one. A file is an impure: one model, or several that are [wired together](docs/format.md#several-models-in-one), to show others from other sides. `relief`, `solid` and `imposter` are pieces from earlier work, to be built upon.
+Shapes with flat faces work, from the model file to textures, with an editor in which values can be changed and what is drawn in the wrong place dragged to the right one. A file is an impure: one model, or several that are [wired together](docs/format.md#several-models-in-one), to show others from other sides. `relief`, `solid` and `imposter` are pieces from earlier work, to be built upon.
 
     cargo test
 

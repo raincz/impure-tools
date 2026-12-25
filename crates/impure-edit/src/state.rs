@@ -666,7 +666,7 @@ mod tests {
 
     #[test]
     fn a_changed_file_is_shown_anew_and_a_broken_one_leaves_what_was_there() {
-        let dir = std::env::temp_dir().join(format!("impure-view-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("impure-look-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (file, art) = (dir.join("m.toml"), dir.join("a.png"));
         let text = |w: u32| {

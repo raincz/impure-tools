@@ -1,6 +1,6 @@
 # The file
 
-One TOML file says everything about one object, an **impure**: the models it is made of and which of them is seen from where; and of each model its shape, its pictures, how each was projected, and what to do about gaps. The viewer, the command line and the library all read the same file. The viewer also writes it, and leaves comments and everything it did not change as they were. [samples/cottage.toml](../samples/cottage.toml) is a whole one.
+One TOML file says everything about one object, an **impure**: the models it is made of and which of them is seen from where; and of each model its shape, its pictures, how each was projected, and what to do about gaps. The editor, the command line and the library all read the same file. The editor also writes it, and leaves comments and everything it did not change as they were. [samples/cottage.toml](../samples/cottage.toml) is a whole one.
 
 **Its format is number 1**, which every file says at its top. The number goes up only when files as they are would be read wrongly or not at all, and then the older ones are still told apart. What is merely added leaves it. A file of a later format is refused, with the advice to get a newer version. The library has a [version](../CHANGELOG.md) of its own.
 
@@ -21,7 +21,7 @@ Very often there is one model, and nothing to say about where it is seen from:
 
 Each `[[model.part]]`, `[[model.picture]]` and so on belongs to the `[[model]]` above it. With several models `[[show]]` says [which is seen from where](#several-models-in-one).
 
-A new model: give the viewer the name of a file that does not exist yet, and choose a shape. *Add picture* takes one or several from any folder, beginning where the model is, or drop files on the window; it then floats beside the model, before the side you look at, and is drawn from there onto all it meets. More shapes are under *Shape*. A picture is taken out again with the x beside it, and its file stays. Nothing is written before it is saved.
+A new model: give the editor the name of a file that does not exist yet, and choose a shape. *Add picture* takes one or several from any folder, beginning where the model is, or drop files on the window; it then floats beside the model, before the side you look at, and is drawn from there onto all it meets. More shapes are under *Shape*. A picture is taken out again with the x beside it, and its file stays. Nothing is written before it is saved.
 
 **Changing a filter.** Click it in the list. Its picture is then shown large beside the model, all other filters as they are, with what this one has to pull at. *Back* or Esc leads to the whole model again.
 
@@ -100,10 +100,10 @@ Projections:
 
 "This place on the model is that one in the picture", as a point or as a line: two ends, and as many corners between them as one likes. Both sides have the same number of places, in the same order, and each piece from one place to the next is a line of its own. `on` is on the face's texture, from 0 to 1 from the upper left corner, `at` in the picture's file in pixels, whatever its filters do. By themselves anchors change nothing. They are for two things, best in this order:
 
-1. **To find where the picture was drawn from.** *Put it in place* in the viewer, or `impure fit MODEL PICTURE`, changes numbers until the anchors are as near to each other as can be. When the game's law is known (`steps`) that is only `at`, and two or three points will do. For a `camera` it takes four or more, not all on one flat face. The same holds for the angles of a floating picture (`plane`): with such anchors they are found as well, otherwise only its place and size, as something flat looks the same turned to either side. How far before the model it floats stays as it was. Art is never quite right, so with enough anchors what is further off than most counts little, and a single wrong click does no harm. Other numbers can be asked for, among them the sizes of a shape. Of a line only how far the model's lies beside the drawn one counts, not where on it its ends are. What remains is said for each anchor: one that is far off is a wrong click, or the shape is wrong.
+1. **To find where the picture was drawn from.** *Put it in place* in the editor, or `impure fit MODEL PICTURE`, changes numbers until the anchors are as near to each other as can be. When the game's law is known (`steps`) that is only `at`, and two or three points will do. For a `camera` it takes four or more, not all on one flat face. The same holds for the angles of a floating picture (`plane`): with such anchors they are found as well, otherwise only its place and size, as something flat looks the same turned to either side. How far before the model it floats stays as it was. Art is never quite right, so with enough anchors what is further off than most counts little, and a single wrong click does no harm. Other numbers can be asked for, among them the sizes of a shape. Of a line only how far the model's lies beside the drawn one counts, not where on it its ends are. What remains is said for each anchor: one that is far off is a wrong click, or the shape is wrong.
 2. **To bend the picture** where it is not drawn as the shape is. The filter `anchors` brings each to where the model has it, all at once.
 
-In the viewer both are one thing, the filter *anchors*: add it, or press *Anchors* above the model. The picture lies flat beside the model. Click a place in one and the same in the other; corners of the model catch the mouse. With *Lines* one clicks on, place after place, until Enter or *End the line*. A point that is there already can be clicked for the next anchor: they then share that place, and move together when it is dragged. A click on the first place closes a line. An anchor is on one face, so a line that goes on over a corner to another face becomes several. The right button takes one place away. The model shows at once what comes of it, unless the filter is off. *Put it in place* is the fit. It also tries whether the picture is no flat plane but drawn in perspective, or the other way round, and changes the `projection` if that is clearly better; *may change* has a tick for it. Taking the filter out takes its points with it.
+In the editor both are one thing, the filter *anchors*: add it, or press *Anchors* above the model. The picture lies flat beside the model. Click a place in one and the same in the other; corners of the model catch the mouse. With *Lines* one clicks on, place after place, until Enter or *End the line*. A point that is there already can be clicked for the next anchor: they then share that place, and move together when it is dragged. A click on the first place closes a line. An anchor is on one face, so a line that goes on over a corner to another face becomes several. The right button takes one place away. The model shows at once what comes of it, unless the filter is off. *Put it in place* is the fit. It also tries whether the picture is no flat plane but drawn in perspective, or the other way round, and changes the `projection` if that is clearly better; *may change* has a tick for it. Taking the filter out takes its points with it.
 
 **What is right already** can be held where it is, so that nothing else warps it: click places on the model only, and press *Keep it as it is*. Such a guard is an anchor like any other, whose place in the picture is the one the model has there now. It also holds against stretches before and after the filter, along the whole of its line, unless these are for some `faces` only. Between guards the picture still gives way.
 
@@ -116,7 +116,7 @@ In the viewer both are one thing, the filter *anchors*: add it, or press *Anchor
     shows = ["lid"]
     weight = 0
 
-A gradient from one colour at the upper edge to another at the lower one, as large as `size`; in so many bands as `steps` says, or smooth with 0. Beside pixel art bands look better. The same colour twice is a plain one. *Add gradient* in the viewer makes one for the chosen face.
+A gradient from one colour at the upper edge to another at the lower one, as large as `size`; in so many bands as `steps` says, or smooth with 0. Beside pixel art bands look better. The same colour twice is a plain one. *Add gradient* in the editor makes one for the chosen face.
 
 It is a picture like any other, with filters, a projection and a weight. With weight 0 it fills what is in no picture: the top of a lid, the back of a frame. If several do, the first in the file comes first. A picture that shows such a place nearly edge-on still goes before it; keep that one to its own faces with `shows`. In `model.json` all of these are listed as `made_up`.
 
@@ -137,7 +137,7 @@ They work from the first to the last, each on what the one before made, and plac
 | `mirror` | turned over, left and right |
 | `stretch` | see below |
 | `anchors` | only one for each picture: brings what the picture's [anchors](#anchors) tie together to the same place, and what lies between evenly with it, like a thin sheet held there. One point moves all of it, two stretch it along the way between them, three turn and shear it, more bend it. `reach`: only so many pixels around them, fading over as many again; 0 is the whole picture. Anchors that are close and pull in different ways can fold the picture over; nothing prevents that yet |
-| `gain` | `color = [r, g, b]`: colours times this. *Match brightness* in the viewer adds one that makes the picture as bright as the first one of the chosen face |
+| `gain` | `color = [r, g, b]`: colours times this. *Match brightness* in the editor adds one that makes the picture as bright as the first one of the chosen face |
 | `gamma` | `value`: above 1 brighter in the middle, below 1 darker |
 | `gradient` | `from`, `to`: two places; `gain = [a, b]`: brightness there, changing between them; `curve`: 1 evenly, above 1 most of it near the second place, below 1 near the first |
 | `key` | `color`, `near`: see-through where it is of this colour, or so near to it |
@@ -203,7 +203,7 @@ One object that is something else from each side. What it consists of are models
 | a figure drawn from eight sides | an upright plane for each, 45 degrees each, turned to its side. Where only five were drawn, the others are `mirror`ed |
 | a thing on a wall | the front picture, and one that stands out from the wall for who looks along it; at once, where both have their main feature in the same place |
 
-In the viewer *Impure*, above everything else, is for what is shown from where. Beside it is each model, to be changed by itself, and + for another one. On the command line `FILE.toml:NAME` is one of them.
+In the editor *Impure*, above everything else, is for what is shown from where. Beside it is each model, to be changed by itself, and + for another one. On the command line `FILE.toml:NAME` is one of them.
 
 In the library, `object::angles` gives the angles for the way from the object to the eye, and `Show::much` how much of a model is there.
 
@@ -220,13 +220,13 @@ To make one, export, paint in the texture, and let the tool take out what you ch
 
 ## Two common cases
 
-**Only one side of a lining is drawn**, as one sees when walking past an opening. If you know that the thing is even, set up the picture for that side, and then choose *Duplicate mirrored* in the viewer, or `impure duplicate MODEL PICTURE --mirrored`. That gives the same `file` a second time, with a `name` of its own, all the same filters and `{ kind = "mirror" }` after them, so that they go on working as they do. It is attached from the other side of the model's middle, x = 0: `turn` and the first number of `at` change their sign, the projection is turned over, and `left` and `right` in the names of faces change places. Where a face lists the pictures it may be made `from`, the new one is added. From then on it is a picture like any other, to be changed by itself. The tool never assumes that anything is even.
+**Only one side of a lining is drawn**, as one sees when walking past an opening. If you know that the thing is even, set up the picture for that side, and then choose *Duplicate mirrored* in the editor, or `impure duplicate MODEL PICTURE --mirrored`. That gives the same `file` a second time, with a `name` of its own, all the same filters and `{ kind = "mirror" }` after them, so that they go on working as they do. It is attached from the other side of the model's middle, x = 0: `turn` and the first number of `at` change their sign, the projection is turned over, and `left` and `right` in the names of faces change places. Where a face lists the pictures it may be made `from`, the new one is added. From then on it is a picture like any other, to be changed by itself. The tool never assumes that anything is even.
 
 *Duplicate* makes a plain copy. The original is not looked at again by either of them.
 
 ### Two pictures that do not agree
 
-Two pictures of one thing may have the same stones in different sizes. Where faces from both meet, the joints then do not go on around the corner. In the viewer choose one of the faces and press *Unfold*: it is shown large, with its neighbours folded flat around it. Drag a joint to where it belongs, on the face or on a neighbour. That adds a `stretch` to the picture it is from, whose line lies across the drag. Click it in the list of filters, and its handles are drawn in the picture: the ends of the line, where it goes, and how far the picture gives way.
+Two pictures of one thing may have the same stones in different sizes. Where faces from both meet, the joints then do not go on around the corner. In the editor choose one of the faces and press *Unfold*: it is shown large, with its neighbours folded flat around it. Drag a joint to where it belongs, on the face or on a neighbour. That adds a `stretch` to the picture it is from, whose line lies across the drag. Click it in the list of filters, and its handles are drawn in the picture: the ends of the line, where it goes, and how far the picture gives way.
 
 `impure unfold MODEL FACE OUT.png` gives the same view as a picture.
 
@@ -236,7 +236,7 @@ Rock or a wood has no surface to put a picture on. Taken apart into flat sheets 
 
 **A picture goes through all sheets of a stack**, as if the others were not there; only solid things hide something from them. So without any cut each sheet has the whole picture. A `trim` for one sheet (`faces = ["rock.2"]`) says where it ends. If that is all, each sheet has its own piece and also all that stands before it, and there is no hole behind the nearer ones when one looks from aside. If the same thing should not be seen twice, trim the other side as well; what is then open can be filled or left open.
 
-*Cut up* in the viewer, in the shape of a chosen sheet, makes a first proposal for the picture chosen on the left; `impure cut MODEL PICTURE PART` prints the same. It cuts along what is dark, and puts each sheet where its foot is drawn on the ground. A foot that is beyond the picture's edge is only guessed at from the others. With *turned* the near end is on the right.
+*Cut up* in the editor, in the shape of a chosen sheet, makes a first proposal for the picture chosen on the left; `impure cut MODEL PICTURE PART` prints the same. It cuts along what is dark, and puts each sheet where its foot is drawn on the ground. A foot that is beyond the picture's edge is only guessed at from the others. With *turned* the near end is on the right.
 
 **Nothing can check the depths.** From the picture's own place the stack looks like the picture, however far apart the sheets stand. Look at it from aside.
 

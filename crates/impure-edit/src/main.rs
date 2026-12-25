@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const USAGE: &str = "\
-usage: impure-view MODEL.toml [--size WxH] [--art FOLDER] [--shot OUT.png [--click X,Y | --drag X,Y,X,Y | --close]... [--point X,Y]]
+usage: impurer MODEL.toml [--size WxH] [--art FOLDER] [--shot OUT.png [--click X,Y | --drag X,Y,X,Y | --close]... [--point X,Y]]
 
 If there is no such file yet, a new model begins.
 
@@ -145,7 +145,7 @@ fn run() -> impure::Result<()> {
             }
             "--size" => size = two(&next()?, 'x').ok_or("--size needs WxH")?,
             "--version" => {
-                println!("impure-view {}, format {}", impure::object::VERSION, impure::object::FORMAT);
+                println!("impurer {}, format {}", impure::object::VERSION, impure::object::FORMAT);
                 return Ok(());
             }
             "-h" | "--help" => {
@@ -164,5 +164,5 @@ fn run() -> impure::Result<()> {
     let options =
         eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_inner_size(size).with_title(title), ..Default::default() };
     let app = App { state, shot, clicks, point, frames: 0, taken: Shot::default() };
-    eframe::run_native("impure-view", options, Box::new(|_| Ok(Box::new(app)))).map_err(|e| e.to_string().into())
+    eframe::run_native("impurer", options, Box::new(|_| Ok(Box::new(app)))).map_err(|e| e.to_string().into())
 }

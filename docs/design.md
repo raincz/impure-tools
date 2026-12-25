@@ -125,13 +125,13 @@ Plain data. How a renderer shows it is not our business, but [lessons.md](lesson
 
 ## The model file
 
-One readable file per thing, and the only truth: a text editor changes it and the viewer shows it at once; later the viewer changes it too. Paths to pictures begin where the model is, or in a folder given from outside, so models can be published where art cannot. See [format.md](format.md).
+One readable file per thing, and the only truth: a text editor changes it and the impurer shows it at once; the impurer changes it too. Paths to pictures begin where the model is, or in a folder given from outside, so models can be published where art cannot. See [format.md](format.md).
 
 ## Shapes
 
 First, with sizes to set: a plane, a block, a slanted block, a prism (gable), an outline pulled into depth, and several of these put together, such as an arch. Later: meshes from other programs. This is not to become a modelling program.
 
-## Viewer
+## Editor
 
 One main view: the model as it is, on its right the textures of its faces, unfolded, with what each picture gives; on its left the pictures, each with its filters. The chosen picture can float beside the model.
 
@@ -141,7 +141,7 @@ Point at a place in one and it lights up in the other two. That alone answers mo
 
 Every number of a picture, a filter or a shape can be changed beside it, and places also by handles in the picture. The model follows at once. All can be undone; the file is written only when asked, and not over somebody else's changes. Still missing: painting never and always, a patch by hand, more than one line at a time.
 
-The library does all of it without the viewer as well, so that a model can be worked on by someone, or something, that only has a command line.
+The library does all of it without the editor as well, so that a model can be worked on by someone, or something, that only has a command line.
 
 ## Sheets
 
@@ -155,9 +155,9 @@ Still open: trees. What stands behind the first ones may have to come from elsew
 
 1. *Done:* flat faces, projections, density, picking, patches, export. Test: a block made up in code, drawn through known projections and won back.
 2. *Done:* drawing back, comparing, varying a number. Test: the ridge of the sample's roof.
-3. *Done:* the viewer, only to look at.
+3. *Done:* the editor, at first only to look at.
 4. *Done:* faces with corners that go inwards; bent faces with one texture; an arch, fitted to a front view and a view past it.
-5. *Done:* filters; values changed in the viewer, joints dragged, all saved.
+5. *Done:* filters; values changed in the editor, joints dragged, all saved.
 6. *Done:* sheets, with a first proposal for the cuts. Test: a wall of rock, against one taken apart by hand.
 7. *Done:* impures. A model stays what it was, and an object wires several together. Test: a figure from eight sides, a floor by quarters.
 8. More models, and what they turn out to need: seams along dark lines, other shapes. A chest with four pictures.
@@ -165,7 +165,7 @@ Still open: trees. What stands behind the first ones may have to come from elsew
 ## Open
 
 - Tiles between two quarters. The same picture laid a quarter further has its stones in other places, so two of them at once look double. Perhaps tied together by anchors, stones could wander from one to the other.
-- Walking past in the viewer: what is wrong with an impure is seen in motion.
+- Walking past in the editor: what is wrong with an impure is seen in motion.
 - What is near the eye or seen from its edge should fade as well. That goes by the distance and by each part, not by the side of the object.
 - Which numbers can be found together: how high the eye is, the vanishing point and how high the model stands in a picture can stand in for each other. A fit then ends somewhere, and looks right.
 - Two pictures drawn from different art, not only from different places: can the tool tell, by the difference left after shading?
