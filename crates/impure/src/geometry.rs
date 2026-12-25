@@ -237,7 +237,7 @@ pub enum Shape {
     /// middle of their foot; what is on each is for the pictures' filters to say. `depths`: how far back each stands, the nearest first.
     Sheets { size: [f32; 2], depths: Vec<f32> },
     /// Anything else, face by face.
-    Faces { faces: Vec<Corners> },
+    Faces { faces: Vec<Piece> },
 }
 
 fn steps() -> usize {
@@ -246,9 +246,24 @@ fn steps() -> usize {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Corners {
+pub struct Piece {
     pub name: String,
+    /// Of a flat one, counter-clockwise as seen from outside.
+    #[serde(default)]
     pub corners: Vec<[f32; 3]>,
+    /// Of a bent one, such as a lid: the points it is bent at, from left to right as seen from outside, and the way from there down to its
+    /// other edge.
+    #[serde(default)]
+    pub line: Vec<[f32; 3]>,
+    #[serde(default)]
+    pub across: [f32; 3],
+}
+
+impl Piece {
+    fn form(&self) -> Form {
+        let of = |p: &[[f32; 3]]| p.iter().map(|&p| p.into()).collect();
+        if self.line.is_empty() { Form::Flat(of(&self.corners)) } else { Form::Bent { line: of(&self.line), across: self.across.into() } }
+    }
 }
 
 const AROUND: [&str; 4] = ["front", "right", "back", "left"];
@@ -370,7 +385,7 @@ impl Shape {
                 let one = |(k, d): (usize, &f32)| ((k + 1).to_string(), Form::Sheet(quad(*w, 0.0, *h, -d)));
                 depths.iter().enumerate().map(one).collect()
             }
-            Shape::Faces { faces } => faces.iter().map(|f| named(&f.name, f.corners.iter().map(|&c| c.into()).collect())).collect(),
+            Shape::Faces { faces } => faces.iter().map(|f| (f.name.clone(), f.form())).collect(),
         }
     }
 }

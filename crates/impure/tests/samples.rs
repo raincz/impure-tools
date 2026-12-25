@@ -74,7 +74,7 @@ fn drawn(name: &str) -> (Spec, Vec<(PathBuf, Image)>) {
                 _ => [0; 4],
             }
         });
-        (p.file.clone(), image)
+        (p.file.clone().unwrap(), image)
     };
     let pictures = m.pictures.iter().map(draw).collect();
     (spec, pictures)

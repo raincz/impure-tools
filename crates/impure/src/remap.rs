@@ -47,6 +47,7 @@ pub struct Score {
     pub tone: Option<[f32; 3]>,
 }
 
+#[derive(Clone)]
 pub struct Texture {
     pub w: usize,
     pub h: usize,
@@ -55,6 +56,8 @@ pub struct Texture {
     pub scores: Vec<Score>,
     /// The picture it began with.
     pub base: Option<usize>,
+    /// The face it was made for, if this one only has it as well.
+    pub same: Option<usize>,
     /// Stands for the face, its place in space and the size of its texture. A patch painted for another one does not fit.
     pub made_for: String,
 }
@@ -138,7 +141,12 @@ impl Sight {
     /// `without`: as if that picture were not there. The textures stay as large as they are with it.
     pub fn remap(&self, m: &Model, without: Option<usize>) -> Remap {
         let mut warnings = Vec::new();
-        let textures = self.faces.iter().enumerate().map(|(n, f)| texture(m, n, f, without, &mut warnings)).collect();
+        let mut textures: Vec<Texture> = self.faces.iter().enumerate().map(|(n, f)| texture(m, n, f, without, &mut warnings)).collect();
+        for n in 0..textures.len() {
+            if let Some(of) = m.wishes[n].same {
+                textures[n] = Texture { same: Some(of), ..textures[of].clone() };
+            }
+        }
         Remap { textures, warnings }
     }
 }
@@ -231,11 +239,19 @@ fn face_sight(m: &Model, n: usize, seen: &[Option<Hits>]) -> FaceSight {
     let wanted =
         |k: usize| wish.from.as_ref().is_none_or(|f| f.contains(&k)) && m.pictures[k].shows.as_ref().is_none_or(|f| f.contains(&n));
     let allowed: Vec<bool> = (0..m.pictures.len()).map(|k| seen[k].is_some() && wanted(k)).collect();
+    // Made for another one.
+    if wish.same.is_some() {
+        return sight_of(m, n, seen, &vec![false; allowed.len()], Vec2::ZERO);
+    }
     let square = |rate: f32| vec2(rate, rate / m.tall);
     if let Some(d) = wish.density {
         return sight_of(m, n, seen, &allowed, square(d));
     }
-    let Some(rate) = finest(m, n, &allowed, seen) else { return sight_of(m, n, seen, &allowed, square(UNKNOWN)) };
+    // What only fills in does not say how fine the rest is, unless there is nothing else.
+    let real: Vec<bool> = (0..allowed.len()).map(|k| allowed[k] && m.pictures[k].weight > 0.0).collect();
+    let Some(rate) = finest(m, n, &real, seen).or_else(|| finest(m, n, &allowed, seen)) else {
+        return sight_of(m, n, seen, &allowed, square(UNKNOWN));
+    };
     // First to see which pictures are taken, then as fine as those are where they are finest: so none of their pixels is lost.
     let first = sight_of(m, n, seen, &allowed, square(rate));
     let t = texture(m, n, &first, None, &mut Vec::new());
@@ -254,9 +270,10 @@ fn needed(m: &Model, n: usize, t: &Texture) -> Option<Vec2> {
     let face = &m.faces[n];
     let step = face.size / vec2(t.w as f32, t.h as f32);
     let (mut across, mut down) = (Vec::new(), Vec::new());
+    let any = t.scores.iter().zip(&m.pictures).any(|(s, p)| s.used >= LEAST && p.weight > 0.0);
     for (i, x) in t.px.iter().enumerate() {
         let Source::Picture(k) = x.source else { continue };
-        if t.scores[k].used < LEAST {
+        if t.scores[k].used < LEAST || any && m.pictures[k].weight == 0.0 {
             continue;
         }
         let from = |on: Vec2| Some(m.pictures[k].back(n, m.pictures[k].place(&m.faces, n, on)?.xy()));
@@ -280,10 +297,11 @@ fn sight_of(m: &Model, n: usize, seen: &[Option<Hits>], allowed: &[bool], rate: 
     let (w, h, step) = (size.x as usize, size.y as usize, face.size / size);
     // Also texels the edge only touches, or it would be ragged.
     let on: Vec<bool> = (0..w * h).map(|i| face.has(middle(face, w, h, i), step * 0.75)).collect();
-    let good = |s: &Seen| s.density >= m.pick.least;
+    // What is made up may be as coarse as it likes.
+    let good = |k: usize, s: &Seen| s.density >= m.pick.least || m.pictures[k].file.is_none();
     let view = |k: usize| match &seen[k] {
         Some(hits) if allowed[k] => (0..w * h)
-            .map(|i| on[i].then(|| look(&m.pictures[k], hits, &m.faces, n, middle(face, w, h, i), step)).flatten().filter(good))
+            .map(|i| on[i].then(|| look(&m.pictures[k], hits, &m.faces, n, middle(face, w, h, i), step)).flatten().filter(|s| good(k, s)))
             .collect(),
         _ => Vec::new(),
     };
@@ -305,6 +323,7 @@ fn texture(m: &Model, n: usize, sight: &FaceSight, without: Option<usize>, warni
         px: vec![NOTHING; w * h],
         scores: vec![Score::default(); m.pictures.len()],
         base: None,
+        same: None,
         made_for: made_for(face, w, h),
     };
     let all = on.iter().filter(|o| **o).count().max(1) as f32;
@@ -316,7 +335,7 @@ fn texture(m: &Model, n: usize, sight: &FaceSight, without: Option<usize>, warni
         s.worth = (0..views[k].len()).map(|i| worth(k, i)).sum::<f32>() / all;
     }
 
-    let from = pick(m, w, h, wish.base, &views, &worth, &t.scores, all);
+    let from = pick(m, w, h, &views, &worth, &t.scores, all);
     t.base = from.1;
     let mut used = vec![0usize; m.pictures.len()];
     for (i, texel) in t.px.iter_mut().enumerate() {
@@ -401,9 +420,11 @@ pub fn with_neighbours(m: &Model, textures: &[Texture], n: usize, margin: usize)
 
 /// How much is lost of what a face takes from each picture, from 0 to 1: pixels that belong there, but no texel has them.
 pub fn lost(m: &Model, t: &Texture, n: usize) -> Vec<f32> {
+    let n = t.same.unwrap_or(n);
     let one = |k: usize| {
         let p = &m.pictures[k];
-        if t.scores[k].used == 0.0 {
+        // Of what is made up nothing can be lost.
+        if t.scores[k].used == 0.0 || p.file.is_none() {
             return 0.0;
         }
         let taken: HashSet<[usize; 2]> = t.px.iter().filter(|x| x.source == Source::Picture(k)).map(|x| x.pixel).collect();
@@ -433,7 +454,6 @@ fn pick(
     m: &Model,
     w: usize,
     h: usize,
-    base: Option<usize>,
     views: &[&[Option<Seen>]],
     worth: &impl Fn(usize, usize) -> f32,
     scores: &[Score],
@@ -441,9 +461,8 @@ fn pick(
 ) -> (Vec<Option<usize>>, Option<usize>) {
     let mut from: Vec<Option<usize>> = vec![None; w * h];
     let most = (0..views.len()).filter(|&k| scores[k].worth > 0.0).max_by(|&a, &b| scores[a].worth.total_cmp(&scores[b].worth));
-    let Some(base) = base.filter(|&b| scores[b].worth > 0.0).or(most) else { return (from, None) };
-    let mut next = Some(base);
-    let mut left: Vec<usize> = (0..views.len()).filter(|&k| k != base).collect();
+    let mut next = most;
+    let mut left: Vec<usize> = (0..views.len()).filter(|&k| Some(k) != most).collect();
     while let Some(k) = next {
         for i in taken(m, w, h, k, &from, views, worth, all) {
             from[i] = Some(k);
@@ -456,7 +475,15 @@ fn pick(
         let best = left.iter().enumerate().map(|(n, &k)| (n, gain(k))).filter(|g| g.1 > 0.0).max_by(|a, b| a.1.total_cmp(&b.1));
         next = best.map(|(n, _)| left.remove(n));
     }
-    (from, Some(base))
+    // What counts for nothing comes last, one after the other as they stand in the model.
+    let mut base = most;
+    for k in (0..views.len()).filter(|&k| m.pictures[k].weight == 0.0) {
+        for (_, f) in from.iter_mut().enumerate().filter(|(i, f)| f.is_none() && at(views, k, *i).is_some()) {
+            *f = Some(k);
+            base = base.or(Some(k));
+        }
+    }
+    (from, base)
 }
 
 /// The texels a picture would take from what there is: all that are open, and of the others the patches where it is clearly better.

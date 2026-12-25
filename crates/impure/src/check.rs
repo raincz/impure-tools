@@ -105,7 +105,7 @@ fn apart(a: Rgba, b: Rgba) -> f32 {
 
 /// How badly a shape fits its pictures, on average: what the others make of each. Bare places do not count, as they are no fault of the shape.
 pub fn misfit(m: &Model) -> f32 {
-    let on: Vec<usize> = (0..m.pictures.len()).filter(|&p| !m.pictures[p].off).collect();
+    let on: Vec<usize> = (0..m.pictures.len()).filter(|&p| !m.pictures[p].off && m.pictures[p].file.is_some()).collect();
     let s = Sight::new(m);
     each(&on, |_, &p| Check::by_the_others(m, &s, p).sum().misfit()).iter().sum::<f32>() / on.len().max(1) as f32
 }

@@ -58,10 +58,13 @@ pub enum Filter {
         value: f32,
     },
     /// Brightness times something that changes evenly from one place to another, and stays as it is there beyond them.
+    /// `curve`: 1 evenly, above it most of the change comes near the second place, below it near the first.
     Gradient {
         from: [f32; 2],
         to: [f32; 2],
         gain: [f32; 2],
+        #[serde(default = "even")]
+        curve: f32,
     },
     /// See-through where it is of this colour, or at most so far from it in each of red, green and blue.
     Key {
@@ -86,6 +89,10 @@ pub struct Stretch {
     /// Most beside the line and hardly any at the end of its reach, instead of evenly.
     #[serde(default)]
     pub soft: bool,
+}
+
+fn even() -> f32 {
+    1.0
 }
 
 fn fade() -> f32 {
@@ -173,7 +180,7 @@ impl Filter {
             Filter::Trim { line } if line.len() < 2 || line.first() == line.last() => Err("the line of a trim needs two ends".into()),
             Filter::Gain { color } => positive(color, "gain"),
             Filter::Gamma { value } => positive(&[*value], "gamma"),
-            Filter::Gradient { gain, .. } => positive(gain, "gain"),
+            Filter::Gradient { gain, curve, .. } => positive(gain, "gain").and(positive(&[*curve], "curve")),
             _ => Ok(()),
         }
     }
@@ -251,9 +258,9 @@ impl Chain {
                     let one = |v: u8| ((f32::from(v) / 255.0).powf(1.0 / value) * 255.0).round() as u8;
                     c = [one(c[0]), one(c[1]), one(c[2]), c[3]];
                 }
-                Filter::Gradient { from, to, gain } => {
+                Filter::Gradient { from, to, gain, curve } => {
                     let (a, way) = (Vec2::from(*from), Vec2::from(*to) - Vec2::from(*from));
-                    let t = ((at - a).dot(way) / way.length_squared().max(1e-9)).clamp(0.0, 1.0);
+                    let t = ((at - a).dot(way) / way.length_squared().max(1e-9)).clamp(0.0, 1.0).powf(*curve);
                     c = times(c, [gain[0] + (gain[1] - gain[0]) * t; 3]);
                 }
                 Filter::Key { color, near } => {

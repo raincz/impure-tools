@@ -26,9 +26,9 @@ Not settled yet; it will change as more is built with it.
 | `cross-gable` | `size`, `eaves`, `ridge` | `front` and so on, and for each side `front-roof-left` `front-roof-right` |
 | `arch` | `size = [w, h]` of the wall, `depth`, `opening = [w, h]`, `rise` = how much of that height is curved, `steps` = pieces of the curve (16). Around the middle of its front's foot; it goes back from z = 0 | `front` `back` `left` `right` `top`, and `lining`: the inside of the opening as one sheet, from the left foot over to the right one, its upper edge at the front |
 | `sheets` | `size = [w, h]` of each, around the middle of its foot; `depths` = how far back each stands, the nearest first. For [what is uneven](#something-uneven-in-sheets) | `1`, `2` and so on |
-| `faces` | `faces = [{ name, corners = [[x, y, z], ...] }]` | as named |
+| `faces` | `faces = [{ name, corners = [[x, y, z], ...] }]`, or for a bent one, such as a lid, `{ name, line = [[x, y, z], ...], across = [x, y, z] }`: the points it is bent at, from left to right as seen from outside, and the way down to its other edge | as named |
 
-Faces are flat, except linings, which are bent like a sheet of paper. They may have corners that go inwards, but no holes yet. Corners go counter-clockwise as seen from outside. A face is called `part.face`, or only `face` if the part has no name.
+Faces are flat, except linings and those with a `line`, which are bent like a sheet of paper. They may have corners that go inwards, but no holes yet. Corners go counter-clockwise as seen from outside. A face is called `part.face`, or only `face` if the part has no name.
 
 **How textures lie**, which a game has to know: upright, as seen from outside. On what lies flat the upper end is the far one (-z), on a ceiling the near one. `model.json` has the texture coordinates of every corner.
 
@@ -37,12 +37,13 @@ Faces are flat, except linings, which are bent like a sheet of paper. They may h
 | | |
 |---|---|
 | `file`, `name` | the name is the file's without its ending if left out |
+| `make` | instead of `file`, a picture made here: [below](#pictures-that-are-made) |
 | `projection` | below |
 | `turn`, `at` | where the model stands in this picture: first turned, then moved. One picture from each side is one projection with four values of `turn` |
 | `filters` | what is done to it before it is used: [below](#filters) |
 | `piece` | true: a piece cut out by itself. Where it is see-through it says nothing; otherwise, that nothing is there |
 | `shows` | only these faces, such as `["wall.*"]` |
-| `weight` | its density counts so many times |
+| `weight` | its density counts so many times before it is compared with that of the others: a slider between them. 1 for all, if nothing is said; 9999 takes all it shows; 0 is only used where no other picture shows anything |
 | `off` | as if it were not there |
 
 Projections:
@@ -53,7 +54,21 @@ Projections:
 | `steps` | `sizes` = pixels to a unit, 0, 1, 2... units away, with `factor` for what comes after them; `middle` = vanishing point, `eye` = height of the horizon. z = 0 is where the first size holds. `between` = geometric (by the same factor all the way) or perspective; art may well shrink by a factor from step to step and still be drawn in true perspective within one. For dungeon crawlers |
 | `linear` | place = `origin` + x * `x` + y * `y` + z * `z`. For isometric art |
 | `camera` | `eye`, `to`, `focal` (pixels to a unit at distance 1), `middle`. A true perspective |
+| `face` | straight onto each face it is for: the whole picture on the whole texture. `turn` turns it by quarters, against the clock; `at` has no meaning |
 | `corners` | `face` and `places` = where its four corners are, in their order. For whatever follows no law |
+
+### Pictures that are made
+
+    [[picture]]
+    name = "dark"
+    make = { kind = "gradient", from = [60, 50, 40], to = [20, 16, 12], size = [16, 32], steps = 8 }
+    projection = { kind = "face" }
+    shows = ["lid"]
+    weight = 0
+
+A gradient from one colour at the upper edge to another at the lower one, as large as `size`; in so many bands as `steps` says, or smooth with 0. Beside pixel art bands look better. The same colour twice is a plain one. *Add gradient* in the viewer makes one for the chosen face.
+
+It is a picture like any other, with filters, a projection and a weight. With weight 0 it fills what is in no picture: the top of a lid, the back of a frame. If several do, the first in the file comes first. A picture that shows such a place nearly edge-on still goes before it; keep that one to its own faces with `shows`. In `model.json` all of these are listed as `made_up`.
 
 ## Filters
 
@@ -73,14 +88,16 @@ They work from the first to the last, each on what the one before made, and plac
 | `stretch` | see below |
 | `gain` | `color = [r, g, b]`: colours times this. *Match* in the viewer adds one that makes the picture as bright as the first one of the chosen face |
 | `gamma` | `value`: above 1 brighter in the middle, below 1 darker |
-| `gradient` | `from`, `to`: two places; `gain = [a, b]`: brightness there, changing evenly between them |
+| `gradient` | `from`, `to`: two places; `gain = [a, b]`: brightness there, changing between them; `curve`: 1 evenly, above 1 most of it near the second place, below 1 near the first |
 | `key` | `color`, `near`: see-through where it is of this colour, or so near to it |
 
 A **stretch** moves a `line` with two ends square to itself, `by` so many pixels: to the right hand of who goes along it, so down for a line from left to right. What is beside it gives way as far as `reach` says, on the side it comes from and on the side it goes to. A far reach stretches much a little, a near one little and much. It has to be longer than the move, or the picture would be folded over. Beyond its ends it comes to nothing within `fade` pixels (8). `soft = true`: most of it beside the line and hardly any at the end of its reach.
 
 ## `[[face]]`: wishes
 
-`name` (may end in `*`), and any of `density`, `base` (the picture to begin with), `from` (only these pictures), `fill`: a list of ways, one after the other, to fill what no picture shows: `"nearest"`, `{ step = [dx, dy] }` (as so many texels further that way). Without it gaps stay open.
+`name` (may end in `*`), and any of `density`, `from` (only these pictures), `fill`: a list of ways, one after the other, to fill what no picture shows: `"nearest"`, `{ step = [dx, dy] }` (as so many texels further that way). Without it gaps stay open.
+
+`same = "wall.front"`: this face has the texture of that one, with all that is done to it. Both have to be as large. It is written once, and `model.json` names it for both.
 
 ## `[[patch]]`: by hand
 

@@ -2,6 +2,7 @@
 //! of two points at the same place is in front. How dense a picture is, and whether a face is seen from outside, follow from the places.
 
 use crate::Result;
+use crate::geometry::Face;
 use glam::{Mat3, Quat, Vec2, Vec3, vec3};
 use serde::Deserialize;
 
@@ -51,6 +52,8 @@ pub enum Projection {
     Linear { origin: [f32; 2], x: [f32; 2], y: [f32; 2], z: [f32; 2] },
     /// A true camera. `focal`: how many pixels wide something of width 1 is at distance 1.
     Camera { eye: [f32; 3], to: [f32; 3], focal: f32, middle: [f32; 2] },
+    /// Laid straight onto each face it is for: the whole picture on the whole texture, whatever way that looks.
+    Face {},
     /// One face only, by the places of its four corners, in the order of the face's own.
     Corners { face: String, places: [[f32; 2]; 4] },
 }
@@ -67,11 +70,34 @@ pub struct View {
 
 #[derive(Debug, Clone)]
 enum Kind {
-    Flat { pixels: f32, origin: Vec2, from: From },
-    Steps { sizes: Vec<f32>, between: Between, middle: Vec2, eye: f32 },
-    Linear { origin: Vec2, x: Vec3, y: Vec3 },
-    Camera { eye: Vec3, axes: Mat3, focal: f32, middle: Vec2 },
-    Corners { face: usize, to: Mat3 },
+    Flat {
+        pixels: f32,
+        origin: Vec2,
+        from: From,
+    },
+    Steps {
+        sizes: Vec<f32>,
+        between: Between,
+        middle: Vec2,
+        eye: f32,
+    },
+    Linear {
+        origin: Vec2,
+        x: Vec3,
+        y: Vec3,
+    },
+    Camera {
+        eye: Vec3,
+        axes: Mat3,
+        focal: f32,
+        middle: Vec2,
+    },
+    Corners {
+        face: usize,
+        to: Mat3,
+    },
+    /// From a place on each face to its pixel.
+    Faces(Vec<Mat3>),
 }
 
 impl View {
@@ -106,6 +132,7 @@ impl View {
                 let axes = Mat3::from_cols(right, ahead.cross(right), ahead).transpose();
                 Kind::Camera { eye, axes, focal: positive(*focal, "focal")?, middle: (*middle).into() }
             }
+            Projection::Face {} => return Err("needs to know the faces".into()),
             Projection::Corners { face, places } => {
                 let (n, corners) = corners(face).ok_or_else(|| format!("there is no face {face}"))?;
                 let corners: [Vec2; 4] = corners.try_into().map_err(|_| format!("{face} has not four corners"))?;
@@ -117,6 +144,24 @@ impl View {
             }
         };
         Ok(View { kind, turn: Quat::from_rotation_y(turn.to_radians()), at: at.into(), tall })
+    }
+
+    /// For [`Projection::Face`].
+    /// `turn`: in degrees, by quarters, against the clock.
+    pub fn on_faces(faces: &[Face], w: usize, h: usize, turn: f32) -> Result<View> {
+        let quarters = turn / 90.0;
+        if (quarters - quarters.round()).abs() > 1e-3 {
+            return Err("on a face a picture can only be turned by quarters".into());
+        }
+        let whole = Vec2::new(w as f32, h as f32);
+        // From a place on the face, from 0 to 1, to the pixels: around the middle.
+        let one = |f: &Face| {
+            let quarter = Mat3::from_cols(Vec3::new(0.0, 1.0, 0.0), Vec3::new(-1.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 1.0));
+            let turned = (0..quarters.round().rem_euclid(4.0) as usize).fold(Mat3::IDENTITY, |m, _| quarter * m);
+            Mat3::from_scale(whole) * turned * Mat3::from_scale(f.size.recip())
+        };
+        let kind = Kind::Faces(faces.iter().map(one).collect());
+        Ok(View { kind, turn: Quat::IDENTITY, at: Vec3::ZERO, tall: 1.0 })
     }
 
     /// Place in the picture, and how far away: a number to compare, not a measure. `face` and `on`: the number of the face the point is on,
@@ -149,6 +194,7 @@ impl View {
                 let v = *axes * (p - eye);
                 (v.z > 1e-3).then(|| vec3(middle.x + v.x / v.z * focal, middle.y + v.y / v.z * focal / tall, v.z))
             }
+            Kind::Faces(rates) => rates.get(face).map(|to| to.transform_point2(on).extend(0.0)),
             Kind::Corners { face: only, to } => {
                 let v = *to * on.extend(1.0);
                 (face == *only && v.z.abs() > 1e-6).then(|| vec3(v.x / v.z, v.y / v.z, 0.0))

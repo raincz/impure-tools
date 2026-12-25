@@ -162,6 +162,52 @@ impl Document {
         Ok(picture + 1)
     }
 
+    /// Another picture, after all others. `text`: what is said of it, line by line as in a model, without its heading.
+    pub fn add_picture(&mut self, text: &str) -> Result<usize> {
+        let mut new = text.parse::<DocumentMut>()?.as_table().clone();
+        new.set_implicit(false);
+        new.decor_mut().set_prefix("\n");
+        anywhere(&mut new);
+        if !self.0.contains_key("picture") {
+            self.0.insert("picture", Item::ArrayOfTables(ArrayOfTables::new()));
+        }
+        let all = self.pictures()?;
+        all.push(new);
+        Ok(all.len() - 1)
+    }
+
+    /// Say something about a face, in an entry of its own if there is none yet. Without a value it is said no more.
+    pub fn put_face(&mut self, name: &str, key: &str, to: Option<Value>) -> Result<()> {
+        if !self.0.contains_key("face") {
+            self.0.insert("face", Item::ArrayOfTables(ArrayOfTables::new()));
+        }
+        let all = self.0.get_mut("face").and_then(|f| f.as_array_of_tables_mut()).ok_or("the faces are not written as [[face]]")?;
+        let at = all.iter().position(|f| f.get("name").and_then(|n| n.as_str()) == Some(name));
+        match (at, to) {
+            (Some(at), Some(to)) => self.put(&path!["face", at], key, to)?,
+            (Some(at), None) => {
+                let f = all.get_mut(at).ok_or("no such face")?;
+                f.remove(key);
+                // Nothing left to say.
+                if f.len() == 1 {
+                    all.remove(at);
+                }
+            }
+            (None, Some(to)) => {
+                let mut f = Table::new();
+                f.decor_mut().set_prefix("\n");
+                f.insert("name", toml_edit::value(name));
+                f.insert(key, Item::Value(to));
+                all.push(f);
+            }
+            (None, None) => {}
+        }
+        if self.0.get("face").and_then(|f| f.as_array_of_tables()).is_some_and(|f| f.is_empty()) {
+            self.0.remove("face");
+        }
+        Ok(())
+    }
+
     /// Also from the lists of faces.
     pub fn remove_picture(&mut self, picture: usize) -> Result<()> {
         let all = self.pictures()?;
@@ -260,7 +306,8 @@ fn other_side(t: &mut Table, wide: f64, faces: &[String]) -> Result<()> {
     let p = t.get_mut("projection").ok_or("the picture has no projection")?;
     ["middle", "origin"].into_iter().for_each(|k| change(p.get_mut(k).and_then(|v| v.get_mut(0)), over));
     match p.get("kind").and_then(|k| k.as_str()) {
-        Some("flat" | "steps") => {}
+        // Laid on the face itself it is only turned over.
+        Some("flat" | "steps" | "face") => {}
         Some("camera") => ["eye", "to"].into_iter().for_each(|k| change(p.get_mut(k).and_then(|v| v.get_mut(0)), minus)),
         // Of the ways along each axis: x itself is turned round, and so is what is to the right in the picture.
         Some("linear") => {
@@ -344,6 +391,20 @@ file = \"b.png\"
         d.remove_picture(1).unwrap();
         d.remove_picture(1).unwrap();
         assert_eq!(d.text(), text);
+    }
+
+    #[test]
+    fn pictures_and_wishes_are_added_at_the_end() {
+        let mut d = Document::new(TEXT).unwrap();
+        assert_eq!(d.add_picture("name = \"dark\"\nweight = 0\n").unwrap(), 2);
+        assert_eq!(d.text(), format!("{TEXT}\n[[picture]]\nname = \"dark\"\nweight = 0\n"));
+        d.remove_picture(2).unwrap();
+        d.put_face("back", "same", Some("front".into())).unwrap();
+        assert_eq!(d.text(), format!("{TEXT}\n[[face]]\nname = \"back\"\nsame = \"front\"\n"));
+        d.put_face("back", "same", Some("left".into())).unwrap();
+        assert!(d.text().ends_with("same = \"left\"\n"));
+        d.put_face("back", "same", None).unwrap();
+        assert_eq!(d.text(), TEXT);
     }
 
     #[test]

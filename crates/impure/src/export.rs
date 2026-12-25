@@ -64,10 +64,11 @@ pub fn export(m: &Model, r: &Remap, to: &Path) -> Result<()> {
     std::fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
     let mut faces = Vec::new();
     for (n, (f, t)) in m.faces.iter().zip(&r.textures).enumerate() {
-        let file = |end: &str| format!("{}{end}.png", f.name);
+        // One texture for all that have the same.
+        let of = t.same.map_or(&f.name, |n| &m.faces[n].name);
+        let file = |end: &str| format!("{of}{end}.png");
         let part = part(f, t);
         let [_, _, w, h] = part;
-        bled(Image { w, h, px: cut(&t.image().px, t.w, part) }).save(&to.join(file("")))?;
         let source = |t: &Texel| match t.source {
             Source::Outside => OUTSIDE,
             Source::Open => OPEN,
@@ -75,10 +76,13 @@ pub fn export(m: &Model, r: &Remap, to: &Path) -> Result<()> {
             Source::Filled => FILLED,
             Source::Patch => PATCH,
         };
-        let sources: Vec<u8> = t.px.iter().map(source).collect();
-        save_numbers(&to.join(file(".source")), w, h, &cut(&sources, t.w, part))?;
-        let dense: Vec<u8> = t.px.iter().map(|t| (t.density * 100.0).round().min(255.0) as u8).collect();
-        save_numbers(&to.join(file(".density")), w, h, &cut(&dense, t.w, part))?;
+        if t.same.is_none() {
+            bled(Image { w, h, px: cut(&t.image().px, t.w, part) }).save(&to.join(file("")))?;
+            let sources: Vec<u8> = t.px.iter().map(source).collect();
+            save_numbers(&to.join(file(".source")), w, h, &cut(&sources, t.w, part))?;
+            let dense: Vec<u8> = t.px.iter().map(|t| (t.density * 100.0).round().min(255.0) as u8).collect();
+            save_numbers(&to.join(file(".density")), w, h, &cut(&dense, t.w, part))?;
+        }
         let lost = lost(m, t, n);
         let pictures: Vec<_> = (m.pictures.iter().zip(&t.scores).zip(&lost))
             .filter(|((_, s), _)| s.shows > 0.0)
@@ -99,6 +103,8 @@ pub fn export(m: &Model, r: &Remap, to: &Path) -> Result<()> {
             "triangles": triangles(f),
             "made_for": t.made_for,
             "open": t.share(|t| t.source == Source::Open),
+            // By a picture that was made here.
+            "made_up": t.share(|t| matches!(t.source, Source::Picture(p) if m.pictures[p].file.is_none())),
             "filled": t.share(|t| t.source == Source::Filled),
             "patched": t.share(|t| t.source == Source::Patch),
             "density": t.mean_density(),
@@ -106,7 +112,8 @@ pub fn export(m: &Model, r: &Remap, to: &Path) -> Result<()> {
         }));
     }
     let pictures: Vec<_> = m.pictures.iter().map(|p| &p.name).collect();
-    let all = json!({ "name": m.name, "tall": m.tall, "pictures": pictures, "faces": faces, "warnings": r.warnings });
+    let made: Vec<_> = m.pictures.iter().filter(|p| p.file.is_none()).map(|p| &p.name).collect();
+    let all = json!({ "name": m.name, "tall": m.tall, "pictures": pictures, "made_up": made, "faces": faces, "warnings": r.warnings });
     write(&to.join("model.json"), serde_json::to_string_pretty(&all)? + "\n")
 }
 
@@ -136,7 +143,7 @@ pub fn mesh(m: &Model, r: &Remap, to: &Path) -> Result<()> {
         let (corners, uv) = corners(f, t);
         // Names with spaces end at the first one there.
         let name = f.name.replace(char::is_whitespace, "_");
-        writeln!(mtl, "newmtl {name}\nKd 1 1 1\nillum 0\nmap_Kd {}.png\n", f.name)?;
+        writeln!(mtl, "newmtl {name}\nKd 1 1 1\nillum 0\nmap_Kd {}.png\n", t.same.map_or(&f.name, |n| &m.faces[n].name))?;
         for c in &corners {
             writeln!(obj, "v {} {} {}", c.x, c.y, c.z)?;
         }

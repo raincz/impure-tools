@@ -31,6 +31,37 @@ pub struct Spec {
     pub patches: Vec<PatchSpec>,
 }
 
+/// A picture that is not from a file.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum Make {
+    /// From one colour at its upper edge to another at its lower one. `steps`: in so many bands, as pixel art has them; 0: smooth.
+    Gradient {
+        from: [f32; 3],
+        to: [f32; 3],
+        size: [usize; 2],
+        #[serde(default)]
+        steps: usize,
+    },
+}
+
+impl Make {
+    fn image(&self) -> Result<Image> {
+        let Make::Gradient { from, to, size: [w, h], steps } = self;
+        if !(1..=4096).contains(w) || !(1..=4096).contains(h) {
+            return Err("its size must be from 1 to 4096".into());
+        }
+        let color = |y: usize| {
+            let at = (y as f32 + 0.5) / *h as f32;
+            // The first band is of the first colour, and the last one of the last.
+            let t = if *steps > 1 { (at * *steps as f32).floor() / (*steps - 1) as f32 } else { at };
+            let one = |i: usize| (from[i] + (to[i] - from[i]) * t).round().clamp(0.0, 255.0) as u8;
+            [one(0), one(1), one(2), 255]
+        };
+        Ok(Image::from_fn(*w, *h, |_, y| color(y)))
+    }
+}
+
 fn one() -> f32 {
     1.0
 }
@@ -72,7 +103,9 @@ pub struct Part {
 pub struct PictureSpec {
     /// The file's name without its ending, if there is none.
     pub name: Option<String>,
-    pub file: PathBuf,
+    pub file: Option<PathBuf>,
+    /// Instead of a file: a picture that is made here. It is known as made up wherever it is used.
+    pub make: Option<Make>,
     pub projection: Projection,
     /// Where the model stands in this picture: first turned, in degrees around the upright axis, then moved.
     #[serde(default)]
@@ -87,7 +120,8 @@ pub struct PictureSpec {
     pub piece: bool,
     /// Only these faces, though more would be in it. Names may end in `*`.
     pub shows: Option<Vec<String>>,
-    /// Its density counts so many times.
+    /// Its density counts so many times before it is compared with that of others. Far more than 1: it takes all it shows. 0: only where no
+    /// other picture shows anything.
     #[serde(default = "one")]
     pub weight: f32,
     /// Not used at all.
@@ -101,8 +135,8 @@ pub struct FaceSpec {
     /// May end in `*`: all faces that begin like that.
     pub name: String,
     pub density: Option<f32>,
-    /// The picture to begin with, whatever its density.
-    pub base: Option<String>,
+    /// The texture of that face is this one's as well. It has to be as large.
+    pub same: Option<String>,
     /// Only these pictures.
     pub from: Option<Vec<String>>,
     /// What to do about texels no picture shows, one way after the other. Without any they stay open.
@@ -130,7 +164,8 @@ pub struct PatchSpec {
 
 pub struct Picture {
     pub name: String,
-    pub file: PathBuf,
+    /// None if it is made here.
+    pub file: Option<PathBuf>,
     pub image: Image,
     pub view: View,
     pub filters: Chain,
@@ -174,7 +209,7 @@ impl Picture {
 #[derive(Debug, Clone, Default)]
 pub struct Wish {
     pub density: Option<f32>,
-    pub base: Option<usize>,
+    pub same: Option<usize>,
     pub from: Option<Vec<usize>>,
     pub fill: Vec<Fill>,
 }
@@ -238,17 +273,28 @@ impl Model {
 
         let mut pictures: Vec<Picture> = Vec::new();
         for p in spec.pictures {
-            let name = p.name.unwrap_or_else(|| p.file.file_stem().unwrap_or_default().to_string_lossy().into());
+            let stem = p.file.as_deref().and_then(Path::file_stem).map(|f| f.to_string_lossy().into_owned());
+            let name = p.name.or(stem).ok_or("a picture that is made here needs a name")?;
             if pictures.iter().any(|q| q.name == name) {
                 return Err(format!("two pictures are called {name}").into());
             }
+            let image = match (&p.file, &p.make) {
+                (Some(f), None) => picture(f)?,
+                (None, Some(m)) => m.image().map_err(|e| format!("picture {name}: {e}"))?,
+                _ => return Err(format!("picture {name}: either a file, or make").into()),
+            };
             let corners = |n: &str| -> Option<(usize, Vec<Vec2>)> {
                 let k = faces.iter().position(|f| f.name == n)?;
                 Some((k, faces[k].outline().to_vec()))
             };
-            let view = View::new(&p.projection, p.turn, p.at, spec.tall, corners).map_err(|e| format!("picture {name}: {e}"))?;
-            positive(p.weight, "weight")?;
-            let image = picture(&p.file)?;
+            let view = if let Projection::Face {} = p.projection {
+                View::on_faces(&faces, image.w, image.h, p.turn).map_err(|e| format!("picture {name}: {e}"))?
+            } else {
+                View::new(&p.projection, p.turn, p.at, spec.tall, corners).map_err(|e| format!("picture {name}: {e}"))?
+            };
+            if !(p.weight >= 0.0 && p.weight.is_finite()) {
+                return Err(format!("picture {name}: weight must be 0 or more").into());
+            }
             let filters = Chain::new(&p.filters, |n| named(&faces, n)).map_err(|e| format!("picture {name}: {e}"))?;
             let shows = p.shows.map(|of| of.iter().map(|n| named(&faces, n)).collect::<Result<Vec<_>>>()).transpose()?.map(|n| n.concat());
             pictures.push(Picture { name, file: p.file, image, view, filters, piece: p.piece, shows, weight: p.weight, off: p.off });
@@ -264,8 +310,9 @@ impl Model {
             for n in named(&faces, &s.name)? {
                 let w = &mut wishes[n];
                 w.density = s.density.or(w.density);
-                if let Some(b) = &s.base {
-                    w.base = Some(number(b)?);
+                if let Some(of) = &s.same {
+                    let [of] = named(&faces, of)?[..] else { return Err(format!("{}: same as {of}, which are several", s.name).into()) };
+                    w.same = Some(of).filter(|&of| of != n);
                 }
                 if let Some(from) = &s.from {
                     w.from = Some(from.iter().map(number).collect::<std::result::Result<_, _>>()?);
@@ -275,11 +322,24 @@ impl Model {
                 }
             }
         }
+        for (f, w) in faces.iter().zip(&wishes) {
+            let Some(of) = w.same else { continue };
+            let other = &faces[of];
+            if wishes[of].same.is_some() {
+                return Err(format!("{}: same as {}, which is itself the same as another", f.name, other.name).into());
+            }
+            if (f.size - other.size).abs().max_element() > 0.01 * f.size.max_element() {
+                return Err(format!("{}: same as {}, but they are not of the same size", f.name, other.name).into());
+            }
+        }
         wishes.iter().filter_map(|w| w.density).try_for_each(|d| positive(d, "density"))?;
 
         let mut patches = Vec::new();
         for p in spec.patches {
             let face = faces.iter().position(|f| f.name == p.face).ok_or_else(|| format!("patch: there is no face {}", p.face))?;
+            if wishes[face].same.is_some() {
+                return Err(format!("patch: {} has its texture from another face; paint that one", p.face).into());
+            }
             patches.push(Patch { face, image: picture(&p.file)?, file: p.file, made_for: p.made_for });
         }
         Ok(Model { name: spec.name, tall: spec.tall, pick: spec.pick, faces, wishes, pictures, patches })

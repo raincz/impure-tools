@@ -13,6 +13,8 @@ enum Change {
     Number(Vec<Step>, f64),
     Bool(Vec<Step>, String, bool),
     Text(Vec<Step>, &'static str),
+    /// A number that may not be there yet.
+    Put(Vec<Step>, &'static str, f64),
 }
 
 const LINE: Color32 = Color32::from_rgb(255, 220, 60);
@@ -30,6 +32,7 @@ fn speed(name: &str) -> f64 {
         "line" | "by" | "reach" | "fade" | "rect" | "middle" | "origin" | "from" | "to" | "places" | "sizes" | "pixels" | "focal"
         | "near" => 0.1,
         "steps" => 0.05,
+        "color" => 0.01,
         _ => 0.002,
     }
 }
@@ -43,8 +46,8 @@ fn value(ui: &mut Ui, path: &[Step], name: &str, v: &Value, out: &mut Vec<Change
         }
     };
     match v {
-        // How many pieces is the only number that has to be whole.
-        Value::Integer(n) => number(ui, *n as f64, name == "steps"),
+        // Numbers of pieces and of pixels have to be whole.
+        Value::Integer(n) => number(ui, *n as f64, name == "steps" || name == "size" && path.contains(&"make".into())),
         Value::Float(n) => number(ui, *n, false),
         Value::Boolean(b) => {
             let mut new = *b;
@@ -100,6 +103,11 @@ fn apply(s: &mut State, changes: Vec<Change>) {
         match c {
             Change::Number(path, to) => s.edit(&format!("{path:?}"), |d| d.set_number(&path, to)),
             Change::Bool(table, key, to) => s.edit(&format!("{table:?}{key}"), |d| d.put(&table, &key, to)),
+            Change::Put(table, key, to) => s.edit(&format!("{table:?}{key}"), |d| {
+                // As a number that is there, for its spelling.
+                d.put(&table, key, 0)?;
+                d.set_number(&with(&table, key), to)
+            }),
             Change::Text(path, to) => s.edit(&format!("{path:?}"), |d| d.set(&path, to)),
         }
     }
@@ -120,6 +128,63 @@ pub fn shape(ui: &mut Ui, s: &mut State) {
         apply(s, out);
         ui.horizontal(|ui| cuts(ui, s, n));
     });
+}
+
+/// Whether the chosen face has its texture from another one.
+pub fn same(ui: &mut Ui, s: &mut State) {
+    let Some(l) = &s.loaded else { return };
+    let (faces, wishes) = (&l.model.faces, &l.model.wishes);
+    let (n, own) = (s.face, faces[s.face].size);
+    // Those it could be: as large, and not themselves the same as another.
+    let could = |k: &usize| *k != n && wishes[*k].same.is_none() && (faces[*k].size - own).abs().max_element() <= 0.01 * own.max_element();
+    let names: Vec<String> = (0..faces.len()).filter(could).map(|k| faces[k].name.clone()).collect();
+    let taken = wishes.iter().any(|w| w.same == Some(n));
+    if names.is_empty() || taken {
+        return;
+    }
+    let now = wishes[n].same.map(|k| faces[k].name.clone());
+    let name = faces[n].name.clone();
+    let mut new = None;
+    ui.horizontal(|ui| {
+        ui.weak("same as").on_hover_text("This face then has the texture of that one, with all that is done to it");
+        egui::ComboBox::from_id_salt("same").selected_text(now.as_deref().unwrap_or("-")).show_ui(ui, |ui| {
+            if ui.selectable_label(now.is_none(), "-").clicked() {
+                new = Some(None);
+            }
+            for of in names {
+                if ui.selectable_label(now.as_ref() == Some(&of), &of).clicked() {
+                    new = Some(Some(of));
+                }
+            }
+        });
+    });
+    if let Some(to) = new {
+        s.done();
+        s.edit("same", |d| d.put_face(&name, "same", to.map(|t| t.into())));
+    }
+}
+
+/// A picture made here for the chosen face, which only fills what no other shows.
+pub fn add_made(ui: &mut Ui, s: &mut State) {
+    let what = "A gradient between two colours, laid onto the chosen face where no picture shows anything. It is a picture like any other: \
+                turn it, crop it, stretch it, give it more weight, or another projection";
+    if !ui.button("Add gradient").on_hover_text(what).clicked() {
+        return;
+    }
+    let Some(l) = &s.loaded else { return };
+    let taken = |n: &str| l.model.pictures.iter().any(|p| p.name == n);
+    let name = (1..).map(|k| format!("made-{k}")).find(|n| !taken(n)).unwrap_or_default();
+    let face = &l.model.faces[l.model.wishes[s.face].same.unwrap_or(s.face)].name;
+    let text = format!(
+        "name = {name:?}\nmake = {{ kind = \"gradient\", from = [60, 50, 40], to = [20, 16, 12], size = [16, 32], steps = 8 }}\n\
+         projection = {{ kind = \"face\" }}\nturn = 0\nweight = 0\nshows = [{face:?}]\n"
+    );
+    let last = l.model.pictures.len();
+    s.done();
+    s.edit("add picture", |d| d.add_picture(&text).map(|_| ()));
+    if s.loaded.as_ref().is_some_and(|l| l.model.pictures.len() > last) {
+        (s.picture, s.filter) = (last, None);
+    }
 }
 
 /// For the sheets of a part: where to cut the chosen picture, and how far back each piece stands.
@@ -183,7 +248,7 @@ fn new_filters(w: usize, h: usize) -> [(&'static str, &'static str, String); 9] 
         (
             "Gradient",
             "Brightness that changes evenly from one place to another",
-            format!("{{ kind = \"gradient\", from = [{x}, 0], to = [{x}, {h}], gain = [1.0, 1.0] }}"),
+            format!("{{ kind = \"gradient\", from = [{x}, 0], to = [{x}, {h}], gain = [1.0, 1.0], curve = 1.0 }}"),
         ),
         ("Key", "See-through where it is of this colour", "{ kind = \"key\", color = [255, 0, 255], near = 0 }".into()),
     ]
@@ -295,8 +360,18 @@ pub fn picture(ui: &mut Ui, s: &mut State) {
             });
         }
     }
-    egui::CollapsingHeader::new("Projection").show(ui, |ui| {
-        table(ui, &path!["picture", k], &spec, &["filters", "file", "name", "shows"], &mut out);
+    ui.horizontal(|ui| {
+        ui.weak("weight");
+        let mut weight = spec.get("weight").and_then(|w| w.as_float().or(w.as_integer().map(|n| n as f64))).unwrap_or(1.0);
+        let slider = egui::Slider::new(&mut weight, 0.0..=4.0).clamping(egui::SliderClamping::Never).max_decimals(2);
+        let what = "Its density counts so many times against that of the others. 0: only where no other picture shows anything. \
+                    Type 9999 and it takes all it shows";
+        if ui.add(slider).on_hover_text(what).changed() && weight >= 0.0 {
+            out.push(Change::Put(path!["picture", k].to_vec(), "weight", weight));
+        }
+    });
+    egui::CollapsingHeader::new("Settings").show(ui, |ui| {
+        table(ui, &path!["picture", k], &spec, &["filters", "file", "name", "shows", "weight"], &mut out);
     });
     apply(s, out);
 }

@@ -288,6 +288,10 @@ fn cross(painter: &egui::Painter, at: Pos2) {
 
 fn textures(ui: &mut Ui, s: &mut State) {
     scores(ui, s);
+    ui.horizontal(|ui| {
+        knobs::same(ui, s);
+        knobs::add_made(ui, s);
+    });
     knobs::shape(ui, s);
     ui.separator();
     let faces = s.loaded.as_ref().map_or(0, |l| l.model.faces.len());
@@ -420,7 +424,9 @@ fn face(ui: &mut Ui, s: &mut State) {
     let faces = &l.model.faces;
     let there = |at: Pos2| {
         let p = on(at);
-        if faces[n].has(p, Vec2::ZERO) { Some((n, p)) } else { neighbour(faces, n, p, margin.max_element()) }
+        let (k, on) = if faces[n].has(p, Vec2::ZERO) { (n, p) } else { neighbour(faces, n, p, margin.max_element())? };
+        // What is shown of another face is changed there.
+        Some((l.model.wishes[k].same.unwrap_or(k), on))
     };
     if let Some(at) = r.hover_pos() {
         s.pointing = there(at);

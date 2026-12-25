@@ -6,9 +6,11 @@ What is built is marked as such. The rest is open to be picked apart.
 
 Take apart the pictures of a game with a fixed perspective, by a description in a file, into new faces that can be put on real geometry as they are. And see whether that worked here, without going through the game each time.
 
-The tool remaps everything as well as the pictures allow, and says how well that is: where each texel is from, and how dense it was there. Whether that is good enough for some place in some game is for that game to judge. So a model says nothing about where it will be looked at from.
+In the end this should give a new kind of thing to draw, an **impure**: more than a texture, less than a full model. It is described, not programmed: its parts, what is on them, and when each is seen. A game gets it with functions that make it easy to use. Being able to make the parts comes first, and that is what the tool does today.
 
-What no picture shows stays open, unless the model says how to fill it. That something is even, or repeats, is for the model to say; the tool assumes nothing of the art. Nothing is made up without being marked.
+The tool remaps everything as well as the pictures allow, and says how well that is: where each texel is from, and how dense it was there. Whether that is good enough for some place in some game is for that game to judge. So where something will be looked at from never has a say in what is on it. Rules for when a part is seen will be described beside it and handed on.
+
+What no picture shows stays open, unless the model says what goes there. Nothing is made up without being marked.
 
 ## The idea
 
@@ -56,9 +58,13 @@ A hidden or see-through point has density 0. Hidden by the shape itself counts t
 
 Taken alone, "the densest wins" switches back and forth, and puts pixels of two sizes side by side. So, for each face (built):
 
-1. A picture is worth the sum of its density over the face, no texel counting more than 1. The one worth most is the base.
+1. A picture is worth the sum of its density over the face, no texel counting more than 1, times its `weight`. The one worth most is the base.
 2. Then the one that adds most to what is there, and so on. What is still open it may always fill.
 3. What another picture shows already it takes only if it is denser by `margin`, and in one piece of at least `patch` of the face.
+
+4. What has weight 0 fills what is left, among it pictures that are made up.
+
+The weight is the slider: borders between pictures follow from the shape and the densities, and move as it is changed.
 
 How fine the texture is decides much: with texels as large as the pixels of a middling picture that shows nearly all, that one wins alone; with finer ones a closer picture becomes worth a seam. Without a wish, a texture is as fine as the pictures it is made of are where they are finest, across and down each by itself. So no pixel that is taken is lost, also on a long face in perspective, and a floor, which has many pixels across and few in depth, does not get more texels in depth than it can use. A picture that gives less than a twentieth of a face has no say in it. What is lost is measured and said for each picture (`lost`).
 
@@ -87,7 +93,7 @@ Old art is shaded in the picture. To put two pictures on one shape that has to c
 
 ## Gaps
 
-What no picture covers well enough is shown, not hidden, and filled in a way chosen for it. Built: leave open, move along and repeat (both are `step`), nearest.
+What no picture covers well enough is shown, not hidden, and filled in a way chosen for it. Built: leave open, move along and repeat (both are `step`), nearest. The general way is another picture with weight 0, taken from elsewhere or made here.
 
 | Way | For |
 |---|---|

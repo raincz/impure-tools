@@ -253,7 +253,8 @@ impl State {
     fn now(&self) -> Vec<Option<SystemTime>> {
         let art = self.art.as_deref().or(self.file.parent()).unwrap_or(Path::new(""));
         let m = self.loaded.iter().map(|l| &l.model);
-        let files = m.flat_map(|m| m.pictures.iter().map(|p| &p.file).chain(m.patches.iter().map(|p| &p.file))).map(|f| art.join(f));
+        let files =
+            m.flat_map(|m| m.pictures.iter().filter_map(|p| p.file.as_ref()).chain(m.patches.iter().map(|p| &p.file))).map(|f| art.join(f));
         std::iter::once(self.file.clone()).chain(files).map(|f| f.metadata().and_then(|m| m.modified()).ok()).collect()
     }
 

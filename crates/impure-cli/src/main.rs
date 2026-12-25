@@ -111,6 +111,10 @@ fn show(m: &Model, r: &Remap) {
     let percent = |v: f32| format!("{:.0} %", v * 100.0);
     for (n, (f, t)) in m.faces.iter().zip(&r.textures).enumerate() {
         let lost = lost(m, t, n);
+        if let Some(of) = t.same {
+            println!("{}: the same as {}", f.name, m.faces[of].name);
+            continue;
+        }
         let mut line = format!("{}: {} x {}", f.name, t.w, t.h);
         for (what, is) in [("open", Source::Open), ("filled", Source::Filled), ("patched", Source::Patch)] {
             let share = t.share(|t| t.source == is);
@@ -144,7 +148,7 @@ fn redraw(m: &Model, to: &Path) -> Result<()> {
     let sight = Sight::new(m);
     let r = sight.remap(m, None);
     println!("{:20} {:>8} {:>8} {:>8} {:>8}   by the others: {:>6} {:>8}", "", "apart", "bare", "missing", "extra", "apart", "bare");
-    for (n, p) in m.pictures.iter().enumerate().filter(|(_, p)| !p.off) {
+    for (n, p) in m.pictures.iter().enumerate().filter(|(_, p)| !p.off && p.file.is_some()) {
         let (own, others) = (Check::new(m, &r, p), Check::by_the_others(m, &sight, n));
         let [a, b] = [own.sum(), others.sum()];
         println!(

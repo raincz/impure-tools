@@ -31,7 +31,7 @@ fn model(text: &str, real: Option<&str>) -> Model {
         .map(|p| {
             let seen = hits(&empty.faces, &p.view, p.image.w, p.image.h, 1);
             let px = seen.px.iter().map(|h| h.map_or([0; 4], |h| paint(h.face, h.on))).collect();
-            (p.file.clone(), Image { w: p.image.w, h: p.image.h, px })
+            (p.file.clone().unwrap(), Image { w: p.image.w, h: p.image.h, px })
         })
         .collect();
     Model::new(spec(text), |f| drawn.get(f).cloned().ok_or("no such picture".into())).unwrap()
@@ -494,4 +494,93 @@ fn of_a_sheet_only_what_is_on_it_is_written() {
     let p = patch(t, &whole(f, t, edited)).unwrap();
     let changed: Vec<usize> = (0..p.px.len()).filter(|&i| p.px[i][3] > 0).collect();
     assert_eq!(changed, [(y + i / w) * t.w + x + i % w]);
+}
+
+#[test]
+fn weight_goes_from_filling_gaps_to_taking_all() {
+    // Two pictures of the front from the same place: a coarse one of all of it, and a fine one of its left half.
+    let text = |weight: &str| {
+        format!(
+            "{BLOCK}{}filters = [{{ kind = \"crop\", rect = [0, 0, 40, 80] }}]\n
+            [[picture]]\nfile = \"coarse-40x40\"\nprojection = {{ kind = \"flat\", pixels = 32, origin = [20, 36] }}\nweight = {weight}\n",
+            FRONT
+        )
+    };
+    let used = |weight: &str| -> Vec<f32> {
+        let m = model(&text(weight), None);
+        remap(&m, None).textures[0].scores.iter().map(|s| s.used).collect()
+    };
+    let near = |a: Vec<f32>, b: [f32; 2]| assert!((a[0] - b[0]).abs() < 0.02 && (a[1] - b[1]).abs() < 0.02, "{a:?} and not {b:?}");
+    near(used("1"), [0.5, 0.5]);
+    near(used("0"), [0.5, 0.5]);
+    near(used("9999"), [0.0, 1.0]);
+    assert!(Model::new(toml::from_str(&text("-1")).unwrap(), |_| Ok(Image::new(40, 40, [0; 4]))).is_err());
+}
+
+#[test]
+fn a_made_picture_fills_what_nobody_shows_and_is_known_as_made() {
+    let half = FRONT.to_string() + "filters = [{ kind = \"crop\", rect = [0, 0, 40, 80] }]\n";
+    let made = |more: &str| {
+        format!(
+            "{BLOCK}{half}[[picture]]\nname = \"dark\"\nweight = 0\nshows = [\"front\"]\nprojection = {{ kind = \"face\" }}\n
+            make = {{ kind = \"gradient\", from = [200, 0, 0], to = [0, 0, 200], size = [2, 8], steps = 4 }}\n{more}"
+        )
+    };
+    let real = model(&[BLOCK, &half].concat(), None).pictures[0].image.clone();
+    let load = |text: &str| Model::new(toml::from_str(text).unwrap(), |_| Ok(real.clone())).unwrap();
+    let m = load(&made(""));
+    let t = &remap(&m, None).textures[0];
+    assert_eq!((t.w, t.h), (64, 64), "it does not say how fine the rest is");
+    let at = |t: &Texture, x: usize, y: usize| (t.px[y * t.w + x].source, t.px[y * t.w + x].color);
+    assert_eq!(at(t, 10, 5).0, Source::Picture(0));
+    assert_eq!(at(t, 50, 2), (Source::Picture(1), [200, 0, 0, 255]), "the first of four bands");
+    assert_eq!(at(t, 50, 60), (Source::Picture(1), [0, 0, 200, 255]), "the last one");
+    assert_eq!(at(t, 50, 20).1, [133, 0, 67, 255]);
+    assert!(m.pictures[1].file.is_none() && t.share(|t| t.source == Source::Open) == 0.0);
+    // Turned a quarter against the clock its upper edge is on the left.
+    let m = load(&made("turn = 90"));
+    let t = &remap(&m, None).textures[0];
+    assert_eq!((at(t, 34, 2).1, at(t, 63, 60).1), ([67, 0, 133, 255], [0, 0, 200, 255]));
+}
+
+#[test]
+fn a_face_may_be_the_same_as_another() {
+    let same = |of: &str| [BLOCK, FRONT, ASLANT, "[[face]]\nname = \"back\"\nsame = \"", of, "\"\n"].concat();
+    let m = model(&same("front"), None);
+    let r = remap(&m, None);
+    let (front, back) = (texture(&m, &r.textures, "front"), texture(&m, &r.textures, "back"));
+    assert!(back.same == Some(0) && back.image() == front.image());
+    let dir = std::env::temp_dir().join(format!("impure-same-{}", std::process::id()));
+    export(&m, &r, &dir).unwrap();
+    let list = std::fs::read_to_string(dir.join("model.json")).unwrap();
+    let there = [dir.join("front.png").exists(), dir.join("back.png").exists()];
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(there == [true, false] && list.matches("\"texture\": \"front.png\"").count() == 2);
+    let tall = same("front").replace("1.0, 1.0, 1.0", "1.0, 0.5, 1.0").replace("same = \"front\"", "same = \"top\"");
+    assert!(Model::new(toml::from_str(&tall).unwrap(), |_| Ok(Image::new(9, 9, [0; 4]))).is_err(), "not as large");
+}
+
+#[test]
+fn a_bent_face_of_ones_own_is_one_sheet() {
+    let lid = r#"
+        [[part]]
+        shape = { kind = "faces", faces = [{ name = "lid", line = [[-1, 0, 0.5], [-1, 0.4, 0.3], [-1, 0.4, -0.3], [-1, 0, -0.5]], across = [2, 0, 0] }] }
+        [[picture]]
+        file = "above-200x100"
+        projection = { kind = "flat", pixels = 80, origin = [100, 50], from = "above" }"#;
+    let m = model(lid, None);
+    let t = &remap(&m, None).textures[0];
+    assert!(m.faces.len() == 1 && !m.faces[0].is_flat());
+    assert!(t.share(|t| matches!(t.source, Source::Picture(_))) > 0.97, "it looks up everywhere");
+}
+
+#[test]
+fn a_gradient_may_change_unevenly() {
+    let gray = |curve: &str| {
+        let filter = format!("filters = [{{ kind = \"gradient\", from = [0, 0], to = [0, 80], gain = [1, 2], curve = {curve} }}]");
+        let m = Model::new(toml::from_str(&[BLOCK, FRONT, &filter].concat()).unwrap(), |_| Ok(Image::new(80, 80, [100, 100, 100, 255])))
+            .unwrap();
+        m.pictures[0].look(None, Vec2::new(5.0, 40.0)).unwrap().1[0]
+    };
+    assert_eq!((gray("1"), gray("2"), gray("0.5")), (150, 125, 171));
 }
