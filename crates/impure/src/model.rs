@@ -73,9 +73,9 @@ fn one() -> f32 {
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Pick {
-    /// By so much more dense it must be there.
+    /// So much denser it must be somewhere, as a part of what is there: 0.25 is a quarter more.
     pub margin: f32,
-    /// And win by at least such a part of the face in one piece.
+    /// In one piece of at least such a part of the face. It then takes all around that where it is denser at all.
     pub patch: f32,
     /// Less dense than this is as good as not there.
     pub least: f32,

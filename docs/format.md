@@ -44,7 +44,7 @@ A picture is never tied to a face. It lands on what is before it, unless `shows`
 | `name` | has to be there: a folder is called like it when it is exported |
 | `tall` | if it is another one for this model |
 | `density` | texels to a unit, across. Left out, each face has as many as it takes, across and down, to keep every pixel of the pictures it is made of |
-| `pick` | `{ margin = 0.25, patch = 0.05, least = 0.05 }`, see [picking](design.md#picking) |
+| `pick` | `{ margin = 0.25, patch = 0.05, least = 0.05 }`: when one picture takes over from another. `margin`: it must be so much finer, here a quarter; 0 is always the finest, with a seam wherever that changes. `patch`: on such a part of the face at least, in one piece. `least`: with fewer pixels to a texel it counts as not there. In the editor the first two are above the textures, where several pictures show the chosen face. See [picking](design.md#picking) |
 
 ## `[[model.part]]`: the shape
 
@@ -105,7 +105,7 @@ Projections:
 1. **To find where the picture was drawn from.** *Put it in place* in the editor, or `impure fit MODEL PICTURE`, changes numbers until the anchors are as near to each other as can be. When the game's law is known (`steps`) that is only `at`, and two or three points will do. For a `camera` it takes four or more, not all on one flat face. The same holds for the angles of a floating picture (`plane`): with such anchors they are found as well, otherwise only its place and size, as something flat looks the same turned to either side. How far before the model it floats stays as it was. Art is never quite right, so with enough anchors what is further off than most counts little, and a single wrong click does no harm. Other numbers can be asked for, among them the sizes of a shape. Of a line only how far the model's lies beside the drawn one counts, not where on it its ends are. What remains is said for each anchor: one that is far off is a wrong click, or the shape is wrong.
 2. **To bend the picture** where it is not drawn as the shape is. The filter `anchors` brings each to where the model has it, all at once.
 
-In the editor both are one thing, the filter *anchors*: add it, or press *Anchors* above the model. The picture lies flat beside the model. Click a place in one and the same in the other; corners of the model catch the mouse. With *Lines* one clicks on, place after place, until Enter or *End the line*. A point that is there already can be clicked for the next anchor: they then share that place, and move together when it is dragged. A click on the first place closes a line. An anchor is on one face, so a line that goes on over a corner to another face becomes several. The right button takes one place away. The model shows at once what comes of it, unless the filter is off. *Put it in place* is the fit. It also tries whether the picture is no flat plane but drawn in perspective, or the other way round, and changes the `projection` if that is clearly better; *may change* has a tick for it. Taking the filter out takes its points with it.
+In the editor both are one thing, the filter *anchors*: add it, or press *Anchors* above the model. The picture lies flat beside the model. Click a place in one and the same in the other; corners of the model catch the mouse. With *Lines* one clicks on, place after place, until Enter or *End the line*. A point that is there already can be clicked for the next anchor: they then share that place, and move together when it is dragged. A click on the first place closes a line. An anchor is on one face, so a line that goes on over a corner to another face becomes several. The right button takes one place away. The model shows at once what comes of it, unless the filter is off. *Put it in place* is the fit. It also tries whether the picture is no flat plane but drawn in perspective, or the other way round, and changes the `projection` if that is clearly better; points on one flat face can only tell if what is parallel on it is not so in the picture, as with a floor tile that gets narrower; *may change* has a tick for it. Taking the filter out takes its points with it.
 
 **What is right already** can be held where it is, so that nothing else warps it: click places on the model only, and press *Keep it as it is*. Such a guard is an anchor like any other, whose place in the picture is the one the model has there now. It also holds against stretches before and after the filter, along the whole of its line, unless these are for some `faces` only. Between guards the picture still gives way.
 
@@ -282,6 +282,13 @@ Rock or a wood has no surface to put a picture on. Taken apart into flat sheets 
 Sheets are seen from their front only. When to show something else instead is for the game to know; `Face::sheet` says which faces are sheets.
 
 **A front folded around its edge**, so that the side shows the same stones. For a side that looks to the right (+x), with the front at `x = X`: the same picture again, with `{ kind = "mirror" }` as a filter, `shows` for that side only, and a sheared projection: `{ kind = "linear", origin = [W - ox, oy], x = [-p, 0], y = [0, -p / tall], z = [-k, 0] }`, where W is how wide the picture is, `ox`, `oy` and `p` are the front's origin and pixels, and `k` how many pixels of the front go to a unit of depth. It has to be mirrored, as a fold turns the picture over. This should become simpler.
+
+### One tile from four sides
+
+A piece of floor that was drawn once, narrower at its far edge, is fine there where it is near and coarse where it is far. Put on from all four sides each gives its near part, with seams along the diagonals:
+
+1. Add it as a floating plane, tie the four corners of the tile to those in the picture with a line, and *Put it in place*. It becomes a `level` camera, as nothing flat could be drawn like that. A floating plane will not do: without perspective it is equally fine everywhere, and one of the four has it all.
+2. Press *From all sides* at the picture. That adds it three times more, with `turn` 90, 180 and 270, which turns the model before the camera. The filter `anchors` has to be off, as the points are about the first one only.
 
 ## What comes out
 

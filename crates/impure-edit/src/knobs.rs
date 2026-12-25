@@ -213,6 +213,41 @@ pub fn shape(ui: &mut Ui, s: &mut State) {
 }
 
 /// Whether the chosen face has its texture from another one.
+/// When one picture takes over from another. Only there if several show the chosen face.
+pub fn pick(ui: &mut Ui, s: &mut State) {
+    let Some(l) = &s.loaded else { return };
+    if l.remap.textures[s.face].scores.iter().filter(|t| t.shows > 0.0).count() < 2 {
+        return;
+    }
+    let now = l.model.pick;
+    let mut new = None;
+    ui.horizontal(|ui| {
+        ui.weak("changes picture when").on_hover_text("For all faces of this model. The seam then lies where both are equally fine");
+        let what = "So much finer another picture must be, to take over from the one that is there. 0: always the finest, with a seam wherever that \
+                    changes. More: fewer seams";
+        for (key, value, most, end, what) in [
+            ("margin", now.margin, 200.0, " % finer", what),
+            ("patch", now.patch, 100.0, " % of the face", "And that on at least such a part of the face, in one piece. 0: however small it is"),
+        ] {
+            let mut percent = value * 100.0;
+            let knob = egui::DragValue::new(&mut percent).speed(0.25).range(0.0..=most).max_decimals(1).suffix(end);
+            if ui.add(knob).on_hover_text(what).changed() {
+                new = Some((key, f64::from(percent) / 100.0));
+            }
+        }
+    });
+    if let Some((key, to)) = new {
+        s.edit(key, |d| {
+            if !d.has("pick") {
+                d.put(&[], "pick", "{}".parse::<impure::edit::Value>()?)?;
+            }
+            // First that it is there, then how much.
+            d.put(&path!["pick"], key, 0)?;
+            d.set_number(&path!["pick", key], to)
+        });
+    }
+}
+
 pub fn same(ui: &mut Ui, s: &mut State) {
     let Some(l) = &s.loaded else { return };
     let (faces, wishes) = (&l.model.faces, &l.model.wishes);
@@ -347,7 +382,7 @@ pub fn picture(ui: &mut Ui, s: &mut State) {
     let mut out = Vec::new();
     let faces = l.model.faces.clone();
     let name = p.name.clone();
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.strong(&name);
         for (button, what, mirrored) in [
             ("Duplicate", "The same picture once more, with all its settings", None),
@@ -360,6 +395,12 @@ pub fn picture(ui: &mut Ui, s: &mut State) {
             if ui.button(button).on_hover_text(what).clicked() {
                 s.duplicate(mirrored);
             }
+        }
+        let what = "Three times more, with the model turned a quarter further each time: for what looks the same from every side, such as a piece \
+                    of floor. Each then gives what is near to it";
+        if ui.button("From all sides").on_hover_text(what).clicked() {
+            s.done();
+            s.edit("all sides", |d| d.all_sides(k));
         }
         if ui.button("Remove").on_hover_text("From the model; the file with the picture stays").clicked() {
             s.remove_picture();

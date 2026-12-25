@@ -847,6 +847,18 @@ fn the_kind_of_projection_is_told_by_the_anchors() {
     let found = fit::another_kind(&all, 0, [200, 200], error(&level, "plane")).unwrap();
     assert!(found.name == "level camera" && fit::another_kind(&all, 0, [200, 200], found.after).is_none());
     assert!(fit::another_kind(&table(drawn, &CORNERS[..4]), 0, [200, 200], 5.0).is_none());
+    // Unless that side is drawn as nothing without perspective can be: a tile that is narrower at its far edge.
+    let tile = |far: f32| -> toml::Table {
+        let (l, r) = (84.0 - far / 2.0, 84.0 + far / 2.0);
+        toml::from_str(&format!(
+            "[[part]]\nshape = {{ kind = \"plane\", size = [1, 1], facing = \"up\" }}\n[[picture]]\nfile = \"p\"\n\
+             projection = {{ kind = \"plane\", at = [0, 0.13, 0.99], tilt = 7.5, pixels = 168 }}\n\
+             anchors = [{{ face = \"top\", on = [[0, 1], [1, 1], [1, 0], [0, 0], [0, 1]], at = [[0, 22], [168, 22], [{r}, 0], [{l}, 0], [0, 22]] }}]"
+        ))
+        .unwrap()
+    };
+    assert_eq!(fit::another_kind(&tile(102.0), 0, [168, 22], 5.0).map(|k| k.name), Some("level camera"));
+    assert!(fit::unparallel(&tile(168.0), 0).unwrap() < 0.01 && fit::another_kind(&tile(168.0), 0, [168, 22], 5.0).is_none());
     // Fitted again it goes on looking level.
     let mut t: toml::Table = all.clone();
     let new: toml::Table = toml::from_str(&format!("p = {}", found.projection)).unwrap();
@@ -1293,4 +1305,47 @@ fn what_says_it_is_resolved_has_nothing_left_to_do() {
     assert!(bake(&Impure::of(framed("file = \"red\"").unwrap())).is_err(), "without a name it has no folder");
     // Nothing on it at all.
     assert!(bake(&alone(framed("file = \"none\"").unwrap())).is_err());
+}
+
+#[test]
+fn a_tile_seen_from_its_four_sides_takes_the_near_part_of_each() {
+    // Far wider than high, so that it is coarse in depth everywhere, and nothing is ever finer by a quarter of a pixel to a texel.
+    let from = |turn: u32| {
+        format!(
+            "[[picture]]\nname = \"{turn}\"\nfile = \"any-168x22\"\nturn = {turn}\n\
+             projection = {{ kind = \"level\", eye = [0, 0.3333, 2.0455], focal = 259.636, middle = [84, -34] }}\n"
+        )
+    };
+    let tile = "[[part]]\nshape = { kind = \"plane\", size = [1, 1], facing = \"up\" }\n";
+    let load = |text: String| Model::new(toml::from_str::<Spec>(&text).unwrap(), |_| Ok(Image::new(168, 22, [9, 99, 9, 255]))).unwrap();
+    let m = load([tile.to_string(), from(0), from(90), from(180), from(270)].concat());
+    let t = &remap(&m, None).textures[0];
+    assert!(t.scores.iter().all(|s| (s.used - 0.25).abs() < 0.01), "{:?}", t.scores.iter().map(|s| s.used).collect::<Vec<_>>());
+    // Along the diagonals, and the near edge is from who stands before it. With `turn` it is the model that is turned.
+    let at = |x: f32, y: f32| t.px[(y * t.h as f32) as usize * t.w + (x * t.w as f32) as usize].source;
+    let near = [at(0.5, 0.95), at(0.05, 0.5), at(0.5, 0.05), at(0.95, 0.5)];
+    assert!((0..4).all(|k| near.contains(&Source::Picture(k))) && near[0] == Source::Picture(0), "{near:?}");
+    assert!(at(0.45, 0.6) == near[0] && at(0.6, 0.55) == near[3] && at(0.3, 0.4) == near[1]);
+    // Where none is clearly better there is no seam at all.
+    let m = load([tile.to_string(), from(0), from(0).replace("\"0\"", "\"again\"").replace("259.636", "262")].concat());
+    let used: Vec<f32> = remap(&m, None).textures[0].scores.iter().map(|s| s.used).collect();
+    assert!(used.iter().any(|&u| u > 0.98), "{used:?}");
+}
+
+#[test]
+fn a_picture_is_put_on_from_all_sides_at_once() {
+    let text = "[[part]]\nshape = { kind = \"plane\", size = [1, 1], facing = \"up\" }\n[[picture]]\nname = \"p\"\nfile = \"any\"\n\
+                projection = { kind = \"level\", eye = [0, 0.3333, 2.0455], focal = 259.636, middle = [84, -34] }\n\
+                filters = [{ kind = \"gamma\", value = 1.1 }, { kind = \"anchors\", off = true }]\n\
+                anchors = [{ face = \"top\", on = [0, 1], at = [0, 22] }]\n[[face]]\nname = \"top\"\nfrom = [\"p\"]\n";
+    let mut d = Document::new(text).unwrap();
+    d.all_sides(0).unwrap();
+    let m = Model::new(toml::from_str(&d.text()).unwrap(), |_| Ok(Image::new(168, 22, [9, 99, 9, 255]))).unwrap();
+    let names: Vec<&str> = m.pictures.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["p", "p-90", "p-180", "p-270"]);
+    assert_eq!(m.pictures.iter().map(|p| p.anchors.len()).collect::<Vec<_>>(), [1, 0, 0, 0]);
+    let scores = &remap(&m, None).textures[0].scores;
+    assert!(scores.iter().all(|s| (s.used - 0.25).abs() < 0.01), "{}", d.text());
+    let mut bent = Document::new(&text.replace(", off = true", "")).unwrap();
+    assert!(bent.all_sides(0).is_err());
 }

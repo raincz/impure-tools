@@ -409,6 +409,7 @@ fn textures(ui: &mut Ui, s: &mut State) {
     if ui.button("Unfold").on_hover_text(what).clicked() {
         s.flat = true;
     }
+    knobs::pick(ui, s);
     knobs::shape(ui, s);
     ui.separator();
     let faces = s.loaded.as_ref().map_or(0, |l| l.model.faces.len());

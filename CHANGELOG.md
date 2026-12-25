@@ -7,6 +7,8 @@ The version is that of all three crates together. Before 1.0 the second number g
 - Pictures with several frames that take turns in the same place, and animations that say in which order and how fast. In the library `Look` has a new field, `frame`, and `Spec`, `Picture` and `Impure` have some as well.
 
 - `impure export` writes a finished impure, `impure.toml` with its textures, which everything here reads like any other, instead of `impure.json`, `model.json` and pictures of source and density. In the library `export::bake` takes the place of `export` and `object`, and `mesh` takes what was baked.
+- Which picture gives what: `margin` in `pick` is now a part of the density there is, and no longer a fixed number that pictures with few lines in depth could never reach. It only decides whether a picture takes over; where, is where both are equally dense.
+- In the editor `margin` and `patch` can be set, and *Put it in place* finds the perspective of a single flat face if it has one. *From all sides* puts a picture on from the other three as well.
 - `faces` may say `up` and `sheet`. There may be more than 200 pictures in a model.
 
 ## 0.1.0, format 1

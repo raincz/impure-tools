@@ -572,7 +572,8 @@ fn pick(
     (from, base)
 }
 
-/// The texels a picture would take from what there is: all that are open, and of the others the patches where it is clearly better.
+/// The texels a picture would take from what there is: all that are open, and of the others the patches where it is denser. A patch has to be
+/// worth a seam, so in a large enough part of it, in one piece, it must be clearly denser. But the seam then lies where both are the same.
 #[allow(clippy::too_many_arguments)]
 fn taken(
     m: &Model,
@@ -584,27 +585,40 @@ fn taken(
     worth: &impl Fn(usize, usize) -> f32,
     all: f32,
 ) -> Vec<usize> {
-    let better = |i: usize| at(views, k, i).is_some() && from[i].is_some_and(|o| worth(k, i) > worth(o, i) + m.pick.margin);
+    // So many times denser.
+    let better = |i: usize, times: f32| at(views, k, i).is_some() && from[i].is_some_and(|o| worth(k, i) > worth(o, i) * times);
     let mut out: Vec<usize> = (0..w * h).filter(|&i| from[i].is_none() && at(views, k, i).is_some()).collect();
+    let clear = patches(w, h, |i| better(i, 1.0 + m.pick.margin));
+    let worth_it: HashSet<usize> = clear.into_iter().filter(|p| p.len() as f32 >= m.pick.patch * all).map(|p| p[0]).collect();
+    if worth_it.is_empty() {
+        return out;
+    }
+    // By more than what is only arithmetic.
+    let whole = patches(w, h, |i| better(i, 1.0 + m.pick.margin.min(1e-3)));
+    out.extend(whole.into_iter().filter(|p| p.iter().any(|i| worth_it.contains(i))).flatten());
+    out
+}
+
+/// All texels that are so, in pieces that hang together.
+fn patches(w: usize, h: usize, is: impl Fn(usize) -> bool) -> Vec<Vec<usize>> {
     let mut done = vec![false; w * h];
+    let mut out = Vec::new();
     for start in 0..w * h {
-        if done[start] || !better(start) {
+        if done[start] || !is(start) {
             continue;
         }
         done[start] = true;
         let (mut patch, mut next) = (vec![start], 0);
         while next < patch.len() {
             for n in neighbours(w, h, patch[next]) {
-                if !done[n] && better(n) {
+                if !done[n] && is(n) {
                     done[n] = true;
                     patch.push(n);
                 }
             }
             next += 1;
         }
-        if patch.len() as f32 >= m.pick.patch * all {
-            out.append(&mut patch);
-        }
+        out.push(patch);
     }
     out
 }

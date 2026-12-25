@@ -4,7 +4,7 @@ use impure::Result;
 use impure::check::{Check, Fit, misfit};
 use impure::edit::{Document, Step};
 use impure::export;
-use impure::fit::{Group, deep, fit, groups, kinds};
+use impure::fit::{Group, ODD, deep, fit, groups, kinds, unparallel};
 use impure::glam::Vec2;
 use impure::image::Image;
 use impure::look::{self, Look, shown, taken};
@@ -166,7 +166,13 @@ fn run() -> Result<()> {
                     k.name, k.after, k.knobs, k.measured, k.projection
                 );
             }
-            if !deep(&open(file)?.table()?, n) {
+            let table = open(file)?.table()?;
+            if deep(&table, n) {
+            } else if let Some(far) = unparallel(&table, n).filter(|&far| far > ODD) {
+                println!(
+                    "\nWithout perspective these anchors stay {far:.1} pixels apart at best, whichever way it is laid on: so there is one"
+                );
+            } else {
                 println!("\nAll anchors lie in one plane, so this cannot be told from them: tie places on another face as well");
             }
             if write {

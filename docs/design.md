@@ -61,7 +61,7 @@ Taken alone, "the densest wins" switches back and forth, and puts pixels of two 
 
 1. A picture is worth the sum of its density over the face, no texel counting more than 1, times its `weight`. The one worth most is the base.
 2. Then the one that adds most to what is there, and so on. What is still open it may always fill.
-3. What another picture shows already it takes only if it is denser by `margin`, and in one piece of at least `patch` of the face.
+3. What another picture shows already it takes only if that is worth a seam: in one piece of at least `patch` of the face it has to be denser by `margin`, 0.25 being a quarter more. The seam then lies where both are equally dense. So a tile that is drawn once and put on from all four sides has the near part of each, and the seams run along its diagonals.
 
 4. What has weight 0 fills what is left, among it pictures that are made up.
 

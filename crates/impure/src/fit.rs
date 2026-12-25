@@ -314,10 +314,63 @@ pub fn kinds(table: &Table, picture: usize, size: [usize; 2]) -> Result<Vec<Kind
     if out.is_empty() { Err("no kind of projection fits: are there anchors?".into()) } else { Ok(out) }
 }
 
+/// So many pixels off, and it is not for how somebody clicked.
+pub const ODD: f32 = 0.7;
+
+/// How far apart the anchors of a picture stay on average, in pixels, whichever way it is laid on without any perspective, if all of them lie in
+/// one plane. More than [`ODD`]: it was drawn in perspective, or bent. None if there are too few to tell.
+pub fn unparallel(table: &Table, picture: usize) -> Option<f32> {
+    let faces = faces_of(&table.get("part")?.clone().try_into::<Vec<crate::model::Part>>().ok()?).ok()?;
+    let anchors: Vec<crate::model::AnchorSpec> = table.get("picture")?.get(picture)?.get("anchors")?.clone().try_into().ok()?;
+    let anchors = anchors.iter().map(|l| Anchor::new(&faces, l).ok()).collect::<Option<Vec<_>>>()?;
+    let first = anchors.first()?;
+    let [origin, right, down] = [Vec2::ZERO, Vec2::X, Vec2::Y].map(|p| faces[first.face].at(p));
+    // For each measurement how the six numbers of such a projection count in it, and what should come out. Of a line only what is square to it.
+    let mut rows: Vec<([f64; 6], f64)> = Vec::new();
+    let mut add = |anchor: &Anchor, i: usize, way: Vec2| {
+        let p = faces[anchor.face].at(anchor.on[i]) - origin;
+        let (u, v) = (f64::from(p.dot(right - origin)), f64::from(p.dot(down - origin)));
+        let (x, y) = (f64::from(way.x), f64::from(way.y));
+        rows.push(([x * u, x * v, x, y * u, y * v, y], f64::from(way.dot(anchor.at[i]))));
+    };
+    for a in &anchors {
+        if a.at.len() == 1 {
+            [Vec2::X, Vec2::Y].into_iter().for_each(|way| add(a, 0, way));
+        }
+        for i in 1..a.at.len() {
+            let way = (a.at[i] - a.at[i - 1]).normalize_or_zero().perp();
+            [i - 1, i].into_iter().for_each(|k| add(a, k, way));
+        }
+    }
+    // Six are always met.
+    if rows.len() < 8 {
+        return None;
+    }
+    let mut m = vec![vec![0.0; 6]; 6];
+    let mut v = vec![0.0; 6];
+    for (row, to) in &rows {
+        for i in 0..6 {
+            (0..6).for_each(|j| m[i][j] += row[i] * row[j]);
+            v[i] += row[i] * to;
+        }
+    }
+    // Some of them may not be determined at all; then any will do.
+    (0..6).for_each(|i| m[i][i] += 1e-9);
+    let found = solve(m, v);
+    let off = |(row, to): &([f64; 6], f64)| (row.iter().zip(&found).map(|(a, b)| a * b).sum::<f64>() - to).abs();
+    Some((rows.iter().map(off).sum::<f64>() / rows.len() as f64) as f32)
+}
+
 /// Another kind of projection than the one it has, if that is clearly better than `after`, and the anchors can tell.
 pub fn another_kind(table: &Table, picture: usize, size: [usize; 2], after: f32) -> Option<Kind> {
     if !deep(table, picture) {
-        return None;
+        // From one flat side most pictures could be either. But without perspective what is parallel stays so.
+        let straight = unparallel(table, picture).filter(|&far| far > ODD)?;
+        let camera = |k: &Kind| k.name != "plane" && k.measured >= k.knobs && k.after < 0.25 * straight.min(after);
+        let mut found: Vec<Kind> = kinds(table, picture, size).ok()?.into_iter().filter(camera).collect();
+        // Both may fit, and this one has less to be wrong about.
+        found.sort_by_key(|k| k.name != "level camera");
+        return found.into_iter().next();
     }
     // The first that has enough to go by.
     let found = kinds(table, picture, size).ok()?.into_iter().find(|k| k.measured >= 2 * k.knobs)?;
