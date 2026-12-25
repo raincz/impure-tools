@@ -6,7 +6,7 @@ use impure::edit::Document;
 use impure::export::{export, part, whole};
 use impure::fit;
 use impure::fit::{fit, groups};
-use impure::glam::Vec2;
+use impure::glam::{self, Vec2};
 use impure::image::{Image, Rgba};
 use impure::judge;
 use impure::look::{self, Look};
@@ -995,4 +995,57 @@ fn the_models_of_a_file_are_changed_one_by_one() {
     d.remove_model(1).unwrap();
     let o = load(&d.text()).unwrap();
     assert!(o.models.len() == 1 && o.shows.len() == 1 && d.remove_model(0).is_err());
+}
+
+#[test]
+fn a_part_stands_at_any_angle_and_its_texture_turns_with_it() {
+    let faces = |more: &str, shape: &str| {
+        let text = format!("[[part]]\nat = [1, 2, 3]\n{more}\nshape = {{ {shape} }}\n");
+        Model::new(toml::from_str(&text).unwrap(), |_| Err("none".into())).unwrap().faces
+    };
+    let plane = "kind = \"plane\", size = [2, 1], facing = \"front\"";
+    let near = |a: glam::Vec3, b: [f32; 3]| assert!(a.distance(b.into()) < 1e-4, "{a} {b:?}");
+    let h = 0.5f32.sqrt();
+    // Which way it looks, and where the middle of its upper edge is.
+    for (more, looks, upper) in [
+        ("", [0.0, 0.0, 1.0], [1.0, 2.5, 3.0]),
+        ("turn = 45", [h, 0.0, h], [1.0, 2.5, 3.0]),
+        ("tilt = 90", [0.0, 1.0, 0.0], [1.0, 2.0, 2.5]),
+        ("turn = 90\ntilt = 45", [h, h, 0.0], [1.0 - h / 2.0, 2.0 + h / 2.0, 3.0]),
+        ("roll = 90", [0.0, 0.0, 1.0], [0.5, 2.0, 3.0]),
+    ] {
+        let f = &faces(more, plane)[0];
+        near(f.normal(), looks);
+        near(f.at(Vec2::new(1.0, 0.0)), upper);
+        assert!((f.size - Vec2::new(2.0, 1.0)).length() < 1e-5, "{more}: as large as before");
+    }
+    // Whatever way a block is turned, each of its faces is where it was on it, with the same corner first.
+    let block = "kind = \"block\", size = [1, 2, 3]";
+    let (a, b) = (faces("", block), faces("turn = 30\ntilt = 100\nroll = -20", block));
+    for (f, g) in a.iter().zip(&b) {
+        assert!((f.size - g.size).length() < 1e-4 && f.name == g.name);
+        for (p, q) in f.corners.iter().zip(&g.corners) {
+            let at = glam::Vec3::new(1.0, 2.0, 3.0);
+            assert!((p.distance(at) - q.distance(at)).abs() < 1e-4);
+        }
+    }
+    assert!((a[0].normal().dot(a[4].normal()) - b[0].normal().dot(b[4].normal())).abs() < 1e-4);
+}
+
+#[test]
+fn eight_planes_that_cross_are_all_there() {
+    let planes: String = (0..8)
+        .map(|k| {
+            format!("[[part]]\nname = \"p{k}\"\nturn = {}\nshape = {{ kind = \"plane\", size = [1, 1], facing = \"front\" }}\n", k * 45)
+        })
+        .collect();
+    let text = planes + "[[picture]]\nfile = \"a\"\nprojection = { kind = \"face\" }\n";
+    let m = Model::new(toml::from_str(&text).unwrap(), |_| Ok(Image::new(8, 8, [9, 9, 9, 255]))).unwrap();
+    let r = remap(&m, None);
+    assert!(r.textures.iter().all(|t| t.share(|t| t.source == Source::Picture(0)) == 1.0));
+    // From each of the eight sides one sees the plane that looks there, in the middle beside the line where all of them cross.
+    for (k, f) in m.faces.iter().enumerate() {
+        let a = (k as f32 * 45.0).to_radians();
+        assert!(f.normal().distance(glam::Vec3::new(a.sin(), 0.0, a.cos())) < 1e-4);
+    }
 }

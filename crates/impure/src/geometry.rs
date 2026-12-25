@@ -48,17 +48,6 @@ pub enum Form {
     Sheet(Vec<Vec3>),
 }
 
-impl Form {
-    pub fn turned(self, turn: Quat, at: Vec3) -> Form {
-        let to = |p: Vec<Vec3>| p.into_iter().map(|p| turn * p + at).collect();
-        match self {
-            Form::Flat(corners) => Form::Flat(to(corners)),
-            Form::Bent { line, across } => Form::Bent { line: to(line), across: turn * across },
-            Form::Sheet(corners) => Form::Sheet(to(corners)),
-        }
-    }
-}
-
 impl Face {
     pub fn new(name: String, form: Form) -> Result<Face> {
         let made = match form {

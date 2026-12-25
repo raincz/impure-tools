@@ -47,7 +47,7 @@ A picture is never tied to a face. It lands on what is before it, unless `shows`
 
 ## `[[model.part]]`: the shape
 
-`name`, `at = [x, y, z]`, `turn` (degrees around the upright axis) and `shape`:
+`name`, `shape`, `at = [x, y, z]`, and how it stands, in degrees, turned around that place: `turn` around the upright axis, `tilt` raised, `roll` turned in itself. As with a floating picture `turn` 90 looks to the right and `tilt` 90 straight up. The texture turns with the shape: what is up on it stays up on it.
 
 | `kind` | Sizes | Faces |
 |---|---|---|

@@ -158,8 +158,37 @@ pub fn shape(ui: &mut Ui, s: &mut State) {
     };
     let Some((n, Value::Table(part))) = parts.iter().enumerate().find(|(_, p)| of(p)) else { return };
     egui::CollapsingHeader::new("Shape").show(ui, |ui| {
-        let mut out = Vec::new();
-        table(ui, &path!["part", n], part, &["name"], &mut out);
+        let (mut out, mut place) = (Vec::new(), false);
+        let here = path!["part", n];
+        table(ui, &here, part, &["name", "at", "turn", "tilt", "roll"], &mut out);
+        // Where it is and how it stands can be said of every shape, also if the file does not say it yet.
+        ui.horizontal(|ui| {
+            ui.weak("at");
+            if let Some(at) = part.get("at") {
+                value(ui, &with(&here, "at"), "at", at, &mut out);
+            } else if ui.button("move").clicked() {
+                place = true;
+            }
+        });
+        ui.horizontal(|ui| {
+            for (k, what) in [
+                ("turn", "Around the upright axis: at 90 its front looks to the right"),
+                ("tilt", "Its front raised: at 90 it looks straight up"),
+                ("roll", "Turned in itself, against the clock"),
+            ] {
+                let number = |v: &Value| v.as_float().or(v.as_integer().map(|n| n as f64));
+                let mut v = part.get(k).and_then(number).unwrap_or(0.0);
+                ui.weak(k);
+                let knob = DragValue::new(&mut v).speed(speed(k)).range(-360.0..=360.0).max_decimals(2).suffix("°");
+                if ui.add(knob).on_hover_text(what).changed() {
+                    out.push(Change::Put(here.to_vec(), k, v));
+                }
+            }
+        });
+        if place {
+            s.done();
+            s.edit("move part", |d| d.put(&here, "at", "[0.0, 0.0, 0.0]".parse::<impure::edit::Value>()?));
+        }
         apply(s, out);
         ui.horizontal(|ui| {
             cuts(ui, s, n);

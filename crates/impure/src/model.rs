@@ -4,8 +4,8 @@ use crate::Result;
 use crate::filter::{Chain, FilterSpec};
 use crate::geometry::{Face, Shape};
 use crate::image::{Image, Rgba};
-use crate::projection::{Projection, View};
-use glam::{Quat, Vec2, Vec3};
+use crate::projection::{Projection, View, axes};
+use glam::{Mat3, Quat, Vec2, Vec3};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
@@ -92,9 +92,14 @@ pub struct Part {
     pub name: String,
     #[serde(default)]
     pub at: [f32; 3],
-    /// In degrees around the upright axis.
+    /// How it stands, in degrees, around `at`: `turn` around the upright axis, so that its front looks to the right at 90; `tilt` raises that
+    /// look, straight up at 90; `roll` turns it in itself, against the clock. As for a picture that [floats](Projection::Plane).
     #[serde(default)]
     pub turn: f32,
+    #[serde(default)]
+    pub tilt: f32,
+    #[serde(default)]
+    pub roll: f32,
     pub shape: Shape,
 }
 
@@ -292,7 +297,8 @@ pub fn apart(drawn: &[Vec2], model: &[Vec2]) -> Vec<Vec2> {
 pub(crate) fn faces_of(parts: &[Part]) -> Result<Vec<Face>> {
     let mut faces: Vec<Face> = Vec::new();
     for p in parts {
-        let turn = Quat::from_rotation_y(p.turn.to_radians());
+        let [right, up, front] = axes(p.turn, p.tilt, p.roll);
+        let turn = Quat::from_mat3(&Mat3::from_cols(right, up, front));
         for (name, form) in p.shape.faces() {
             let name = if p.name.is_empty() { name } else { format!("{}.{name}", p.name) };
             if faces.iter().any(|f| f.name == name) {
@@ -301,7 +307,8 @@ pub(crate) fn faces_of(parts: &[Part]) -> Result<Vec<Face>> {
             if name.contains(['/', '\\']) || name.starts_with('.') {
                 return Err(format!("{name}: faces become files, so there can be no / in a name, nor a dot at its beginning").into());
             }
-            faces.push(Face::new(name, form.turned(turn, p.at.into()))?);
+            // Its texture is made for the shape as it is, and turned with it.
+            faces.push(Face::new(name, form)?.placed(false, turn, p.at.into()));
         }
     }
     if faces.is_empty() { Err("the model has no part".into()) } else { Ok(faces) }
