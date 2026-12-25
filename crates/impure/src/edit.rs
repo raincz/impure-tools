@@ -1,6 +1,8 @@
 //! Changing a model's file without touching what one did not mean to change: comments, order and spaces stay as they are.
 
 use crate::Result;
+use crate::geometry::Face;
+use glam::{Vec2, vec2, vec3};
 use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table};
 
 pub use toml_edit::Value;
@@ -175,7 +177,7 @@ impl Document {
     /// one stands beside the old one. `mirrored`: how wide the picture is, and all faces there are. Then a mirror is the last of its filters,
     /// so that those before it go on working as they do, and it is attached from the other side of the model's middle, x = 0. That the
     /// thing is even is for who asks for this to know. The number of the new one.
-    pub fn duplicate(&mut self, picture: usize, mirrored: Option<(f64, &[String])>) -> Result<usize> {
+    pub fn duplicate(&mut self, picture: usize, mirrored: Option<(f64, &[Face])>) -> Result<usize> {
         let tables = self.pictures()?;
         let names: Vec<String> = tables.iter().map(name_of).collect();
         let mut new = tables.get(picture).ok_or_else(|| format!("there is no picture {picture}"))?.clone();
@@ -345,7 +347,7 @@ fn anywhere(t: &mut Table) {
 }
 
 /// A picture seen from the other side of the plane x = 0, and turned over, so that a point is drawn where its mirror image was.
-fn other_side(t: &mut Table, wide: f64, faces: &[String]) -> Result<()> {
+fn other_side(t: &mut Table, wide: f64, faces: &[Face]) -> Result<()> {
     fn change(v: Option<&mut Item>, to: impl Fn(f64) -> f64) {
         let Some(v) = v.and_then(|v| v.as_value_mut()) else { return };
         let Some(now) = v.as_float().or(v.as_integer().map(|n| n as f64)) else { return };
@@ -368,7 +370,8 @@ fn other_side(t: &mut Table, wide: f64, faces: &[String]) -> Result<()> {
                 _ => w.into(),
             })
             .collect();
-        let there = to.strip_suffix('*').map_or(faces.contains(&to), |begin| faces.iter().any(|f| f.starts_with(begin)));
+        let there =
+            to.strip_suffix('*').map_or(faces.iter().any(|f| f.name == to), |begin| faces.iter().any(|f| f.name.starts_with(begin)));
         if there { to } else { n.to_string() }
     };
     let rename = |list: Option<&mut Item>| {
@@ -392,19 +395,38 @@ fn other_side(t: &mut Table, wide: f64, faces: &[String]) -> Result<()> {
     // On the other face everything is as in a mirror. In the file it is where it was.
     let links = t.get_mut("links").and_then(|f| f.as_array_mut());
     for l in links.into_iter().flat_map(|f| f.iter_mut()).filter_map(|f| f.as_inline_table_mut()) {
-        if let Some(n) = l.get("face").and_then(|n| n.as_str()).map(&swapped) {
-            l.insert("face", n.into());
-        }
-        let over = |v: &mut Value| {
-            if let Some(x) = v.as_float().or(v.as_integer().map(|n| n as f64)) {
-                *v = ((1.0 - x) * 1e4).round().mul_add(1e-4, 0.0).into();
+        let Some(old) = l.get("face").and_then(|n| n.as_str()).map(String::from) else { continue };
+        let new = swapped(&old);
+        l.insert("face", new.as_str().into());
+        let [a, b] = [&old, &new].map(|n| faces.iter().find(|f| f.name == **n));
+        // Left and right on the model need not be so on the texture: on a lid they may be up and down.
+        let mirrored = |on: Vec2| {
+            let over = vec2(1.0 - on.x, on.y);
+            let (Some(a), Some(b)) = (a, b) else { return over };
+            let place = a.at(on * a.size) * vec3(-1.0, 1.0, 1.0);
+            let far = |p: Vec2| b.at(p * b.size).distance(place);
+            // The first one, unless another is clearly nearer.
+            let others = [vec2(on.x, 1.0 - on.y), on, 1.0 - on];
+            others.into_iter().fold(over, |best, p| if far(p) < far(best) - 1e-3 * b.size.max_element() { p } else { best })
+        };
+        let change = |p: &mut Array| {
+            let number = |v: &Value| v.as_float().or(v.as_integer().map(|n| n as f64));
+            let (Some(x), Some(y)) = (p.get(0).and_then(number), p.get(1).and_then(number)) else { return };
+            let new = mirrored(vec2(x as f32, y as f32));
+            for (i, (old, new)) in [(x, new.x), (y, new.y)].into_iter().enumerate() {
+                let new = (f64::from(new) * 1e4).round() / 1e4;
+                if let Some(v) = p.get_mut(i).filter(|_| (new - old).abs() > 5e-5) {
+                    let decor = v.decor().clone();
+                    *v = if new == new.trunc() { (new as i64).into() } else { new.into() };
+                    *v.decor_mut() = decor;
+                }
             }
         };
         let Some(on) = l.get_mut("on").and_then(|o| o.as_array_mut()) else { continue };
         if on.iter().all(|v| v.is_array()) {
-            on.iter_mut().filter_map(|p| p.as_array_mut()?.get_mut(0)).for_each(over);
-        } else if let Some(x) = on.get_mut(0) {
-            over(x);
+            on.iter_mut().filter_map(|p| p.as_array_mut()).for_each(change);
+        } else {
+            change(on);
         }
     }
     let p = t.get_mut("projection").ok_or("the picture has no projection")?;

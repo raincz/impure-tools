@@ -4,9 +4,12 @@ use impure::align::drag;
 use impure::check::{Check, Fit, misfit};
 use impure::edit::Document;
 use impure::export::{export, part, whole};
+use impure::fit;
 use impure::fit::{fit, groups};
 use impure::glam::Vec2;
 use impure::image::{Image, Rgba};
+use impure::judge;
+use impure::look::{self, Look};
 use impure::model::{Model, Spec, apart};
 use impure::raster::hits;
 use impure::remap::{Source, Texture, lost, patch, remap, with_neighbours};
@@ -364,11 +367,11 @@ fn a_mirrored_copy_shows_the_mirror_image_on_the_other_side() {
             filters = [{{ kind = "crop", rect = [5, 5, 190, 190] }}, {{ kind = "stretch", line = [[0, 90], [200, 95]], by = 6, reach = [30, 30] }}]"#
         );
         let before = model(&text, None);
-        let names: Vec<String> = before.faces.iter().map(|f| f.name.clone()).collect();
+
         let mut d = Document::new(&text).unwrap();
-        assert_eq!(d.duplicate(0, Some((200.0, &names))).unwrap(), 1);
+        assert_eq!(d.duplicate(0, Some((200.0, &before.faces))).unwrap(), 1);
         let m = Model::new(toml::from_str(&d.text()).unwrap(), |_| Ok(before.pictures[0].image.clone())).unwrap();
-        let number = |n: &str| names.iter().position(|m| m == n).unwrap();
+        let number = |n: &str| before.faces.iter().position(|f| f.name == n).unwrap();
         assert_eq!(m.pictures[1].shows, Some(vec![number("front"), number("left")]), "{}", d.text());
         for (face, other) in [("front", "front"), ("right", "left")] {
             for on in [[0.2, 0.3], [0.7, 0.55], [0.9, 0.9]].map(Vec2::from) {
@@ -731,8 +734,7 @@ fn what_is_linked_is_brought_together() {
 
     // A mirrored copy brings the same places of the file to the other side.
     let mut d = Document::new(&[BLOCK, &text].concat()).unwrap();
-    let names: Vec<String> = m.faces.iter().map(|f| f.name.clone()).collect();
-    d.duplicate(0, Some((80.0, &names))).unwrap();
+    d.duplicate(0, Some((80.0, &m.faces))).unwrap();
     let both = Model::new(toml::from_str(&d.text()).unwrap(), |_| Ok(image.clone())).unwrap();
     let back = |k: usize, x: f32| both.pictures[k].back(0, both.pictures[k].place(&both.faces, 0, Vec2::new(x, 0.5)).unwrap().truncate());
     assert!(back(0, 0.3).distance(back(1, 0.7)) < 0.05, "{} {}", back(0, 0.3), back(1, 0.7));
@@ -761,4 +763,110 @@ fn a_floating_plane_draws_on_whatever_is_before_it() {
     let m = model(&look("at = [2, 0.5, 0], turn = 90"), None);
     let at = |face: usize, on: [f32; 2]| m.pictures[0].place(&m.faces, face, on.into()).unwrap().truncate();
     assert!(at(1, [0.5, 0.5]).distance(Vec2::new(100.0, 100.0)) < 1e-3 && at(1, [1.0, 0.0]).distance(Vec2::new(150.0, 50.0)) < 1e-3);
+}
+
+#[test]
+fn what_one_looks_at_has_the_numbers_of_the_file() {
+    let text = format!("{BLOCK}{FRONT}links = [{{ face = \"front\", on = [0, 0], at = [20.5, 30.5] }}]\n");
+    let image = Image::from_fn(80, 80, |x, y| [x as u8 * 3, y as u8 * 3, 50, 255]);
+    let m = Model::new(toml::from_str(&text).unwrap(), |_| Ok(image.clone())).unwrap();
+    let part = Some([20.0, 30.0, 40.0, 45.0]);
+    let plain = look::picture(&m, 0, Look { part, plain: true });
+    // 40 to a pixel, and the numbers left and above.
+    assert_eq!((plain.w, plain.h), (20 * 40 + 44, 15 * 40 + 44));
+    let middle = |x: usize, y: usize| plain.get(44 + (x - 20) * 40 + 11, 44 + (y - 30) * 40 + 11);
+    assert_eq!((middle(20, 30), middle(33, 41)), ([60, 90, 50, 255], [99, 123, 50, 255]));
+    // The link is a ring around its place.
+    let drawn = look::picture(&m, 0, Look { part, plain: false });
+    assert_ne!(drawn.get(44 + 20 + 5, 44 + 20), plain.get(44 + 20 + 5, 44 + 20));
+    assert_eq!(drawn.get(44 + 13 * 40 + 11, 44 + 11 * 40 + 11), [99, 123, 50, 255]);
+    // And where a corner of the front is taken from: it was tied to that place, but nothing bends it yet.
+    assert!(look::taken(&m, 0, 0, Vec2::ZERO).unwrap().distance(Vec2::new(8.0, 8.0)) < 1e-3);
+    let r = remap(&m, None);
+    let front = look::model(&m, &r, 0.0, 0.0, true).unwrap();
+    assert!(front.get(front.w / 2, front.h / 2)[2] == 50 && front.get(2, 2)[2] != 50);
+    look::face(&m, &r, 0, Some(0), Look::default());
+}
+
+#[test]
+fn a_judge_knows_a_face_that_is_elsewhere_and_a_fold() {
+    let judge = |links: &str| {
+        let text = format!("{BLOCK}{FRONT}filters = [{{ kind = \"links\" }}]\nlinks = [{links}]\n");
+        let image =
+            Image::from_fn(80, 80, |x, y| [x as u8, y as u8, 50, if (8..72).contains(&x) && (8..72).contains(&y) { 255 } else { 0 }]);
+        let m = Model::new(toml::from_str(&text).unwrap(), |_| Ok(image.clone())).unwrap();
+        judge::pictures(&m, &remap(&m, None)).remove(0)
+    };
+    let all = "{ face = \"front\", on = [[0, 0], [1, 0], [1, 1]], at = [[8, 8], [72, 8], [72, 72]] }";
+    let right = judge(all);
+    assert!(right.links[0].unwrap() < 0.01 && right.faces[0].2 == 4 && right.folded == 0.0 && right.missing + right.extra < 0.01);
+    // Two places that are side by side on the model, and the other way round in the picture.
+    let wrong = judge(&format!(
+        "{all}, {{ face = \"front\", on = [0.45, 0.5], at = [50, 40] }}, {{ face = \"front\", on = [0.55, 0.5], at = [30, 40] }}"
+    ));
+    assert!(wrong.folded > 0.02 && wrong.links[1].unwrap() > 10.0, "{}", wrong.folded);
+}
+
+#[test]
+fn the_kind_of_projection_is_told_by_the_links() {
+    let look = |p: &str| format!("{BLOCK}[[picture]]\nfile = \"p-200x200\"\nprojection = {{ {p} }}\n");
+    let begin = look("kind = \"plane\", at = [0, 0.5, 2], pixels = 80, turn = 10, tilt = 10, roll = 0");
+    let best = |drawn: &str| {
+        let links = clicked(&model(&look(drawn), None), &CORNERS);
+        fit::kinds(&toml::from_str(&(begin.clone() + &links)).unwrap(), 0, [200, 200]).unwrap()
+    };
+    let error = |k: &[fit::Kind], name: &str| k.iter().find(|k| k.name == name).unwrap().after;
+    // From the front, but aside and above, so that the picture is cut out far from where the lines meet.
+    let level = best("kind = \"camera\", eye = [0.9, 1.5, 3], to = [0.9, 1.5, -1000], focal = 300, middle = [190, -20]");
+    assert!(error(&level, "level camera") < 0.1 && error(&level, "plane") > 1.0, "{}", error(&level, "plane"));
+    assert!(level[0].projection.contains("camera"));
+    let plane = best("kind = \"plane\", at = [1.2, 1.7, 1.6], pixels = 100, turn = 25, tilt = 20, roll = 0");
+    assert!(error(&plane, "plane") < 0.1 && error(&plane, "level camera") > 1.0);
+}
+
+#[test]
+fn a_pixel_and_its_place_on_a_face_find_each_other() {
+    let m = model(&format!("{BLOCK}{FRONT}"), None);
+    let (face, on) = look::laid(&m, 0, Vec2::new(24.0, 56.0)).unwrap();
+    assert!(face == 0 && on.distance(Vec2::new(0.25, 0.75)) < 0.01, "{on}");
+    assert!(look::taken(&m, 0, 0, on * m.faces[0].size).unwrap().distance(Vec2::new(24.0, 56.0)) < 0.5);
+    assert!(look::laid(&m, 0, Vec2::new(2.0, 2.0)).is_none());
+}
+
+#[test]
+fn what_is_tied_to_a_lid_is_mirrored_across_it() {
+    // Bent from front to back, so that left and right are up and down on its texture.
+    let text = r#"
+        [[part]]
+        shape = { kind = "faces", faces = [
+            { name = "lid", line = [[-0.5, 1, 0.5], [-0.5, 1.4, 0], [-0.5, 1, -0.5]], across = [1, 0, 0] },
+            { name = "right", corners = [[0.5, 0, 0.5], [0.5, 0, -0.5], [0.5, 1, -0.5], [0.5, 1, 0.5]] },
+            { name = "left", corners = [[-0.5, 0, -0.5], [-0.5, 0, 0.5], [-0.5, 1, 0.5], [-0.5, 1, -0.5]] },
+        ] }
+        [[picture]]
+        file = "p-100x100"
+        shows = ["right"]
+        projection = { kind = "camera", eye = [4, 1, 0.2], to = [0, 0.7, 0], focal = 250, middle = [50, 50] }
+        links = [
+            { face = "lid", on = [0.25, 1], at = [30, 20] },
+            { face = "right", on = [[0, 0], [0.75, 0.5]], at = [[20, 30], [70, 50]] },
+        ]"#;
+    let mut d = Document::new(text).unwrap();
+    let load = |t: &str| Model::new(toml::from_str(t).unwrap(), |_| Ok(Image::new(100, 100, [9; 4]))).unwrap();
+    let faces = load(text).faces;
+    d.duplicate(0, Some((100.0, &faces))).unwrap();
+    let m = load(&d.text());
+    assert_eq!(m.pictures[1].shows, Some(vec![2]));
+    let place = |l: &impure::model::Link, i: usize| faces[l.face].at(l.on[i]);
+    for (a, b) in m.pictures[0].links.iter().zip(&m.pictures[1].links) {
+        for i in 0..a.on.len() {
+            let (a, b) = (place(a, i), place(b, i));
+            assert!((a.x + b.x).abs() + (a.y - b.y).abs() + (a.z - b.z).abs() < 1e-3, "{a} {b}");
+        }
+    }
+    // So they are as far apart on both sides.
+    let far = |k: usize| {
+        m.pictures[k].ends(&m.faces).into_iter().flatten().flat_map(|(a, b)| apart(&a, &b)).map(|v| v.length()).collect::<Vec<_>>()
+    };
+    assert!(far(0).iter().zip(far(1)).all(|(a, b)| (a - b).abs() < 0.05), "{:?} {:?}", far(0), far(1));
 }

@@ -316,7 +316,7 @@ pub fn picture(ui: &mut Ui, s: &mut State) {
     let (w, h) = (p.image.w, p.image.h);
     let tone = l.remap.textures[s.face].scores.get(k).and_then(|t| t.tone);
     let mut out = Vec::new();
-    let faces: Vec<String> = l.model.faces.iter().map(|f| f.name.clone()).collect();
+    let faces = l.model.faces.clone();
     let name = p.name.clone();
     ui.horizontal(|ui| {
         ui.strong(&name);

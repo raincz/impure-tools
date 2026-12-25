@@ -153,7 +153,8 @@ pub fn fit(table: &Table, picture: usize, knobs: &[Vec<Step>], size: [usize; 2])
             let (room, back) = room(&p, &faces);
             stand(&mut p, back * (1.0 - room));
         }
-        let view = view_of(&p, &faces, tall, size)?;
+        // Such as a camera that sees nothing any more: not that way.
+        let Ok(view) = view_of(&p, &faces, tall, size) else { return Ok(None) };
         let filters = Chain::new(&p.filters, |_| Ok(Vec::new()))?.without_links();
         let mut out = Vec::new();
         for l in &p.links {
@@ -213,6 +214,98 @@ pub fn fit(table: &Table, picture: usize, knobs: &[Vec<Step>], size: [usize; 2])
     };
     let links = kinds.map(far).collect();
     Ok(Fit { values, before, after: mean(&now), links, measured: now.len() })
+}
+
+/// A kind of projection, with the numbers that suit the links best.
+pub struct Kind {
+    pub name: &'static str,
+    /// As it is written in a model.
+    pub projection: String,
+    /// How far the links are still apart, as [`Fit::after`].
+    pub after: f32,
+    /// How many numbers were found, and from how many measurements.
+    pub knobs: usize,
+    pub measured: usize,
+}
+
+/// Which kind of projection a picture may be drawn in: each is tried from several beginnings, and the best comes first. It has to be a
+/// [plane](Projection::Plane) or a [camera](Projection::Camera) now, which tells roughly from which side it was drawn. More numbers always
+/// fit a little better, so only a clear difference says anything.
+pub fn kinds(table: &Table, picture: usize, size: [usize; 2]) -> Result<Vec<Kind>> {
+    let mut whole = table.clone();
+    complete(&mut whole, picture);
+    let spec: PictureSpec = whole.get("picture").and_then(|p| p.get(picture)).cloned().ok_or("there is no such picture")?.try_into()?;
+    let parts: Vec<crate::model::Part> = whole.get("part").cloned().ok_or("the model has no part")?.try_into()?;
+    let own = Quat::from_rotation_y(spec.turn.to_radians());
+    let corners: Vec<Vec3> = faces_of(&parts)?.iter().flat_map(|f| f.corners.clone()).map(|c| own * c + Vec3::from(spec.at)).collect();
+    let (least, most) = corners.iter().fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(a, b), &c| (a.min(c), b.max(c)));
+    let (middle, long) = ((least + most) / 2.0, least.distance(most));
+    let back = match spec.projection {
+        Projection::Plane { turn, tilt, roll, .. } => axes(turn, tilt, roll)[2],
+        Projection::Camera { eye, to, .. } => (Vec3::from(eye) - Vec3::from(to)).normalize_or(Vec3::Z),
+        _ => return Err("only for a picture that is a plane or a camera now".into()),
+    };
+    // The nearest of the four sides.
+    let side = if back.x.abs() > back.z.abs() { Vec3::X * back.x.signum() } else { Vec3::Z * back.z.signum() };
+    let [w, h] = size.map(|v| v as f32);
+    let pixels = w.max(h) / long;
+    let numbers = |v: Vec3| format!("[{}, {}, {}]", v.x, v.y, v.z);
+    let camera = |away: f32, back: Vec3, far: f32| {
+        let eye = middle + back * away * long;
+        let (to, focal) = (eye - back * far, pixels * away * long);
+        format!(
+            "{{ kind = \"camera\", eye = {}, to = {}, focal = {focal}, middle = [{}, {}] }}",
+            numbers(eye),
+            numbers(to),
+            w / 2.0,
+            h / 2.0
+        )
+    };
+    let turn = back.x.atan2(back.z).to_degrees();
+    let tilt = back.y.clamp(-1.0, 1.0).asin().to_degrees();
+    let plane = |tilt: f32| {
+        let at = numbers(middle + axes(turn, tilt, 0.0)[2] * long);
+        format!("{{ kind = \"plane\", at = {at}, turn = {turn}, tilt = {tilt}, roll = 0.0, pixels = {pixels} }}")
+    };
+    // So far ahead that the way it looks does not change when the eye moves.
+    let level = |away: f32| camera(away, side, 1e4 * long);
+    let flat = !deep(&whole, picture);
+    let tries: [(&'static str, &[&str], Vec<String>); 3] = [
+        ("plane", if flat { &["at", "pixels"] } else { &["at", "pixels", "turn", "tilt", "roll"] }, vec![plane(tilt), plane(5.0)]),
+        ("level camera", &["eye", "focal", "middle"], vec![level(2.0), level(4.0), level(8.0)]),
+        ("camera", &["eye", "to", "focal"], [2.0, 4.0, 8.0].map(|a| camera(a, back, a * long)).into()),
+    ];
+    let mut out: Vec<Kind> = Vec::new();
+    for (name, keys, begins) in tries {
+        let mut best: Option<Kind> = None;
+        for begin in begins {
+            let mut t = whole.clone();
+            let mut new: Table = toml::from_str(&format!("p = {begin}"))?;
+            let new = new.remove("p").ok_or("no projection")?;
+            t.get_mut("picture")
+                .and_then(|p| p.get_mut(picture)?.as_table_mut())
+                .ok_or("no picture")?
+                .insert("projection".into(), new.clone());
+            let mut knobs = Vec::new();
+            for &k in keys {
+                leaves(new.get(k).ok_or("no such number")?, &crate::path!["picture", picture, "projection", k], &mut knobs);
+            }
+            // From some beginnings there is no way.
+            let Ok(found) = fit(&t, picture, &knobs, size) else { continue };
+            if best.as_ref().is_some_and(|b| b.after <= found.after) {
+                continue;
+            }
+            let mut all = Value::Table(t);
+            for (k, v) in knobs.iter().zip(&found.values) {
+                *at(&mut all, k)? = Value::Float((v * 1e4).round() / 1e4);
+            }
+            let made = at(&mut all, &crate::path!["picture", picture, "projection"])?.clone();
+            best = Some(Kind { name, projection: made.to_string(), after: found.after, knobs: knobs.len(), measured: found.measured });
+        }
+        out.extend(best);
+    }
+    out.sort_by(|a, b| a.after.total_cmp(&b.after));
+    if out.is_empty() { Err("no kind of projection fits: are there links?".into()) } else { Ok(out) }
 }
 
 /// How far a floating plane is before the foremost corner of the model, less than 0 if it stands within it, and which way it is from there.

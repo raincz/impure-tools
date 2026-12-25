@@ -19,6 +19,7 @@ A file that does not exist yet begins a new model. Try the sample first: `cargo 
 `impure-cli` can also draw a model back through its pictures (`redraw`), find a number of the shape that fits best (`vary`) and take what was painted by hand out of an exported texture (`patch`). Pictures are found from where the model is.
 
 - [docs/format.md](docs/format.md): the file that describes a model.
+- [docs/agents.md](docs/agents.md): the same without a window, by commands: for scripts and agents.
 - [docs/design.md](docs/design.md): the idea, how it works, what comes next.
 - [docs/shapes.md](docs/shapes.md): shapes and cut-outs that old pictures show, and ways to make them solid.
 - [docs/lessons.md](docs/lessons.md): what went wrong on the way, and the rules that came out of it.

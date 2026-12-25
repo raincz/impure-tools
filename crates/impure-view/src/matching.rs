@@ -9,9 +9,9 @@ use impure::edit::Step;
 use impure::fit::{fit, groups};
 use impure::geometry::Face;
 use impure::glam::Vec2;
+use impure::look::looks_here;
 use impure::model::{Model, apart};
 use impure::path;
-use impure::projection::View;
 
 /// So near to a corner of the model the mouse is taken to be on it.
 const CATCH: f32 = 10.0;
@@ -482,13 +482,6 @@ fn picture(ui: &mut Ui, s: &mut State, kind: &str) {
     if let Some(n) = gone {
         remove(s, n);
     }
-}
-
-/// Whether one sees the outside of a face, or of a part of a bent one.
-fn looks_here(view: &View, faces: &[Face], n: usize) -> bool {
-    let f = &faces[n];
-    let place = |on: Vec2| view.place(f.at(on), n, on).map(|p| p.truncate());
-    f.triangles.iter().filter_map(|&[a, b, c]| Some([place(a)?, place(b)?, place(c)?])).any(|[a, b, c]| (c - a).perp_dot(b - a) > 1e-6)
 }
 
 fn on_model(ui: &mut Ui, s: &mut State) {

@@ -362,7 +362,7 @@ impl State {
     }
 
     /// The chosen picture once more, which is then the chosen one. As [`Document::duplicate`] does it.
-    pub fn duplicate(&mut self, mirrored: Option<(f64, &[String])>) {
+    pub fn duplicate(&mut self, mirrored: Option<(f64, &[impure::geometry::Face])>) {
         let before = self.text.clone();
         let k = self.picture;
         self.done();

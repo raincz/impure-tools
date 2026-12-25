@@ -222,7 +222,7 @@ fn pictures(ui: &mut Ui, s: &mut State) {
         let new = adding::Adding::new(s);
         s.adding = Some(new);
     }
-    let faces: Vec<String> = l.model.faces.iter().map(|f| f.name.clone()).collect();
+    let faces = l.model.faces.clone();
     if let Some((i, what)) = asked {
         let wide = l.model.pictures[i].image.w as f64;
         s.picture = i;

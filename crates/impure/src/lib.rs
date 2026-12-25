@@ -5,6 +5,9 @@
 //! and says for every texel where it is from and how dense it was there. [`check`] draws the result through a picture's own projection to
 //! compare the two. [`export`] writes it all down.
 //!
+//! For who works without a window, [`look`] draws pictures, faces and the model with numbers to read places off, [`fit`] finds where a picture
+//! was drawn from, and [`judge`] says what does not agree. See `docs/agents.md`.
+//!
 //! [`filter`] is what can be done to a picture before that, and [`edit`] changes a model's file and leaves its comments alone.
 //!
 //! [`imposter`], [`relief`] and [`solid`] were made for one game and carried over, as examples of shapes still to come.
@@ -19,6 +22,8 @@ pub mod fit;
 pub mod geometry;
 pub mod image;
 pub mod imposter;
+pub mod judge;
+pub mod look;
 pub mod model;
 pub mod picture;
 pub mod projection;

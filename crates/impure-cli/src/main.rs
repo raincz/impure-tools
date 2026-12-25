@@ -2,10 +2,12 @@
 
 use impure::Result;
 use impure::check::{Check, Fit, misfit};
-use impure::edit::Step;
+use impure::edit::{Document, Step};
 use impure::export;
-use impure::fit::{Group, fit, groups};
+use impure::fit::{Group, fit, groups, kinds};
+use impure::glam::Vec2;
 use impure::image::Image;
+use impure::look::{self, Look, shown, taken};
 use impure::model::{Model, Spec};
 use impure::remap::{Remap, Sight, Source, lost, patch, remap, with_neighbours};
 use impure::slice::propose;
@@ -17,10 +19,23 @@ usage: impure COMMAND MODEL.toml ... [--art FOLDER]
   show MODEL                          what each picture gives to each face
   export MODEL FOLDER [--mesh]        a texture for each face, where it is from, model.json; with --mesh also model.obj
   unfold MODEL FACE OUT.png           a face with its neighbours folded flat around it: do lines go on across the edge?
+  look MODEL OUT.png [WHAT] [--plain] a picture to work by, enlarged and with a grid whose numbers are those of the file. WHAT:
+      from YAW PITCH                    the model from there, in degrees: 0 0 is the front, 90 0 its right, 0 90 from above (30 20)
+      picture NAME [L T R B]            a picture's file, in pixels as `at` of a link has them, or only that part of it: where the faces
+                                        are taken from (cyan), its links (rings), and where the model has these places by itself (crosses)
+      face NAME [PICTURE]               the texture of a face from 0 to 1, as `on` of a link has it, with the links of that picture
+    --plain: nothing drawn over it but the grid
+  where MODEL PICTURE X Y             on which place of which face a pixel is laid
+  where MODEL PICTURE FACE U V        where in the picture's file a place on a face, from 0 to 1, is taken from
+  judge MODEL                         how good it is: where links, outlines and other pictures do not agree
   redraw MODEL FOLDER                 the model as each picture would show it, beside the picture and what differs
   vary MODEL WHAT FROM TO STEP        try values for a number of the model, such as part.0.shape.ridge, and say which fits best
-  fit MODEL PICTURE [WHAT ...]        find where a picture was drawn from by its links; WHAT: other numbers than the usual ones, such as
-                                      at, eye, sizes or size of a shape; writes nothing
+  fit MODEL PICTURE [WHAT ...] [--write]
+                                      find where a picture was drawn from by its links; WHAT: other numbers than the usual ones, such as
+                                      at, eye, sizes or size of a shape; --write: put it into the model
+  kinds MODEL PICTURE [--write]       which kind of projection suits its links best: a plane, a camera that looks level, or any camera
+  duplicate MODEL PICTURE [--mirrored] the picture once more in the model, with all that is said of it; --mirrored: turned over and from the
+                                      other side, for the other half of what is known to be even
   cut MODEL PICTURE PART [--turned]   where to cut a picture for the sheets of a part, and how far back each stands: a proposal, to be
                                       put into the model by hand; --turned: the near end is on the right
   patch MODEL FACE EDITED.png OUT.png what was changed by hand in an exported texture, as a patch
@@ -39,13 +54,16 @@ fn main() -> std::process::ExitCode {
 
 fn run() -> Result<()> {
     let (mut words, mut art, mut mesh) = (Vec::new(), None, false);
-    let mut turned = false;
+    let (mut turned, mut plain, mut write, mut mirrored) = (false, false, false, false);
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--art" => art = Some(PathBuf::from(args.next().ok_or("--art needs a folder")?)),
             "--mesh" => mesh = true,
             "--turned" => turned = true,
+            "--plain" => plain = true,
+            "--write" => write = true,
+            "--mirrored" => mirrored = true,
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return Ok(());
@@ -76,8 +94,63 @@ fn run() -> Result<()> {
         ["unfold", file, face, out] => {
             let m = load(file)?;
             let n = m.faces.iter().position(|f| f.name == face).ok_or_else(|| format!("there is no face {face}"))?;
-            with_neighbours(&m, &remap(&m, None).textures, n, 16).save(Path::new(out))?;
+            let flat = with_neighbours(&m, &remap(&m, None).textures, n, 16);
+            // Large enough to be looked at.
+            look::enlarged(&flat, (900 / flat.w.max(flat.h)).max(1)).save(Path::new(out))?;
         }
+        ["look", file, out, ref what @ ..] => {
+            let m = load(file)?;
+            look(&m, what, plain)?.save(Path::new(out))?;
+        }
+        ["where", file, picture, x, y] => {
+            let m = load(file)?;
+            let n = m.pictures.iter().position(|p| p.name == picture).ok_or_else(|| format!("there is no picture {picture}"))?;
+            match look::laid(&m, n, Vec2::new(x.parse()?, y.parse()?)) {
+                Some((f, on)) => println!("{} [{}, {}]", m.faces[f].name, round(on.x), round(on.y)),
+                None => println!("on no face"),
+            }
+        }
+        ["where", file, picture, face, u, v] => {
+            let m = load(file)?;
+            let n = m.pictures.iter().position(|p| p.name == picture).ok_or_else(|| format!("there is no picture {picture}"))?;
+            let f = m.faces.iter().position(|f| f.name == face).ok_or_else(|| format!("there is no face {face}"))?;
+            match taken(&m, n, f, Vec2::new(u.parse()?, v.parse()?) * m.faces[f].size) {
+                Some(at) => println!("{picture} [{:.2}, {:.2}]", at.x, at.y),
+                None => println!("not in the picture"),
+            }
+        }
+        ["kinds", file, picture] => {
+            let m = load(file)?;
+            let n = m.pictures.iter().position(|p| p.name == picture).ok_or_else(|| format!("there is no picture {picture}"))?;
+            let image = &m.pictures[n].image;
+            let found = kinds(&toml::from_str(&std::fs::read_to_string(file)?)?, n, [image.w, image.h])?;
+            for k in &found {
+                let few = if k.measured < 2 * k.knobs { "   (few links for so many numbers: says little)" } else { "" };
+                println!(
+                    "{:13} {:.2} pixels apart, {} numbers from {}{few}\n    projection = {}",
+                    k.name, k.after, k.knobs, k.measured, k.projection
+                );
+            }
+            if write {
+                let mut d = Document::new(&std::fs::read_to_string(file)?)?;
+                d.set(&impure::path!["picture", n, "projection"], found[0].projection.parse::<impure::edit::Value>()?)?;
+                std::fs::write(file, d.text())?;
+                println!("\nthe first is written into {file}");
+            }
+        }
+        ["duplicate", file, picture] => {
+            let m = load(file)?;
+            let n = m.pictures.iter().position(|p| p.name == picture).ok_or_else(|| format!("there is no picture {picture}"))?;
+            let mut d = Document::new(&std::fs::read_to_string(file)?)?;
+            let new = d.duplicate(n, mirrored.then_some((m.pictures[n].image.w as f64, &m.faces[..])))?;
+            // Only what can be loaded again is written.
+            let made = Model::parse(&d.text(), Path::new(file), |f| {
+                Image::load(&art.or(Path::new(file).parent()).unwrap_or(Path::new("")).join(f))
+            })?;
+            std::fs::write(file, d.text())?;
+            println!("{} written into {file}", made.pictures[new].name);
+        }
+        ["judge", file] => judge(&load(file)?),
         ["redraw", file, to] => redraw(&load(file)?, Path::new(to))?,
         ["vary", file, what, from, to, step] => vary(file, art, what, [from.parse()?, to.parse()?, step.parse()?])?,
         ["fit", file, picture, ref what @ ..] => {
@@ -98,10 +171,16 @@ fn run() -> Result<()> {
                 let of: Vec<String> = values.by_ref().take(g.knobs.len()).map(|v| format!("{v:.4}")).collect();
                 println!("{} = {}", g.name, of.join(", "));
             }
+            if write {
+                let mut d = Document::new(&std::fs::read_to_string(file)?)?;
+                d.put_fit(n, &knobs, &found.values)?;
+                std::fs::write(file, d.text())?;
+                println!("\nwritten into {file}");
+            }
             println!("\n{:.2} pixels apart before, {:.2} now", found.before, found.after);
-            for (l, off) in m.pictures[n].links.iter().zip(&found.links) {
+            for (i, (l, off)) in m.pictures[n].links.iter().zip(&found.links).enumerate() {
                 let on: Vec<String> = l.on.iter().map(|p| *p / m.faces[l.face].size).map(|p| format!("{:.3}, {:.3}", p.x, p.y)).collect();
-                println!("  {:20} {off:.2}", format!("{} {}", m.faces[l.face].name, on.join(" - ")));
+                println!("  {:3}  {off:5.2}  {} {}", i + 1, m.faces[l.face].name, on.join(" - "));
             }
             if found.measured < knobs.len() {
                 println!("{} numbers from {} measurements: not all of them are determined, tie more places", knobs.len(), found.measured);
@@ -136,6 +215,106 @@ fn run() -> Result<()> {
         _ => return Err(USAGE.into()),
     }
     Ok(())
+}
+
+/// Also says in words where the corners are: these need not be read off.
+fn look(m: &Model, what: &[&str], plain: bool) -> Result<Image> {
+    let picture = |name: &str| m.pictures.iter().position(|p| p.name == name).ok_or_else(|| format!("there is no picture {name}"));
+    let face = |name: &str| m.faces.iter().position(|f| f.name == name).ok_or_else(|| format!("there is no face {name}"));
+    let on = |f: usize, p: Vec2| p / m.faces[f].size;
+    let r = remap(m, None);
+    Ok(match *what {
+        [] => look::model(m, &r, 30.0, 20.0, plain)?,
+        ["from", yaw, pitch] => look::model(m, &r, yaw.parse()?, pitch.parse()?, plain)?,
+        ["picture", name, ref part @ ..] => {
+            let n = picture(name)?;
+            let part = match *part {
+                [] => None,
+                [l, t, r, b] => Some([l.parse()?, t.parse()?, r.parse()?, b.parse()?]),
+                _ => return Err("a part is LEFT TOP RIGHT BOTTOM".into()),
+            };
+            println!(
+                "{name}: {} x {} pixels. Corners of the faces, and where in it they are taken from now:",
+                m.pictures[n].image.w, m.pictures[n].image.h
+            );
+            for f in shown(m, n) {
+                let one = |&p: &Vec2| {
+                    let (o, to) = (on(f, p), taken(m, n, f, p)?);
+                    Some(format!("[{}, {}] at [{:.1}, {:.1}]", round(o.x), round(o.y), to.x, to.y))
+                };
+                println!("  {}: {}", m.faces[f].name, m.faces[f].outline().iter().filter_map(one).collect::<Vec<_>>().join(", "));
+            }
+            look::picture(m, n, Look { part, plain })
+        }
+        ["face", name, ref of @ ..] => {
+            let n = face(name)?;
+            let of = of.first().map(|p| picture(p)).transpose()?;
+            let corners: Vec<String> =
+                m.faces[n].outline().iter().map(|&p| on(n, p)).map(|p| format!("[{}, {}]", round(p.x), round(p.y))).collect();
+            println!("{name}: corners {}", corners.join(", "));
+            look::face(m, &r, n, of, Look { part: None, plain })
+        }
+        _ => return Err(format!("look at what?\n\n{USAGE}").into()),
+    })
+}
+
+fn round(v: f32) -> f32 {
+    (v * 1e4).round() / 1e4
+}
+
+/// With fewer pixels to a texel than this a face is smeared.
+const THIN: f32 = 0.35;
+
+/// So far off on average, in pixels, and a face is not where the projection has it.
+const OFF: f32 = 2.0;
+
+fn judge(m: &Model) {
+    let r = remap(m, None);
+    let percent = |v: f32| format!("{:.1} %", v * 100.0);
+    for v in impure::judge::pictures(m, &r) {
+        let p = &m.pictures[v.picture];
+        println!("{}", p.name);
+        let known: Vec<(usize, f32)> = v.links.iter().enumerate().filter_map(|(i, l)| Some((i + 1, (*l)?))).collect();
+        if let Some(worst) = known.iter().max_by(|a, b| a.1.total_cmp(&b.1)) {
+            let mean = known.iter().map(|l| l.1).sum::<f32>() / known.len() as f32;
+            println!(
+                "  links     {} of them, {mean:.1} pixels apart before they bend it, number {} most: {:.1}",
+                v.links.len(),
+                worst.0,
+                worst.1
+            );
+            for &(f, off, count) in &v.faces {
+                let says = if off > OFF && count > 1 { "   <- the projection does not hold for this face" } else { "" };
+                println!("            {:20} {off:.1}{says}", m.faces[f].name);
+            }
+        } else {
+            println!("  links     none");
+        }
+        println!("  outline   {} drawn where there is no shape, {} shape where nothing is drawn", percent(v.missing), percent(v.extra));
+        if v.folded > 0.0 {
+            let by = v.fold.iter().map(|(at, by)| {
+                let by: Vec<String> = by.iter().map(|l| (l + 1).to_string()).collect();
+                format!(", most near [{:.1}, {:.1}], by links {}", at.x, at.y, by.join(" and "))
+            });
+            println!("  folded    {} of it: links pull in different ways{}", percent(v.folded), by.collect::<String>());
+        }
+        if v.others.1 > 0 {
+            println!("  others    {} apart from what other pictures make of the same {} pixels", percent(v.others.0), v.others.1);
+        }
+    }
+    for h in impure::judge::holes(m, &r) {
+        println!("open: {} texels of {}, {}, most around [{:.2}, {:.2}]", h.count, m.faces[h.face].name, percent(h.share), h.at.x, h.at.y);
+    }
+    for (f, t) in m.faces.iter().zip(&r.textures).filter(|(f, t)| !f.sheet && t.same.is_none() && t.base.is_some()) {
+        let density = t.mean_density();
+        if density < THIN {
+            println!(
+                "thin: {} has {density:.2} pixels to a texel, no picture sees it well. If it is as the opposite one: duplicate --mirrored",
+                f.name
+            );
+        }
+    }
+    r.warnings.iter().for_each(|w| println!("{w}"));
 }
 
 fn show(m: &Model, r: &Remap) {
