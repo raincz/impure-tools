@@ -2,11 +2,13 @@
 
 use impure::check::Check;
 use impure::edit::Document;
+use impure::geometry::Face;
 use impure::glam::{Vec2, Vec3, vec3};
 use impure::image::Image;
 use impure::model::Model;
+use impure::object::{self, Scene, Show};
 use impure::projection::{Projection, View};
-use impure::remap::{Remap, Sight, lost};
+use impure::remap::{Remap, Sight, lost, remap};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
@@ -93,8 +95,8 @@ pub struct Orbit {
 
 impl Orbit {
     /// From where one sees all of the model.
-    fn of(m: &Model) -> Orbit {
-        let all = || m.faces.iter().flat_map(|f| f.corners.iter().copied());
+    fn of(faces: &[Face]) -> Orbit {
+        let all = || faces.iter().flat_map(|f| f.corners.iter().copied());
         let (least, most) = (all().fold(Vec3::INFINITY, Vec3::min), all().fold(Vec3::NEG_INFINITY, Vec3::max));
         Orbit { yaw: 30.0, pitch: 20.0, away: least.distance(most) * 1.6, to: (least + most) / 2.0 }
     }
@@ -123,13 +125,39 @@ impl Orbit {
     }
 }
 
+/// All models of the file, wired together. Those that cannot be built yet are left out.
+pub struct Object {
+    version: usize,
+    /// Which of them were read with these pictures.
+    art: usize,
+    models: Vec<(toml::Table, Option<(Model, Remap)>)>,
+    pub scene: Scene,
+}
+
+impl Object {
+    /// The textures of each model.
+    pub fn textures(&self) -> Vec<&[impure::remap::Texture]> {
+        self.models.iter().map(|m| m.1.as_ref().map_or(&[][..], |m| &m.1.textures)).collect()
+    }
+}
+
 pub struct State {
     pub file: PathBuf,
     art: Option<PathBuf>,
     pub loaded: Option<Loaded>,
-    /// The file as it is here, perhaps not saved yet, and the same to read values from.
+    /// The file as it is here, perhaps not saved yet.
     pub text: String,
+    /// All of it to read values from, and what it says of the model that is being worked on.
+    pub file_table: toml::Table,
     pub table: toml::Table,
+    /// The models of the file by their names; none if it is a single one itself.
+    pub names: Vec<String>,
+    /// The one that is being worked on.
+    pub model: usize,
+    /// Not one of them, but how they are wired together. And what of that is chosen.
+    pub whole: bool,
+    pub show: usize,
+    pub object: Option<Object>,
     /// As it was when last read or saved.
     saved: String,
     undo: Vec<String>,
@@ -181,6 +209,10 @@ pub struct State {
     pub pointing: Option<(usize, Vec2)>,
     pub cache: crate::paint::Cache,
     images: HashMap<PathBuf, Image>,
+    /// Counts up whenever they are read again.
+    fresh: usize,
+    /// What the model that is being worked on was last made of.
+    built: Option<(toml::Table, usize)>,
     looked: Instant,
     stamps: Vec<Option<SystemTime>>,
 }
@@ -192,7 +224,13 @@ impl State {
             art,
             loaded: None,
             text: String::new(),
+            file_table: toml::Table::new(),
             table: toml::Table::new(),
+            names: Vec::new(),
+            model: 0,
+            whole: false,
+            show: 0,
+            object: None,
             saved: String::new(),
             undo: Vec::new(),
             redo: Vec::new(),
@@ -226,10 +264,15 @@ impl State {
             pointing: None,
             cache: Default::default(),
             images: HashMap::new(),
+            fresh: 0,
+            built: None,
             looked: Instant::now(),
             stamps: Vec::new(),
         };
         s.read();
+        if !s.names.is_empty() {
+            s.go(None);
+        }
         s
     }
 
@@ -238,6 +281,7 @@ impl State {
         // Before reading: what changes meanwhile is read again.
         self.stamps = self.now();
         self.images.clear();
+        self.fresh += 1;
         match std::fs::read_to_string(&self.file) {
             Ok(text) => {
                 if text != self.text {
@@ -261,9 +305,32 @@ impl State {
 
     /// The model out of the text.
     fn build(&mut self) {
-        if let Ok(t) = toml::from_str(&self.text) {
-            self.table = t;
+        let read = || -> impure::Result<_> {
+            let t: toml::Table = toml::from_str(&self.text).map_err(|e| format!("{}: {e}", self.file.display()))?;
+            Ok((object::models(&t)?, object::shows(&t)?, t))
+        };
+        match read() {
+            Ok((own, shows, t)) => {
+                self.names = if t.contains_key("model") { own.iter().map(|m| m.0.clone()).collect() } else { Vec::new() };
+                self.model = self.model.min(own.len().saturating_sub(1));
+                self.whole &= !self.names.is_empty();
+                self.show = self.show.min(shows.len().saturating_sub(1));
+                self.table = own.into_iter().nth(self.model).map(|m| m.1).unwrap_or_default();
+                self.file_table = t;
+            }
+            Err(e) => {
+                self.error = Some(e.to_string());
+                return;
+            }
         }
+        // Only the wiring has changed.
+        let now = (self.table.clone(), self.fresh);
+        if !self.names.is_empty() && self.loaded.is_some() && self.built.as_ref() == Some(&now) {
+            self.error = None;
+            self.version += 1;
+            return;
+        }
+        self.built = Some(now);
         let art = self.art.as_deref().or(self.file.parent()).unwrap_or(Path::new("")).to_path_buf();
         let images = &mut self.images;
         let mut load = |f: &Path| -> impure::Result<Image> {
@@ -272,12 +339,17 @@ impl State {
             }
             Ok(images[f].clone())
         };
-        match Model::parse(&self.text, &self.file, &mut load) {
+        let made = if self.names.is_empty() {
+            Model::parse(&self.text, &self.file, &mut load)
+        } else {
+            Model::of(self.table.clone(), &mut load).map_err(|e| format!("model {}: {e}", self.names[self.model]).into())
+        };
+        match made {
             Ok(model) => {
                 let sight = Sight::new(&model);
                 let remap = sight.remap(&model, None);
                 if self.loaded.is_none() {
-                    self.orbit = Orbit::of(&model);
+                    self.orbit = Orbit::of(&model.faces);
                 }
                 // The same picture and face again, if they are still there.
                 if let Some(old) = &self.loaded {
@@ -293,8 +365,84 @@ impl State {
                 self.version += 1;
             }
             // Of a new one that is still empty there is nothing to complain about.
-            Err(e) => self.error = Some(e.to_string()).filter(|_| !self.new || !self.text.is_empty()),
+            Err(e) => {
+                self.error = Some(e.to_string()).filter(|_| (!self.new || !self.text.is_empty()) && !self.empty());
+                if self.empty() {
+                    self.loaded = None;
+                    self.version += 1;
+                }
+            }
         }
+    }
+
+    /// One of several models, without anything in it yet.
+    pub fn empty(&self) -> bool {
+        !self.names.is_empty() && !self.table.contains_key("part")
+    }
+
+    /// Which of the models in the file is meant by what is said of it.
+    fn root(&self) -> Option<usize> {
+        (!self.names.is_empty()).then_some(self.model)
+    }
+
+    /// The text as it was once, to change what it says of the model that is being worked on.
+    pub fn document(&self, text: &str) -> impure::Result<Document> {
+        Document::of(text, self.root())
+    }
+
+    /// To one of the models, or to how they are wired together.
+    pub fn go(&mut self, to: Option<usize>) {
+        self.leave();
+        self.done();
+        self.adding = None;
+        self.matching.forget();
+        (self.pointed, self.pointing) = (None, None);
+        self.whole = to.is_none() && !self.names.is_empty();
+        if let Some(n) = to.filter(|&n| n != self.model || self.loaded.is_none()) {
+            (self.model, self.picture, self.face, self.loaded) = (n, 0, 0, None);
+            self.build();
+        }
+        self.reset_view();
+    }
+
+    /// All models together, built anew where something has changed.
+    pub fn whole(&mut self) -> Option<&Object> {
+        if self.object.as_ref().is_some_and(|o| o.version == self.version) {
+            return self.object.as_ref();
+        }
+        let (own, shows) = (object::models(&self.file_table).ok()?, object::shows(&self.file_table).ok()?);
+        let mut old = self.object.take().filter(|o| o.art == self.fresh).map(|o| o.models).unwrap_or_default();
+        let (art, count) = (self.art(), self.images.len());
+        let images = &mut self.images;
+        let mut models = Vec::new();
+        for (_, t) in own {
+            // One of them changes at a time; the others are still right.
+            if let Some(n) = old.iter().position(|o| o.0 == t) {
+                models.push(old.swap_remove(n));
+                continue;
+            }
+            let load = |f: &Path| -> impure::Result<Image> {
+                if !images.contains_key(f) {
+                    images.insert(f.into(), Image::load(&art.join(f))?);
+                }
+                Ok(images[f].clone())
+            };
+            let made = Model::of(t.clone(), load).ok().map(|m| {
+                let r = remap(&m, None);
+                (m, r)
+            });
+            models.push((t, made));
+        }
+        let shows: Vec<Show> = shows.into_iter().filter(|s| models[s.model].1.is_some()).collect();
+        // A model that is not there is never asked for.
+        let first = models.iter().find_map(|m| m.1.as_ref())?;
+        let there: Vec<&Model> = models.iter().map(|m| &m.1.as_ref().unwrap_or(first).0).collect();
+        let scene = Scene::new(&there, &shows);
+        self.object = Some(Object { version: self.version, art: self.fresh, models, scene });
+        if self.images.len() != count {
+            self.stamps = self.now();
+        }
+        self.object.as_ref()
     }
 
     fn now(&self) -> Vec<Option<SystemTime>> {
@@ -302,7 +450,10 @@ impl State {
         let m = self.loaded.iter().map(|l| &l.model);
         let files =
             m.flat_map(|m| m.pictures.iter().filter_map(|p| p.file.as_ref()).chain(m.patches.iter().map(|p| &p.file))).map(|f| art.join(f));
-        std::iter::once(self.file.clone()).chain(files).map(|f| f.metadata().and_then(|m| m.modified()).ok()).collect()
+        // Those of the other models as well.
+        let mut others: Vec<PathBuf> = self.images.keys().map(|f| art.join(f)).collect();
+        others.sort();
+        std::iter::once(self.file.clone()).chain(files).chain(others).map(|f| f.metadata().and_then(|m| m.modified()).ok()).collect()
     }
 
     /// Twice a second at most.
@@ -327,6 +478,7 @@ impl State {
             if same {
                 // Only pictures.
                 self.images.clear();
+                self.fresh += 1;
                 self.build();
             } else {
                 self.conflict = true;
@@ -341,8 +493,17 @@ impl State {
 
     /// Change the text. `what` stands for the thing that is changed.
     pub fn edit(&mut self, what: &str, change: impl FnOnce(&mut Document) -> impure::Result<()>) {
-        let made = Document::new(&self.text).and_then(|mut d| change(&mut d).map(|()| d.text()));
+        let made = self.document(&self.text).and_then(|mut d| change(&mut d).map(|()| d.text()));
         match made {
+            // The same number in another model is another thing.
+            Ok(text) => self.put(&format!("{what} {}", self.model), text),
+            Err(e) => self.note = Some(e.to_string()),
+        }
+    }
+
+    /// The same for what is said of all models together.
+    pub fn edit_whole(&mut self, what: &str, change: impl FnOnce(&mut Document) -> impure::Result<()>) {
+        match Document::new(&self.text).and_then(|mut d| change(&mut d).map(|()| d.text())) {
             Ok(text) => self.put(what, text),
             Err(e) => self.note = Some(e.to_string()),
         }
@@ -364,7 +525,7 @@ impl State {
     }
 
     /// The chosen picture once more, which is then the chosen one. As [`Document::duplicate`] does it.
-    pub fn duplicate(&mut self, mirrored: Option<(f64, &[impure::geometry::Face])>) {
+    pub fn duplicate(&mut self, mirrored: Option<(f64, &[Face])>) {
         let before = self.text.clone();
         let k = self.picture;
         self.done();
@@ -458,8 +619,12 @@ impl State {
     }
 
     pub fn reset_view(&mut self) {
-        if let Some(l) = &self.loaded {
-            self.orbit = Orbit::of(&l.model);
+        if self.whole {
+            if let Some(o) = self.whole().filter(|o| !o.scene.faces.is_empty()) {
+                self.orbit = Orbit::of(&o.scene.faces);
+            }
+        } else if let Some(l) = &self.loaded {
+            self.orbit = Orbit::of(&l.model.faces);
         }
         (self.zoom, self.shift) = (1.0, [0.0; 2]);
         (self.matching.zoom, self.matching.shift) = (1.0, [0.0; 2]);

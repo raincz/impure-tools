@@ -4,8 +4,10 @@ use crate::Result;
 use crate::geometry::Face;
 use crate::image::{Image, Rgba};
 use crate::model::Model;
+use crate::object::Impure;
 use crate::projection::{Projection, View};
-use crate::remap::{Remap, seen};
+use crate::raster::{Hit, Hits};
+use crate::remap::{Remap, Texture, seen};
 use glam::{Vec2, Vec3, vec2, vec3};
 
 /// Room for the numbers.
@@ -307,11 +309,50 @@ pub fn face(m: &Model, r: &Remap, n: usize, picture: Option<usize>, look: Look) 
     s.image
 }
 
+/// Something to be looked at from outside.
+struct Thing<'a> {
+    faces: &'a [Face],
+    /// Which of them are there at all.
+    there: Vec<bool>,
+    /// What is written on each. Those that follow each other with the same name have it once.
+    names: Vec<String>,
+}
+
 /// The model from outside. `yaw`: around it in degrees, 0 from the front, 90 from the right; `pitch`: from above, 90 straight down.
 /// With the edges and names of its faces, unless `plain`.
 pub fn model(m: &Model, r: &Remap, yaw: f32, pitch: f32, plain: bool) -> Result<Image> {
+    let color = |h: Hit| r.textures[h.face].px[r.textures[h.face].texel(&m.faces[h.face], h.on)].color;
+    let thing = Thing { faces: &m.faces, there: vec![true; m.faces.len()], names: m.faces.iter().map(|f| f.name.clone()).collect() };
+    outside(&thing, yaw, pitch, plain, |view, w, h| seen(m, &r.textures, view, w, h), color)
+}
+
+/// A whole object, as one sees it from there, with the names of the models that are shown. `r`: for each of its models.
+pub fn object(o: &Impure, r: &[Remap], yaw: f32, pitch: f32, plain: bool) -> Result<Image> {
+    let scene = o.scene();
+    let textures: Vec<&[Texture]> = r.iter().map(|r| r.textures.as_slice()).collect();
+    let color = |h: Hit| {
+        let p = scene.of[h.face];
+        let t = &textures[p.model][p.face];
+        t.px[t.texel(&scene.faces[h.face], h.on)].color
+    };
+    let thing = Thing {
+        faces: &scene.faces,
+        there: scene.much([yaw, pitch]).into_iter().map(|m| m > 0.0).collect(),
+        names: scene.of.iter().map(|p| o.models[p.model].name.clone()).collect(),
+    };
+    outside(&thing, yaw, pitch, plain, |view, w, h| scene.seen(&textures, view, [yaw, pitch], w, h), color)
+}
+
+fn outside(
+    t: &Thing,
+    yaw: f32,
+    pitch: f32,
+    plain: bool,
+    seen: impl Fn(&View, usize, usize) -> Hits,
+    color: impl Fn(Hit) -> Rgba,
+) -> Result<Image> {
     let [w, h] = [1000, 750];
-    let all = || m.faces.iter().flat_map(|f| f.corners.iter().copied());
+    let all = || t.faces.iter().flat_map(|f| f.corners.iter().copied());
     let (least, most) = (all().fold(Vec3::INFINITY, Vec3::min), all().fold(Vec3::NEG_INFINITY, Vec3::max));
     let middle = (least + most) / 2.0;
     let (yaw, pitch) = (yaw.to_radians(), pitch.clamp(-89.0, 89.0).to_radians());
@@ -320,31 +361,30 @@ pub fn model(m: &Model, r: &Remap, yaw: f32, pitch: f32, plain: bool) -> Result<
     let camera =
         Projection::Camera { eye: eye.to_array(), to: middle.to_array(), focal: h as f32 * 1.4, middle: [w as f32 / 2.0, h as f32 / 2.0] };
     let view = View::new(&camera, 0.0, [0.0; 3], 1.0, |_| None)?;
-    let hits = seen(m, &r.textures, &view, w, h);
-    let mut out = Image::from_fn(w, h, |x, y| {
-        let texel = |h: crate::raster::Hit| r.textures[h.face].px[r.textures[h.face].texel(&m.faces[h.face], h.on)].color;
-        hits.px[y * w + x].map(texel).filter(|c| c[3] > 0).map_or(BACK, |c| [c[0], c[1], c[2], 255])
-    });
+    let hits = seen(&view, w, h);
+    let mut out =
+        Image::from_fn(w, h, |x, y| hits.px[y * w + x].map(&color).filter(|c| c[3] > 0).map_or(BACK, |c| [c[0], c[1], c[2], 255]));
     if !plain {
-        let place = |f: usize, on: Vec2| view.place(m.faces[f].at(on), f, on).map(|p| p.truncate());
-        let faces: Vec<usize> = (0..m.faces.len()).filter(|&f| looks_here(&view, &m.faces, f)).collect();
+        let place = |f: usize, on: Vec2| view.place(t.faces[f].at(on), f, on).map(|p| p.truncate());
+        let faces: Vec<usize> = (0..t.faces.len()).filter(|&f| t.there[f] && looks_here(&view, t.faces, f)).collect();
         for &f in &faces {
-            for [a, b] in edge(&m.faces[f]) {
+            for [a, b] in edge(&t.faces[f]) {
                 if let (Some(a), Some(b)) = (place(f, a), place(f, b)) {
                     out.line(a, b, 1, OUTLINE);
                 }
             }
         }
-        for &f in &faces {
+        for of in faces.chunk_by(|&a, &b| t.names[a] == t.names[b]) {
             // In the middle of what one sees of it.
             let (sum, count) = hits
                 .px
                 .iter()
                 .enumerate()
-                .filter(|(_, h)| h.is_some_and(|h| h.face == f))
+                .filter(|(_, h)| h.is_some_and(|h| of.contains(&h.face)))
                 .fold((Vec2::ZERO, 0), |(s, n), (i, _)| (s + vec2((i % w) as f32, (i / w) as f32), n + 1));
             if count > 0 {
-                out.text(sum / count as f32 - vec2(m.faces[f].name.len() as f32 * 4.0, 5.0), &m.faces[f].name, OUTLINE);
+                let name = &t.names[of[0]];
+                out.text(sum / count as f32 - vec2(name.len() as f32 * 4.0, 5.0), name, OUTLINE);
             }
         }
     }

@@ -23,6 +23,8 @@ pub struct Face {
     pub sheet: bool,
     /// All of it in triangles, on the texture. They go round like the corners, and none lies on two panels.
     pub triangles: Vec<[Vec2; 3]>,
+    /// Its texture is seen from behind, as in a mirror.
+    mirrored: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -97,6 +99,7 @@ impl Face {
             panels: vec![Panel { from: 0.0, origin, right, down }],
             sheet: false,
             triangles,
+            mirrored: false,
         })
     }
 
@@ -123,7 +126,7 @@ impl Face {
             let [a, b, c, d] = [vec2(l, high), vec2(r, high), vec2(r, 0.0), vec2(l, 0.0)];
             [[a, b, c], [a, c, d]]
         });
-        Ok(Face { name, corners, outline, size: vec2(wide, high), sheet: false, triangles: pieces.collect(), panels })
+        Ok(Face { name, corners, outline, size: vec2(wide, high), sheet: false, triangles: pieces.collect(), panels, mirrored: false })
     }
 
     /// The point in space for a place on the texture, measured in space from its upper left corner.
@@ -135,7 +138,26 @@ impl Face {
 
     /// Which way it looks; a bent one at its beginning.
     pub fn normal(&self) -> Vec3 {
-        self.panels[0].right.cross(-self.panels[0].down)
+        let n = self.panels[0].right.cross(-self.panels[0].down);
+        if self.mirrored { -n } else { n }
+    }
+
+    /// The same face, turned over at the plane x = 0 if `mirror` says so, then turned around the upright axis, then moved.
+    pub fn placed(&self, mirror: bool, turn: Quat, at: Vec3) -> Face {
+        let over = |v: Vec3| turn * if mirror { vec3(-v.x, v.y, v.z) } else { v };
+        let mut f = self.clone();
+        f.corners.iter_mut().for_each(|c| *c = over(*c) + at);
+        for p in &mut f.panels {
+            (p.origin, p.right, p.down) = (over(p.origin) + at, over(p.right), over(p.down));
+        }
+        if mirror {
+            // Seen from outside it has to go round the same way as before.
+            f.corners.reverse();
+            f.outline.reverse();
+            f.triangles.iter_mut().for_each(|t| t.reverse());
+            f.mirrored = !f.mirrored;
+        }
+        f
     }
 
     /// A flat one cannot hide a part of itself.

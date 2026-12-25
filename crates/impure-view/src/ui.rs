@@ -3,10 +3,9 @@
 use crate::knobs;
 use crate::paint::{self, color_of};
 use crate::state::{Colors, Drag, Side, State};
-use crate::{adding, floating};
+use crate::{adding, floating, wiring};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
 use impure::align::drag;
-use impure::edit::Document;
 use impure::glam::{Vec2, Vec3Swizzles};
 use impure::projection::View;
 use impure::remap::{Source, neighbour};
@@ -21,6 +20,10 @@ pub fn show(ui: &mut Ui, s: &mut State) {
     }
     egui::Panel::top("top").show(ui, |ui| top(ui, s));
     egui::Panel::bottom("bottom").exact_size(24.0).show(ui, |ui| bottom(ui, s));
+    if s.whole {
+        wiring::show(ui, s);
+        return;
+    }
     if s.loaded.is_some() {
         let width = ui.available_width();
         if s.filter.is_some() || s.flat {
@@ -86,8 +89,8 @@ fn begin(ui: &mut Ui, s: &mut State) {
 
 fn top(ui: &mut Ui, s: &mut State) {
     ui.horizontal(|ui| {
-        if let Some(l) = &s.loaded {
-            ui.strong(&l.model.name);
+        if let Some(name) = s.file_table.get("name").and_then(|n| n.as_str()).or(s.loaded.as_ref().map(|l| l.model.name.as_str())) {
+            ui.strong(name);
             ui.separator();
         }
         let changed = s.changed();
@@ -116,11 +119,18 @@ fn top(ui: &mut Ui, s: &mut State) {
         if ui.button("Reset view").clicked() {
             s.reset_view();
         }
+        if s.names.is_empty() && s.loaded.is_some() {
+            let what = "Then it can have several models in it, and show others from other sides. This one becomes the first of them";
+            if ui.button("Make an impure").on_hover_text(what).clicked() {
+                wiring::wrap(s);
+            }
+        }
         if let Some(n) = &s.note {
             ui.separator();
             ui.label(n);
         }
     });
+    wiring::tabs(ui, s);
     if s.conflict {
         ui.horizontal(|ui| {
             ui.colored_label(WARNING, "Something else changed the file, and there are changes here that are not saved.");
@@ -162,6 +172,10 @@ fn top(ui: &mut Ui, s: &mut State) {
 
 /// What the mouse is on.
 fn bottom(ui: &mut Ui, s: &State) {
+    if s.whole {
+        ui.weak("Drag to turn, right button to move, wheel to come nearer. On the left: what is shown from where. Its models are changed each by itself, above.");
+        return;
+    }
     let Some((l, (face, on))) = s.loaded.as_ref().zip(s.pointed) else {
         ui.weak(match s.editing().as_deref() {
             _ if s.flat => "Drag a joint, or whatever is drawn in the wrong place, to where it belongs. Right button to move, wheel to come nearer.",
@@ -545,7 +559,7 @@ fn face(ui: &mut Ui, s: &mut State) {
             && let Some(p) = l.model.pictures.get(k)
         {
             let made = match drag(p, &l.model.faces, g, from, to) {
-                Some(stretch) => Document::new(&before).and_then(|mut d| d.add_filter(k, &stretch.text()).map(|_| d.text())),
+                Some(stretch) => s.document(&before).and_then(|mut d| d.add_filter(k, &stretch.text()).map(|_| d.text())),
                 None => Ok(before),
             };
             match made {
@@ -575,16 +589,9 @@ pub struct Shown {
     pub size: [usize; 2],
 }
 
-pub fn model(ui: &mut Ui, s: &mut State) -> Option<Shown> {
-    if s.loaded.is_none() {
-        ui.centered_and_justified(|ui| ui.label("Nothing to show yet. The file is read again as soon as it changes."));
-        return None;
-    }
-    let (rect, r) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
-    if r.double_clicked() {
-        s.reset_view();
-    }
-    let (moved, o) = (r.drag_delta(), &mut s.orbit);
+/// Turning, moving and coming nearer with the mouse. How many pixels to draw to a point of the screen, and how many there are.
+pub fn turn(ui: &Ui, r: &egui::Response, s: &mut State) -> (f32, [usize; 2]) {
+    let (rect, moved, o) = (r.rect, r.drag_delta(), &mut s.orbit);
     if r.dragged_by(egui::PointerButton::Primary) {
         o.yaw -= moved.x * 0.4;
         o.pitch = (o.pitch + moved.y * 0.4).clamp(-89.0, 89.0);
@@ -598,7 +605,19 @@ pub fn model(ui: &mut Ui, s: &mut State) -> Option<Shown> {
     }
     // One place to a pixel of the screen, unless there are very many of those.
     let fine = ui.ctx().pixels_per_point().min(1600.0 / rect.width().max(1.0));
-    let size = [(rect.width() * fine) as usize, (rect.height() * fine) as usize].map(|v| v.max(1));
+    (fine, [(rect.width() * fine) as usize, (rect.height() * fine) as usize].map(|v| v.max(1)))
+}
+
+pub fn model(ui: &mut Ui, s: &mut State) -> Option<Shown> {
+    if s.loaded.is_none() {
+        ui.centered_and_justified(|ui| ui.label("Nothing to show yet. The file is read again as soon as it changes."));
+        return None;
+    }
+    let (rect, r) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+    if r.double_clicked() {
+        s.reset_view();
+    }
+    let (fine, size) = turn(ui, &r, s);
     let id = paint::model(ui.ctx(), s, size)?;
     ui.painter().image(id, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
     let hits = s.cache.hits.as_ref()?;

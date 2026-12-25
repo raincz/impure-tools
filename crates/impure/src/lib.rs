@@ -8,6 +8,8 @@
 //! For who works without a window, [`look`] draws pictures, faces and the model with numbers to read places off, [`fit`] finds where a picture
 //! was drawn from, and [`judge`] says what does not agree. See `docs/agents.md`.
 //!
+//! [`object`] puts several models together to an impure: one thing that is something else from each side.
+//!
 //! [`filter`] is what can be done to a picture before that, and [`edit`] changes a model's file and leaves its comments alone.
 //!
 //! [`imposter`], [`relief`] and [`solid`] were made for one game and carried over, as examples of shapes still to come.
@@ -25,6 +27,7 @@ pub mod imposter;
 pub mod judge;
 pub mod look;
 pub mod model;
+pub mod object;
 pub mod picture;
 pub mod projection;
 pub mod raster;

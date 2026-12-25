@@ -4,6 +4,7 @@ use crate::Result;
 use crate::geometry::Face;
 use crate::image::{Image, save_numbers};
 use crate::model::Model;
+use crate::object::{Impure, Show};
 use crate::relief::nearest;
 use crate::remap::{Remap, Source, Texel, Texture, lost};
 use glam::{Vec2, Vec3, vec2};
@@ -115,6 +116,30 @@ pub fn export(m: &Model, r: &Remap, to: &Path) -> Result<()> {
     let made: Vec<_> = m.pictures.iter().filter(|p| p.file.is_none()).map(|p| &p.name).collect();
     let all = json!({ "name": m.name, "tall": m.tall, "pictures": pictures, "made_up": made, "faces": faces, "warnings": r.warnings });
     write(&to.join("model.json"), serde_json::to_string_pretty(&all)? + "\n")
+}
+
+/// A whole object: each of its models into a folder of its own, as [`export`] does it, and `impure.json`, which says what is shown from where.
+/// If it is a single model that is all there is, without a folder. `r`: for each model.
+pub fn object(o: &Impure, r: &[Remap], to: &Path, with_mesh: bool) -> Result<()> {
+    let folder = |m: &Model| if o.is_plain() { to.to_path_buf() } else { to.join(&m.name) };
+    for (m, r) in o.models.iter().zip(r) {
+        export(m, r, &folder(m))?;
+        if with_mesh {
+            mesh(m, r, &folder(m))?;
+        }
+    }
+    if o.is_plain() {
+        return Ok(());
+    }
+    let show = |s: &Show| {
+        json!({
+            "model": o.models[s.model].name, "around": s.around, "above": s.above, "fade": s.fade,
+            "mirror": s.mirror, "turn": s.turn, "at": s.at.to_array(),
+        })
+    };
+    let models: Vec<&String> = o.models.iter().map(|m| &m.name).collect();
+    let all = json!({ "name": o.name, "models": models, "shows": o.shows.iter().map(show).collect::<Vec<_>>() });
+    write(&to.join("impure.json"), serde_json::to_string_pretty(&all)? + "\n")
 }
 
 /// See-through pixels in the colour of the nearest one that is not. One does not see it, but smoothing an edge takes some of it.

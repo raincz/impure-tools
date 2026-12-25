@@ -10,7 +10,7 @@ It knows no game. Any game's converter can use it, for faux 3D as well as for is
 
 ## Using it
 
-A file that does not exist yet begins a new model. Try the sample first: `cargo run --release -p impure-view -- samples/cottage.toml`
+A file that does not exist yet begins a new model. Try a sample first, `cottage.toml` for a model, `grass.toml` and `floor.toml` for impures: `cargo run --release -p impure-view -- samples/cottage.toml`
 
     cargo run --release -p impure-view -- MODEL.toml       # look at a model and change it
     cargo run --release -p impure-cli -- show MODEL.toml   # what each picture gives to each face
@@ -26,7 +26,7 @@ A file that does not exist yet begins a new model. Try the sample first: `cargo 
 
 ## State
 
-Shapes with flat faces work, from the model file to textures, with a viewer in which values can be changed and what is drawn in the wrong place dragged to the right one. Impures do not exist yet as results; `relief`, `solid` and `imposter` are pieces from earlier work, to be built upon.
+Shapes with flat faces work, from the model file to textures, with a viewer in which values can be changed and what is drawn in the wrong place dragged to the right one. Several models can be wired together to an [impure](docs/format.md#an-impure-several-models-in-one), which shows others from other sides. `relief`, `solid` and `imposter` are pieces from earlier work, to be built upon.
 
     cargo test
 

@@ -365,6 +365,11 @@ impl Model {
         Ok(model)
     }
 
+    /// Out of what a file says about one of its models.
+    pub fn of(t: toml::Table, picture: impl FnMut(&Path) -> Result<Image>) -> Result<Model> {
+        Model::new(t.try_into::<Spec>().map_err(|e| e.message().to_string())?, picture)
+    }
+
     pub fn new(spec: Spec, mut picture: impl FnMut(&Path) -> Result<Image>) -> Result<Model> {
         let positive = |v: f32, what: &str| if v > 0.0 && v.is_finite() { Ok(()) } else { Err(format!("{what} must be more than 0")) };
         positive(spec.tall, "tall")?;

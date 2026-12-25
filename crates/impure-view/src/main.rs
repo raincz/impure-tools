@@ -9,6 +9,7 @@ mod matching;
 mod paint;
 mod state;
 mod ui;
+mod wiring;
 
 use eframe::egui;
 use state::State;

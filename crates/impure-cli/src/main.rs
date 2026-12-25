@@ -9,12 +9,16 @@ use impure::glam::Vec2;
 use impure::image::Image;
 use impure::look::{self, Look, shown, taken};
 use impure::model::{Model, Spec};
+use impure::object::{Impure, models};
 use impure::remap::{Remap, Sight, Source, lost, patch, remap, with_neighbours};
 use impure::slice::propose;
 use std::path::{Path, PathBuf};
 
 const USAGE: &str = "\
 usage: impure COMMAND MODEL.toml ... [--art FOLDER]
+
+A file may have several models in it, wired together to one object. FILE.toml:NAME is then one of them. show, export, look from and judge
+take the whole file as well.
 
   show MODEL                          what each picture gives to each face
   export MODEL FOLDER [--mesh]        a texture for each face, where it is from, model.json; with --mesh also model.obj
@@ -75,21 +79,33 @@ fn run() -> Result<()> {
     }
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     let art = art.as_deref();
-    let load = |file: &str| Model::load(Path::new(file), art);
+    let open = |file: &str| Target::new(file, art);
+    // One model: the only one, or the one that is named.
+    let load = |file: &str| open(file)?.model();
     match words[..] {
         ["show", file] => {
-            let m = load(file)?;
-            show(&m, &remap(&m, None));
+            for m in open(file)?.models()? {
+                show(&m, &remap(&m, None));
+            }
         }
         ["export", file, to] => {
-            let (m, to) = (load(file)?, Path::new(to));
-            let r = remap(&m, None);
-            export::export(&m, &r, to)?;
-            if mesh {
-                export::mesh(&m, &r, to)?;
-            }
-            r.warnings.iter().for_each(|w| eprintln!("{w}"));
-            println!("{} textures in {}", r.textures.len(), to.display());
+            let (o, to) = (open(file)?, Path::new(to));
+            let count = if o.name.is_none() {
+                let r: Vec<Remap> = o.all.models.iter().map(|m| remap(m, None)).collect();
+                export::object(&o.all, &r, to, mesh)?;
+                r.iter().flat_map(|r| &r.warnings).for_each(|w| eprintln!("{w}"));
+                r.iter().map(|r| r.textures.len()).sum()
+            } else {
+                let m = o.model()?;
+                let r = remap(&m, None);
+                export::export(&m, &r, to)?;
+                if mesh {
+                    export::mesh(&m, &r, to)?;
+                }
+                r.warnings.iter().for_each(|w| eprintln!("{w}"));
+                r.textures.len()
+            };
+            println!("{count} textures in {}", to.display());
         }
         ["unfold", file, face, out] => {
             let m = load(file)?;
@@ -99,8 +115,22 @@ fn run() -> Result<()> {
             look::enlarged(&flat, (900 / flat.w.max(flat.h)).max(1)).save(Path::new(out))?;
         }
         ["look", file, out, ref what @ ..] => {
-            let m = load(file)?;
-            look(&m, what, plain)?.save(Path::new(out))?;
+            let o = open(file)?;
+            let from = match *what {
+                [] => Some([30.0, 20.0]),
+                ["from", yaw, pitch] => Some([yaw.parse()?, pitch.parse()?]),
+                _ => None,
+            };
+            let image = match from {
+                Some([yaw, pitch]) if o.name.is_none() && !o.all.is_plain() => {
+                    let r: Vec<Remap> = o.all.models.iter().map(|m| remap(m, None)).collect();
+                    let there = o.all.shows.iter().map(|s| (&o.all.models[s.model].name, s.much([yaw, pitch]))).filter(|s| s.1 > 0.0);
+                    there.for_each(|(name, much)| println!("{name} {:.0} %", much * 100.0));
+                    look::object(&o.all, &r, yaw, pitch, plain)?
+                }
+                _ => look(&o.model()?, what, plain)?,
+            };
+            image.save(Path::new(out))?;
         }
         ["where", file, picture, x, y] => {
             let m = load(file)?;
@@ -123,7 +153,7 @@ fn run() -> Result<()> {
             let m = load(file)?;
             let n = m.pictures.iter().position(|p| p.name == picture).ok_or_else(|| format!("there is no picture {picture}"))?;
             let image = &m.pictures[n].image;
-            let found = kinds(&toml::from_str(&std::fs::read_to_string(file)?)?, n, [image.w, image.h])?;
+            let found = kinds(&open(file)?.table()?, n, [image.w, image.h])?;
             for k in &found {
                 let few = if k.measured < 2 * k.knobs { "   (few links for so many numbers: says little)" } else { "" };
                 println!(
@@ -131,35 +161,33 @@ fn run() -> Result<()> {
                     k.name, k.after, k.knobs, k.measured, k.projection
                 );
             }
-            if !deep(&toml::from_str(&std::fs::read_to_string(file)?)?, n) {
+            if !deep(&open(file)?.table()?, n) {
                 println!("\nAll links lie in one plane, so this cannot be told from them: tie places on another face as well");
             }
             if write {
-                let mut d = Document::new(&std::fs::read_to_string(file)?)?;
+                let (o, mut d) = open(file)?.document()?;
                 d.set(&impure::path!["picture", n, "projection"], found[0].projection.parse::<impure::edit::Value>()?)?;
-                std::fs::write(file, d.text())?;
+                std::fs::write(&o, d.text())?;
                 println!("\nthe first is written into {file}");
             }
         }
         ["duplicate", file, picture] => {
             let m = load(file)?;
             let n = m.pictures.iter().position(|p| p.name == picture).ok_or_else(|| format!("there is no picture {picture}"))?;
-            let mut d = Document::new(&std::fs::read_to_string(file)?)?;
+            let (o, mut d) = open(file)?.document()?;
             let new = d.duplicate(n, mirrored.then_some((m.pictures[n].image.w as f64, &m.faces[..])))?;
             // Only what can be loaded again is written.
-            let made = Model::parse(&d.text(), Path::new(file), |f| {
-                Image::load(&art.or(Path::new(file).parent()).unwrap_or(Path::new("")).join(f))
-            })?;
-            std::fs::write(file, d.text())?;
-            println!("{} written into {file}", made.pictures[new].name);
+            Impure::parse(&d.text(), &o, |f| Image::load(&art.or(o.parent()).unwrap_or(Path::new("")).join(f)))?;
+            std::fs::write(&o, d.text())?;
+            println!("{} written into {file}", load(file)?.pictures[new].name);
         }
-        ["judge", file] => judge(&load(file)?),
+        ["judge", file] => open(file)?.models()?.iter().for_each(judge),
         ["redraw", file, to] => redraw(&load(file)?, Path::new(to))?,
         ["vary", file, what, from, to, step] => vary(file, art, what, [from.parse()?, to.parse()?, step.parse()?])?,
         ["fit", file, picture, ref what @ ..] => {
             let m = load(file)?;
             let n = m.pictures.iter().position(|p| p.name == picture).ok_or_else(|| format!("there is no picture {picture}"))?;
-            let table: toml::Table = toml::from_str(&std::fs::read_to_string(file)?)?;
+            let table = open(file)?.table()?;
             let all = groups(&table, n);
             if let Some(w) = what.iter().find(|w| !all.iter().any(|g| g.name == **w)) {
                 let names: Vec<&str> = all.iter().map(|g| g.name.as_str()).collect();
@@ -175,9 +203,9 @@ fn run() -> Result<()> {
                 println!("{} = {}", g.name, of.join(", "));
             }
             if write {
-                let mut d = Document::new(&std::fs::read_to_string(file)?)?;
+                let (o, mut d) = open(file)?.document()?;
                 d.put_fit(n, &knobs, &found.values)?;
-                std::fs::write(file, d.text())?;
+                std::fs::write(&o, d.text())?;
                 println!("\nwritten into {file}");
             }
             println!("\n{:.2} pixels apart before, {:.2} now", found.before, found.after);
@@ -320,6 +348,68 @@ fn judge(m: &Model) {
     r.warnings.iter().for_each(|w| println!("{w}"));
 }
 
+/// A file, or one of the models in it: `grass.toml:blades`.
+struct Target {
+    file: PathBuf,
+    name: Option<String>,
+    all: Impure,
+}
+
+impl Target {
+    fn new(word: &str, art: Option<&Path>) -> Result<Target> {
+        let (file, name) = match word.rsplit_once(':') {
+            Some((file, name)) if !Path::new(word).exists() => (file, Some(name.to_string())),
+            _ => (word, None),
+        };
+        let file = PathBuf::from(file);
+        let all = Impure::load(&file, art)?;
+        let t = Target { file, name, all };
+        if t.name.is_some() {
+            t.number()?;
+        }
+        Ok(t)
+    }
+
+    fn number(&self) -> Result<usize> {
+        let names = || self.all.models.iter().map(|m| m.name.as_str()).collect::<Vec<_>>().join(", ");
+        match &self.name {
+            Some(n) => {
+                self.all.models.iter().position(|m| m.name == *n).ok_or_else(|| format!("there is no model {n}, but {}", names()).into())
+            }
+            None if self.all.models.len() == 1 => Ok(0),
+            None => Err(format!("which model? {}:NAME, with one of {}", self.file.display(), names()).into()),
+        }
+    }
+
+    fn model(mut self) -> Result<Model> {
+        let n = self.number()?;
+        Ok(self.all.models.swap_remove(n))
+    }
+
+    /// The one that is named, or all.
+    fn models(self) -> Result<Vec<Model>> {
+        if self.name.is_some() {
+            return Ok(vec![self.model()?]);
+        }
+        if self.all.models.len() > 1 {
+            println!("{}: {} models, shown {} times\n", self.all.name, self.all.models.len(), self.all.shows.len());
+        }
+        Ok(self.all.models)
+    }
+
+    /// What the file says of the model.
+    fn table(&self) -> Result<toml::Table> {
+        Ok(models(&toml::from_str(&std::fs::read_to_string(&self.file)?)?)?.swap_remove(self.number()?).1)
+    }
+
+    /// To change it, and the file it is in.
+    fn document(&self) -> Result<(PathBuf, Document)> {
+        let n = self.number()?;
+        let d = Document::of(&std::fs::read_to_string(&self.file)?, (!self.all.is_plain()).then_some(n))?;
+        Ok((self.file.clone(), d))
+    }
+}
+
 fn show(m: &Model, r: &Remap) {
     let percent = |v: f32| format!("{:.0} %", v * 100.0);
     for (n, (f, t)) in m.faces.iter().zip(&r.textures).enumerate() {
@@ -404,9 +494,9 @@ fn vary(file: &str, art: Option<&Path>, what: &str, [from, to, step]: [f64; 3]) 
     if !(step > 0.0 && to >= from) || (to - from) / step > 1000.0 {
         return Err("the values must go up from FROM to TO, in at most 1000 steps".into());
     }
-    let text = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
-    let table: toml::Table = toml::from_str(&text)?;
-    let art = art.or(Path::new(file).parent()).unwrap_or(Path::new(""));
+    let target = Target::new(file, art)?;
+    let table = target.table()?;
+    let art = art.or(target.file.parent()).unwrap_or(Path::new(""));
     let mut best: Option<(f64, f32)> = None;
     for k in 0..=((to - from) / step + 1e-6) as usize {
         let v = from + step * k as f64;

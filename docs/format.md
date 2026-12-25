@@ -4,6 +4,8 @@ One TOML file says everything about a model: its shape, its pictures, how each w
 
 Not settled yet; it will change as more is built with it.
 
+**One model or several.** Most of what follows is about one model: a shape and what is on it. A file may be just that. Or it holds several, with a `[[show]]` for each side one of them is seen from: that is an [impure](#an-impure-several-models-in-one). Then each of the headings below is written with the model before it, `[[model.part]]`, `[[model.picture]]`, and belongs to the `[[model]]` above it.
+
 A new model: give the viewer the name of a file that does not exist yet, and choose a shape. *Add picture* takes one or several from any folder, beginning where the model is, or drop files on the window; it then floats beside the model, before the side you look at, and is drawn from there onto all it meets. More shapes are under *Shape*. A picture is taken out again with the x beside it, and its file stays. Nothing is written before it is saved.
 
 **Changing a filter.** Click it in the list. Its picture is then shown large beside the model, all other filters as they are, with what this one has to pull at. *Back* or Esc leads to the whole model again.
@@ -125,6 +127,62 @@ A **stretch** moves a `line` with two ends square to itself, `by` so many pixels
 `name` (may end in `*`), and any of `density`, `from` (only these pictures), `fill`: a list of ways, one after the other, to fill what no picture shows: `"nearest"`, `{ step = [dx, dy] }` (as so many texels further that way). Without it gaps stay open.
 
 `same = "wall.front"`: this face has the texture of that one, with all that is done to it. Both have to be as large. It is written once, and `model.json` names it for both.
+
+## An impure: several models in one
+
+One object that is something else from each side. What it consists of are models, each complete in itself; the object only says which of them is shown from where:
+
+    name = "grass"
+
+    [[show]]
+    model = "ground"
+
+    [[show]]
+    model = "blades"
+    around = [-45, 45]
+    fade = 20
+
+    [[show]]
+    model = "blades"
+    turn = 90
+    around = [45, 135]
+    fade = 20
+
+    [[model]]
+    name = "ground"
+    [[model.part]]
+    shape = { kind = "plane", size = [1, 1], facing = "up" }
+
+    [[model]]
+    name = "blades"
+    [[model.part]]
+    ...
+
+| `[[show]]` | |
+|---|---|
+| `model` | which one, by its name. The same may be shown several times |
+| `around` | from where to where it is seen, in degrees around the upright axis: 0 is before the front (+z), 90 on the right, 180 behind. From the smaller to the larger, so behind it is `[135, 225]`. All around if left out |
+| `above` | the same for how high: 0 level, 90 straight from above. All heights if left out |
+| `fade` | so many degrees it takes to come or go, half on each side of where the range ends. Give two that follow each other the same, and they add up to a whole. 0, as if left out: at once |
+| `mirror`, `turn`, `at` | how it stands in the object: first turned over, left and right, then turned around the upright axis, then moved |
+
+- **Always there** is what has no angles. Those whose ranges only touch **take turns**; those whose ranges overlap are there **together**.
+- **The order** matters only where two lie in the same place: the later one is on top, like moss on a floor. Everywhere else the nearer one is seen.
+- **Models know nothing of each other.** None hides another when pictures are laid on. What covers something else within one picture belongs into the same model.
+- Beside `[[show]]` and `[[model]]` a file has only `name`, and `tall` if that is common to all. Without any `[[show]]` all models are shown, always.
+
+**The angle is always that to the object's own front.** What is taken for it is for the game to say: where the player stands, for a single thing; which way they look, for what has to change everywhere at once, such as the tiles of a floor; and how the object itself is turned.
+
+| For | How |
+|---|---|
+| a floor drawn flat, with few lines in depth ([sample](../samples/floor.toml)) | one tile, shown four times, each a quarter further: what is squashed always goes away from who looks |
+| grass, a wood ([sample](../samples/grass.toml)) | `sheets`, as one sees nothing of them from their side, again for each quarter, with a `fade` |
+| a figure drawn from eight sides | an upright plane for each, 45 degrees each, turned to its side. Where only five were drawn, the others are `mirror`ed |
+| a thing on a wall | the front picture, and one that stands out from the wall for who looks along it; at once, where both have their main feature in the same place |
+
+In the viewer *Make an impure* turns a model into the first one of an object. Above it are then *Impure*, for what is shown from where, and each model, to be changed as ever. On the command line `FILE.toml:NAME` is one of them.
+
+`impure export` writes each model into a folder of its own, as [below](#what-comes-out), and `impure.json` with what is shown. In the library, `object::angles` gives the angles for the way from the object to the eye, and `Show::much` how much of a model is there.
 
 ## `[[patch]]`: by hand
 

@@ -15,6 +15,8 @@ For a program, or an agent that can look at pictures, that is to find how pictur
 
 `look` also prints the corners of every face, with the place in the picture each is taken from now. `--plain` leaves out all that is drawn over the art.
 
+A file with several models is worked on one by one: `FILE.toml:NAME` wherever MODEL is said. Without the name `look ... from` shows all of them together, as they are wired.
+
 ## A way that works
 
 1. **Look at each picture**, plain and enlarged, and at the model from the same side. Which corners of the shape are to be seen, and where exactly? Places are measured from the upper left corner of the first pixel, so the middle of pixel 7 is 7.5, and an outline runs between pixels.

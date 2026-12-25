@@ -6,7 +6,7 @@ What is built is marked as such. The rest is open to be picked apart.
 
 Take apart the pictures of a game with a fixed perspective, by a description in a file, into new faces that can be put on real geometry as they are. And see whether that worked here, without going through the game each time.
 
-In the end this should give a new kind of thing to draw, an **impure**: more than a texture, less than a full model. It is described, not programmed: its parts, what is on them, and when each is seen. A game gets it with functions that make it easy to use. Being able to make the parts comes first, and that is what the tool does today.
+In the end this should give a new kind of thing to draw, an **impure**: more than a texture, less than a full model. It is described, not programmed: its parts, what is on them, and when each is seen. A game gets it with functions that make it easy to use. Being able to make the parts came first: each is a model of its own. The object says which is seen from where.
 
 The tool remaps everything as well as the pictures allow, and says how well that is: where each texel is from, and how dense it was there. Whether that is good enough for some place in some game is for that game to judge. So where something will be looked at from never has a say in what is on it. Rules for when a part is seen will be described beside it and handed on.
 
@@ -118,7 +118,8 @@ The other way round, `impure vary` tries values for one number of the model and 
 
 - One texture per face, or one sheet for all, and the mesh with its texture coordinates.
 - For every texel: which picture, from where, how dense. For the user interface, and for finding faults.
-- Sheets, as faces of their own. Later, impures: pictures by direction with the angle where they change.
+- Sheets, as faces of their own.
+- Impures: several models in one, with the angles where one takes the place of another (built, see [format.md](format.md#an-impure-several-models-in-one)).
 
 Plain data. How a renderer shows it is not our business, but [lessons.md](lessons.md) says what it has to mind.
 
@@ -158,10 +159,14 @@ Still open: trees. What stands behind the first ones may have to come from elsew
 4. *Done:* faces with corners that go inwards; bent faces with one texture; an arch, fitted to a front view and a view past it.
 5. *Done:* filters; values changed in the viewer, joints dragged, all saved.
 6. *Done:* sheets, with a first proposal for the cuts. Test: a wall of rock, against one taken apart by hand.
-7. More models, and what they turn out to need: seams along dark lines, other shapes. A chest with four pictures.
+7. *Done:* impures. A model stays what it was, and an object wires several together. Test: a figure from eight sides, a floor by quarters.
+8. More models, and what they turn out to need: seams along dark lines, other shapes. A chest with four pictures.
 
 ## Open
 
+- Tiles between two quarters. The same picture laid a quarter further has its stones in other places, so two of them at once look double. Perhaps tied together by links, stones could wander from one to the other.
+- Walking past in the viewer: what is wrong with an impure is seen in motion.
+- What is near the eye or seen from its edge should fade as well. That goes by the distance and by each part, not by the side of the object.
 - Which numbers can be found together: how high the eye is, the vanishing point and how high the model stands in a picture can stand in for each other. A fit then ends somewhere, and looks right.
 - Two pictures drawn from different art, not only from different places: can the tool tell, by the difference left after shading?
 - Pixels are taken by the nearest. Where one asks for a texture coarser than its picture, some are lost.

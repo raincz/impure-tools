@@ -33,20 +33,42 @@ macro_rules! path {
 }
 
 #[derive(Debug, Clone)]
-pub struct Document(DocumentMut);
+pub struct Document {
+    all: DocumentMut,
+    /// The model all paths begin in: the file itself, or one of several in it.
+    root: Vec<Step>,
+}
 
 impl Document {
     pub fn new(text: &str) -> Result<Document> {
-        Ok(Document(text.parse::<DocumentMut>()?))
+        Ok(Document { all: text.parse::<DocumentMut>()?, root: Vec::new() })
+    }
+
+    /// Only one of the models in a file that has several: everything said here is then about that one. None: the file itself.
+    pub fn of(text: &str, model: Option<usize>) -> Result<Document> {
+        let mut d = Document::new(text)?;
+        if let Some(n) = model {
+            d.root = path!["model", n].to_vec();
+            d.top()?;
+        }
+        Ok(d)
+    }
+
+    /// The table all paths begin in.
+    fn top(&mut self) -> Result<&mut Table> {
+        if self.root.is_empty() {
+            return Ok(self.all.as_table_mut());
+        }
+        self.item(&[])?.as_table_mut().ok_or_else(|| "the models are not written as [[model]]".into())
     }
 
     pub fn text(&self) -> String {
-        self.0.to_string()
+        self.all.to_string()
     }
 
     fn item(&mut self, path: &[Step]) -> Result<&mut Item> {
-        let mut at = self.0.as_item_mut();
-        for step in path {
+        let mut at = self.all.as_item_mut();
+        for step in self.root.iter().chain(path) {
             let next = match step {
                 Step::Key(k) => at.get_mut(k.as_str()),
                 Step::At(n) => at.get_mut(*n),
@@ -79,6 +101,12 @@ impl Document {
             return self.set(&path, to);
         }
         inside.insert(key, Item::Value(to.into()));
+        Ok(())
+    }
+
+    /// Say it no more, if it was said.
+    pub fn forget(&mut self, table: &[Step], key: &str) -> Result<()> {
+        self.item(table)?.as_table_like_mut().ok_or("no table")?.remove(key);
         Ok(())
     }
 
@@ -245,18 +273,19 @@ impl Document {
         let mut new = text.parse::<DocumentMut>()?.as_table().clone();
         new.set_implicit(false);
         // The first thing in a file needs no space before it.
-        new.decor_mut().set_prefix(if self.0.is_empty() { "" } else { "\n" });
+        new.decor_mut().set_prefix(if self.all.is_empty() { "" } else { "\n" });
         anywhere(&mut new);
-        if !self.0.contains_key(key) {
-            self.0.insert(key, Item::ArrayOfTables(ArrayOfTables::new()));
+        let top = self.top()?;
+        if !top.contains_key(key) {
+            top.insert(key, Item::ArrayOfTables(ArrayOfTables::new()));
         }
-        let all = self.0.get_mut(key).and_then(|p| p.as_array_of_tables_mut()).ok_or_else(|| format!("not written as [[{key}]]"))?;
+        let all = top.get_mut(key).and_then(|p| p.as_array_of_tables_mut()).ok_or_else(|| format!("not written as [[{key}]]"))?;
         all.push(new);
         Ok(all.len() - 1)
     }
 
     pub fn remove_part(&mut self, part: usize) -> Result<()> {
-        let all = self.0.get_mut("part").and_then(|p| p.as_array_of_tables_mut()).ok_or("the parts are not written as [[part]]")?;
+        let all = self.top()?.get_mut("part").and_then(|p| p.as_array_of_tables_mut()).ok_or("the parts are not written as [[part]]")?;
         if part >= all.len() {
             return Err(format!("there is no part {part}").into());
         }
@@ -266,10 +295,11 @@ impl Document {
 
     /// Say something about a face, in an entry of its own if there is none yet. Without a value it is said no more.
     pub fn put_face(&mut self, name: &str, key: &str, to: Option<Value>) -> Result<()> {
-        if !self.0.contains_key("face") {
-            self.0.insert("face", Item::ArrayOfTables(ArrayOfTables::new()));
+        let top = self.top()?;
+        if !top.contains_key("face") {
+            top.insert("face", Item::ArrayOfTables(ArrayOfTables::new()));
         }
-        let all = self.0.get_mut("face").and_then(|f| f.as_array_of_tables_mut()).ok_or("the faces are not written as [[face]]")?;
+        let all = top.get_mut("face").and_then(|f| f.as_array_of_tables_mut()).ok_or("the faces are not written as [[face]]")?;
         let at = all.iter().position(|f| f.get("name").and_then(|n| n.as_str()) == Some(name));
         match (at, to) {
             (Some(at), Some(to)) => self.put(&path!["face", at], key, to)?,
@@ -290,8 +320,9 @@ impl Document {
             }
             (None, None) => {}
         }
-        if self.0.get("face").and_then(|f| f.as_array_of_tables()).is_some_and(|f| f.is_empty()) {
-            self.0.remove("face");
+        let top = self.top()?;
+        if top.get("face").and_then(|f| f.as_array_of_tables()).is_some_and(|f| f.is_empty()) {
+            top.remove("face");
         }
         Ok(())
     }
@@ -307,7 +338,7 @@ impl Document {
 
     /// For every list of pictures a face has.
     fn listed(&mut self, change: impl Fn(&mut Array)) {
-        let faces = self.0.get_mut("face").and_then(|f| f.as_array_of_tables_mut());
+        let faces = self.top().ok().and_then(|t| t.get_mut("face")).and_then(|f| f.as_array_of_tables_mut());
         for f in faces.into_iter().flat_map(|f| f.iter_mut()) {
             if let Some(list) = f.get_mut("from").and_then(|l| l.as_array_mut()) {
                 change(list);
@@ -333,6 +364,118 @@ impl Document {
     }
 }
 
+/// What is said about a whole [object](crate::object), and not about one of its models.
+impl Document {
+    /// A file that is one model becomes one with a model of that name in it, which is shown from everywhere.
+    pub fn wrap(&mut self, name: &str) -> Result<()> {
+        if self.all.contains_key("model") {
+            return Err("there are models in it already".into());
+        }
+        let mut model = Table::new();
+        model.insert("name", toml_edit::value(name));
+        // How a pixel looks, and what it is called, may be common to all.
+        let own: Vec<String> = self.all.iter().map(|(k, _)| k.to_string()).filter(|k| k != "name" && k != "tall").collect();
+        for k in own {
+            if let Some((key, v)) = self.all.remove_entry(&k) {
+                model.insert_formatted(&key, v);
+            }
+        }
+        anywhere(&mut model);
+        model.decor_mut().set_prefix("\n");
+        self.add_show(name)?;
+        let mut all = ArrayOfTables::new();
+        all.push(model);
+        self.all.insert("model", Item::ArrayOfTables(all));
+        Ok(())
+    }
+
+    /// Another one, still without anything in it.
+    pub fn add_model(&mut self, name: &str) -> Result<usize> {
+        self.root.clear();
+        self.add_table("model", &format!("name = {name:?}\n"))
+    }
+
+    /// And wherever it is shown.
+    pub fn remove_model(&mut self, n: usize) -> Result<()> {
+        let all = self.many("model")?;
+        if all.len() < 2 {
+            return Err("the last model has to stay".into());
+        }
+        let name = all.get(n).and_then(|m| m.get("name")).and_then(|n| n.as_str()).map(String::from).ok_or("there is no such model")?;
+        all.remove(n);
+        if self.all.contains_key("show") {
+            self.many("show")?.retain(|s| s.get("model").and_then(|m| m.as_str()) != Some(&name));
+        }
+        Ok(())
+    }
+
+    pub fn rename_model(&mut self, n: usize, to: &str) -> Result<()> {
+        self.root.clear();
+        let old = self.item(&path!["model", n, "name"])?.as_str().map(String::from);
+        self.set(&path!["model", n, "name"], to)?;
+        if self.all.contains_key("show") {
+            for s in self.many("show")?.iter_mut().filter(|s| s.get("model").and_then(|m| m.as_str()) == old.as_deref()) {
+                s.insert("model", toml_edit::value(to));
+            }
+        }
+        Ok(())
+    }
+
+    fn many(&mut self, key: &str) -> Result<&mut ArrayOfTables> {
+        self.all.get_mut(key).and_then(|a| a.as_array_of_tables_mut()).ok_or_else(|| format!("not written as [[{key}]]").into())
+    }
+
+    /// From everywhere, after all others.
+    pub fn add_show(&mut self, model: &str) -> Result<usize> {
+        self.root.clear();
+        self.add_table("show", &format!("model = {model:?}\n"))
+    }
+
+    pub fn remove_show(&mut self, n: usize) -> Result<()> {
+        let all = self.many("show")?;
+        if n >= all.len() {
+            return Err(format!("there is nothing number {n} that is shown").into());
+        }
+        all.remove(n);
+        Ok(())
+    }
+
+    /// The one after it goes before it.
+    pub fn swap_shows(&mut self, n: usize) -> Result<()> {
+        let all = self.many("show")?;
+        let next = all.get(n + 1).cloned().ok_or("nothing is shown after that one")?;
+        all.remove(n + 1);
+        all.insert(n, next);
+        // They have changed places, whatever they were in the file.
+        all.iter_mut().for_each(anywhere);
+        Ok(())
+    }
+
+    /// Instead of one that is shown: so many all around, each turned further and seen from its own side only.
+    pub fn repeat_show(&mut self, n: usize, times: usize) -> Result<()> {
+        let all = self.many("show")?;
+        let one = all.get(n).cloned().ok_or("there is nothing to repeat")?;
+        let number = |v: Option<&Item>| v.and_then(|v| v.as_float().or(v.as_integer().map(|n| n as f64))).unwrap_or(0.0);
+        let (step, first) = (360.0 / times.max(1) as f64, number(one.get("turn")));
+        let write = |v: f64| if v == v.trunc() { Value::from(v as i64) } else { Value::from(v) };
+        all.remove(n);
+        for k in 0..times {
+            let mut new = one.clone();
+            let middle = step * k as f64;
+            if first + middle != 0.0 || new.contains_key("turn") {
+                new.insert("turn", Item::Value(write(first + middle)));
+            }
+            new.insert("around", Item::Value(Value::Array([write(middle - step / 2.0), write(middle + step / 2.0)].into_iter().collect())));
+            if new.decor().prefix().is_none() {
+                new.decor_mut().set_prefix("\n");
+            }
+            all.insert(n + k, new);
+        }
+        all.iter_mut().for_each(anywhere);
+        Ok(())
+    }
+}
+
 /// As a model calls the picture.
 fn name_of(t: &Table) -> String {
     let text = |k: &str| t.get(k).and_then(|v| v.as_str());
@@ -343,7 +486,13 @@ fn name_of(t: &Table) -> String {
 /// Forget where in the file it was, or its parts would be written among those of the one it is a copy of.
 fn anywhere(t: &mut Table) {
     t.set_position(None);
-    t.iter_mut().filter_map(|(_, v)| v.as_table_mut()).for_each(anywhere);
+    for (_, v) in t.iter_mut() {
+        if let Some(t) = v.as_table_mut() {
+            anywhere(t);
+        } else if let Some(all) = v.as_array_of_tables_mut() {
+            all.iter_mut().for_each(anywhere);
+        }
+    }
 }
 
 /// A picture seen from the other side of the plane x = 0, and turned over, so that a point is drawn where its mirror image was.

@@ -6,14 +6,16 @@ use impure::check::misfit;
 use impure::filter::Filter;
 use impure::glam::Vec2;
 use impure::image::{Image, Rgba};
+use impure::look;
 use impure::model::{Model, Spec};
+use impure::object::Impure;
 use impure::raster::hits;
 use impure::remap::{Source, remap};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const SAMPLES: [&str; 1] = ["cottage"];
+const SAMPLES: [&str; 3] = ["cottage", "floor", "grass"];
 const SIZE: (usize, usize) = (160, 120);
 
 fn root() -> PathBuf {
@@ -51,10 +53,37 @@ fn paint(face: &str, on: Vec2) -> Rgba {
     }
 }
 
-/// The pictures of a sample, drawn as its own model says.
-fn drawn(name: &str) -> (Spec, Vec<(PathBuf, Image)>) {
+/// Blades of grass of all heights, one before the other, and nothing between them. `seed`: another lot of them.
+fn blades(seed: i32) -> Image {
+    let mut image = Image::new(SIZE.0, SIZE.1, [0; 4]);
+    let (w, h) = (SIZE.0 as i32, SIZE.1 as i32);
+    for n in 0..90 {
+        let r = |k: i32, most: u32| (any(n * 8 + k, seed) % most) as i32;
+        let (foot, high, lean, light) = (r(0, SIZE.0 as u32), h * 2 / 5 + r(1, h as u32 / 2), r(2, 25) - 12, r(3, 60) - 20);
+        for up in 0..high {
+            let t = up as f32 / high as f32;
+            let (x, wide) = (foot + (lean as f32 * t * t).round() as i32, ((1.0 - t) * 4.0).ceil() as i32);
+            for x in x..x + wide {
+                // What leans out on one side comes in on the other, so that one square joins the next.
+                let shade = light + (t * 50.0) as i32;
+                let [r, g, b] = [60, 100, 40].map(|c: i32| (c + shade).clamp(0, 255) as u8);
+                image.px[((h - 1 - up) * w + x.rem_euclid(w)) as usize] = [r, g, b, 255];
+            }
+        }
+    }
+    image
+}
+
+/// The pictures of a sample, drawn as its own models say.
+fn drawn(name: &str) -> (Vec<Spec>, Vec<(PathBuf, Image)>) {
     let text = std::fs::read_to_string(root().join(format!("samples/{name}.toml"))).unwrap();
-    let spec: Spec = toml::from_str(&text).unwrap();
+    let own = impure::object::models(&toml::from_str(&text).unwrap()).unwrap();
+    let specs: Vec<Spec> = own.into_iter().map(|m| m.1.try_into().unwrap()).collect();
+    let pictures = specs.iter().flat_map(drawn_as).collect();
+    (specs, pictures)
+}
+
+fn drawn_as(spec: &Spec) -> Vec<(PathBuf, Image)> {
     let m = Model::new(spec.clone(), |_| Ok(Image::new(SIZE.0, SIZE.1, [0; 4]))).unwrap();
     // As dark as its filters will make it bright again.
     let gain = |p: &impure::model::Picture| {
@@ -76,8 +105,12 @@ fn drawn(name: &str) -> (Spec, Vec<(PathBuf, Image)>) {
         });
         (p.file.clone().unwrap(), image)
     };
-    let pictures = m.pictures.iter().map(draw).collect();
-    (spec, pictures)
+    let grass = |f: &Path| f.to_str()?.strip_prefix("grass-")?.strip_suffix(".png")?.parse::<i32>().ok();
+    let one = |p: &impure::model::Picture| match grass(&p.file.clone()?) {
+        Some(seed) => Some((p.file.clone()?, blades(seed))),
+        None => Some(draw(p)),
+    };
+    m.pictures.iter().filter_map(one).collect()
 }
 
 #[test]
@@ -109,7 +142,8 @@ fn nothing_else_that_is_no_text_gets_into_the_repository() {
 
 #[test]
 fn the_cottage_comes_out_whole_and_its_ridge_is_found() {
-    let (spec, pictures) = drawn("cottage");
+    let (specs, pictures) = drawn("cottage");
+    let spec = &specs[0];
     let load = |f: &Path| pictures.iter().find(|p| p.0 == f).map(|p| p.1.clone()).ok_or("no such picture".into());
     let m = Model::new(spec.clone(), load).unwrap();
     let r = remap(&m, None);
@@ -125,4 +159,28 @@ fn the_cottage_comes_out_whole_and_its_ridge_is_found() {
     };
     let fits: Vec<f32> = [0.3, 0.35, 0.4, 0.45, 0.5].into_iter().map(at).collect();
     assert!((0..5).all(|i| i == 2 || fits[i] > fits[2]), "{fits:?}");
+}
+
+#[test]
+fn from_each_quarter_the_floor_is_as_it_was_drawn() {
+    let o = Impure::load(&root().join("samples/floor.toml"), None).unwrap();
+    let r = [remap(&o.models[0], None)];
+    let from = |yaw: f32| look::object(&o, &r, yaw, 30.0, true).unwrap();
+    // The same to the last pixel, but for those at an edge that fall just here or there.
+    let differ = |a: &Image, b: &Image| a.px.iter().zip(&b.px).filter(|(a, b)| a != b).count() as f32 / a.px.len() as f32;
+    let first = from(20.0);
+    for quarter in 1..4 {
+        let far = differ(&first, &from(20.0 + 90.0 * quarter as f32));
+        assert!(far < 0.002, "{quarter}: {far}");
+    }
+    assert!(differ(&first, &from(70.0)) > 0.02, "and it does change");
+}
+
+#[test]
+fn grass_comes_and_goes_and_its_ground_stays() {
+    let o = Impure::load(&root().join("samples/grass.toml"), None).unwrap();
+    let much = |yaw: f32| o.shows.iter().map(|s| s.much([yaw, 10.0])).collect::<Vec<_>>();
+    assert_eq!(much(0.0), [1.0, 1.0, 0.0, 0.0, 0.0]);
+    assert_eq!(much(45.0), [1.0, 0.5, 0.5, 0.0, 0.0]);
+    assert_eq!(much(-100.0), [1.0, 0.0, 0.0, 0.0, 1.0]);
 }

@@ -1,0 +1,40 @@
+# One tile of a floor as old games have it: drawn once, seen flat, with far fewer lines in depth than across. Turned with the world, one would
+# see it squashed from the side. So it is laid again for each quarter, as it was drawn: what is squashed always goes away from who looks. For
+# a floor of many tiles a game asks by which way one looks, not where one stands, so that all of them change together.
+# The picture is made by crates/impure/tests/samples.rs.
+name = "floor"
+
+[[show]]
+model = "tile"
+around = [-45, 45]
+
+[[show]]
+model = "tile"
+turn = 90
+around = [45, 135]
+
+[[show]]
+model = "tile"
+turn = 180
+around = [135, 225]
+
+[[show]]
+model = "tile"
+turn = 270
+around = [225, 315]
+
+[[model]]
+name = "tile"
+
+[[model.part]]
+shape = { kind = "plane", size = [1, 1], facing = "up" }
+
+[[model.picture]]
+file = "floor.png"
+at = [0, 0, -0.5]
+projection = { kind = "steps", sizes = [90, 60], between = "perspective", middle = [80, 30], eye = 0.6 }
+
+# The outermost line of texels just misses the picture.
+[[model.face]]
+name = "*"
+fill = ["nearest"]

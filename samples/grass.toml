@@ -1,0 +1,63 @@
+# A square of high grass: three layers one behind the other, so that they move against each other when one passes by. Seen along them layers
+# are nothing but lines, so they are there again for each quarter, and one set comes as the other goes. The ground is always there.
+# The pictures are made by crates/impure/tests/samples.rs.
+name = "grass"
+
+[[show]]
+model = "ground"
+
+[[show]]
+model = "blades"
+around = [-45, 45]
+fade = 20
+
+[[show]]
+model = "blades"
+turn = 90
+around = [45, 135]
+fade = 20
+
+[[show]]
+model = "blades"
+turn = 180
+around = [135, 225]
+fade = 20
+
+[[show]]
+model = "blades"
+turn = 270
+around = [225, 315]
+fade = 20
+
+[[model]]
+name = "ground"
+
+[[model.part]]
+shape = { kind = "plane", size = [1, 1], facing = "up" }
+
+[[model.picture]]
+name = "earth"
+make = { kind = "gradient", from = [52, 60, 30], to = [44, 52, 26], size = [16, 16] }
+projection = { kind = "face" }
+
+[[model]]
+name = "blades"
+
+[[model.part]]
+name = "layer"
+shape = { kind = "sheets", size = [1, 0.75], depths = [-0.35, 0, 0.35] }
+
+[[model.picture]]
+file = "grass-1.png"
+projection = { kind = "face" }
+shows = ["layer.1"]
+
+[[model.picture]]
+file = "grass-2.png"
+projection = { kind = "face" }
+shows = ["layer.2"]
+
+[[model.picture]]
+file = "grass-3.png"
+projection = { kind = "face" }
+shows = ["layer.3"]

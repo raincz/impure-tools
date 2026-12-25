@@ -36,6 +36,19 @@ pub fn hits(faces: &[Face], view: &View, w: usize, h: usize, scale: usize) -> Hi
 
 /// Only of what is there: `there` says it for a face and a place on its texture. Elsewhere one looks through it.
 pub fn hits_where(faces: &[Face], view: &View, w: usize, h: usize, scale: usize, there: impl Fn(usize, Vec2) -> bool) -> Hits {
+    hits_in_order(faces, view, w, h, scale, there, |_| 0)
+}
+
+/// Of what lies in the same place, the one with the higher `order` is seen.
+pub fn hits_in_order(
+    faces: &[Face],
+    view: &View,
+    w: usize,
+    h: usize,
+    scale: usize,
+    there: impl Fn(usize, Vec2) -> bool,
+    order: impl Fn(usize) -> usize,
+) -> Hits {
     let mut out = Hits { w: w * scale, h: h * scale, px: vec![None; w * h * scale * scale] };
     for (n, f) in faces.iter().enumerate() {
         let place = |on: Vec2| view.place(f.at(on), n, on).map(|p| (p.xy() * scale as f32).extend(p.z));
@@ -54,9 +67,9 @@ pub fn hits_where(faces: &[Face], view: &View, w: usize, h: usize, scale: usize,
                 let row: Vec<_> = (0..=steps - j).map(|i| (on(i, j), place(on(i, j)))).collect();
                 for i in 0..row.len() {
                     if j > 0 {
-                        piece(&mut out, n, [before[i], before[i + 1], row[i]], &there);
+                        piece(&mut out, n, [before[i], before[i + 1], row[i]], &there, &order);
                         if i + 1 < row.len() {
-                            piece(&mut out, n, [before[i + 1], row[i + 1], row[i]], &there);
+                            piece(&mut out, n, [before[i + 1], row[i + 1], row[i]], &there, &order);
                         }
                     }
                 }
@@ -67,7 +80,7 @@ pub fn hits_where(faces: &[Face], view: &View, w: usize, h: usize, scale: usize,
     out
 }
 
-fn piece(out: &mut Hits, face: usize, p: [(Vec2, Option<Vec3>); 3], there: &impl Fn(usize, Vec2) -> bool) {
+fn piece(out: &mut Hits, face: usize, p: [(Vec2, Option<Vec3>); 3], there: &impl Fn(usize, Vec2) -> bool, order: &impl Fn(usize) -> usize) {
     let [(oa, Some(a)), (ob, Some(b)), (oc, Some(c))] = p else { return };
     let area = (b.xy() - a.xy()).perp_dot(c.xy() - a.xy());
     if area.is_nan() || area <= 1e-9 {
@@ -88,7 +101,13 @@ fn piece(out: &mut Hits, face: usize, p: [(Vec2, Option<Vec3>); 3], there: &impl
             let away = a.z * wa + b.z * wb + c.z * wc;
             let old = &mut out.px[y * out.w + x];
             let on = oa * wa + ob * wb + oc * wc;
-            if old.is_none_or(|o| away < o.away) && there(face, on) {
+            // As near as makes no difference: small pieces are not exact.
+            let before = |o: Hit| match order(face).cmp(&order(o.face)) {
+                std::cmp::Ordering::Equal => away < o.away,
+                std::cmp::Ordering::Greater => away < o.away + 1e-3 * o.away.abs(),
+                std::cmp::Ordering::Less => away < o.away - 1e-3 * o.away.abs(),
+            };
+            if old.is_none_or(before) && there(face, on) {
                 *old = Some(Hit { face, on, away });
             }
         }

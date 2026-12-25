@@ -11,8 +11,10 @@ use impure::image::{Image, Rgba};
 use impure::judge;
 use impure::look::{self, Look};
 use impure::model::{Model, Spec, apart};
+use impure::object::Impure;
+use impure::path;
 use impure::raster::hits;
-use impure::remap::{Source, Texture, lost, patch, remap, with_neighbours};
+use impure::remap::{Remap, Source, Texture, lost, patch, remap, with_neighbours};
 use impure::slice::propose;
 use std::collections::HashMap;
 use std::path::Path;
@@ -884,4 +886,112 @@ fn what_is_tied_to_a_lid_is_mirrored_across_it() {
         m.pictures[k].ends(&m.faces).into_iter().flatten().flat_map(|(a, b)| apart(&a, &b)).map(|v| v.length()).collect::<Vec<_>>()
     };
     assert!(far(0).iter().zip(far(1)).all(|(a, b)| (a - b).abs() < 0.05), "{:?} {:?}", far(0), far(1));
+}
+
+#[test]
+fn a_figure_with_a_picture_from_each_of_eight_sides() {
+    // One upright plane, eight times in the same place. Five were drawn, the other three are those turned over.
+    let (mut text, mut models) = (String::new(), String::new());
+    for k in 0..8 {
+        let (of, at) = (if k > 4 { 8 - k } else { k }, k * 45);
+        let (from, to) = (at as f32 - 22.5, at as f32 + 22.5);
+        text += &format!("[[show]]\nmodel = \"p{of}\"\nturn = {at}\nmirror = {}\naround = [{from}, {to}]\n", k > 4);
+        if k <= 4 {
+            models += &format!(
+                "[[model]]\nname = \"p{k}\"\n[[model.part]]\nshape = {{ kind = \"plane\", size = [1, 1], facing = \"front\" }}\n
+                 [[model.picture]]\nfile = \"p{k}.png\"\nprojection = {{ kind = \"face\" }}\n"
+            );
+        }
+    }
+    let load = |f: &std::path::Path| {
+        let k: u8 = f.file_stem().unwrap().to_string_lossy()[1..].parse()?;
+        // Nothing on its left half: there one must not see another one.
+        Ok(Image::from_fn(32, 32, |x, _| if x < 16 { [0; 4] } else { [50 + k * 30, 0, 0, 255] }))
+    };
+    let o = Impure::parse(&(text + &models), std::path::Path::new("figure.toml"), load).unwrap();
+    let r: Vec<Remap> = o.models.iter().map(|m| remap(m, None)).collect();
+    // Which picture one sees, how wide it is, and on which side of the middle.
+    let see = |yaw: f32| {
+        let i = look::object(&o, &r, yaw, 0.0, true).unwrap();
+        let there: Vec<usize> = (0..i.px.len()).filter(|&n| i.px[n][1] == 0).collect();
+        let color = i.px[there[0]][0];
+        assert!(there.iter().all(|&n| i.px[n][0] == color), "{yaw}: only one");
+        let mut columns: Vec<usize> = there.iter().map(|n| n % i.w).collect();
+        columns.sort_unstable();
+        columns.dedup();
+        ((color - 50) / 30, columns.len() as f32, columns[0] + 2 >= i.w / 2)
+    };
+    for k in 0..8 {
+        let (picture, _, right) = see(k as f32 * 45.0 + 5.0);
+        assert_eq!((picture, right), (if k > 4 { 8 - k } else { k } as u8, k <= 4), "{k}");
+    }
+    // Between two sides it is a little narrower. It is on one half only, which is nearer before the change and further away after it.
+    let (front, before, after) = (see(0.0).1, see(22.4).1, see(22.6).1);
+    assert!(((before + after) / 2.0 / front - 22.5f32.to_radians().cos()).abs() < 0.03, "{front} {before} {after}");
+}
+
+#[test]
+fn what_is_shown_later_lies_on_top_and_else_the_nearer_one_is_seen() {
+    let plane = |name: &str, size: f32| {
+        format!(
+            "[[model]]\nname = {name:?}\n[[model.part]]\nshape = {{ kind = \"plane\", size = [{size}, {size}], facing = \"up\" }}\n
+             [[model.picture]]\nfile = {name:?}\nprojection = {{ kind = \"face\" }}\n"
+        )
+    };
+    let red = |shows: [&str; 2]| {
+        let shows: String = shows.iter().map(|s| format!("[[show]]\n{s}\n")).collect();
+        let text = shows + &plane("moss", 0.5) + &plane("floor", 1.0);
+        let load = |f: &std::path::Path| Ok(Image::new(8, 8, if f.ends_with("moss") { [255, 0, 0, 255] } else { [0, 0, 255, 255] }));
+        let o = Impure::parse(&text, std::path::Path::new("a.toml"), load).unwrap();
+        let r: Vec<Remap> = o.models.iter().map(|m| remap(m, None)).collect();
+        [15.0, 50.0, 89.0].map(|pitch| {
+            let i = look::object(&o, &r, 33.0, pitch, true).unwrap();
+            let count = |c: [u8; 4]| i.px.iter().filter(|p| **p == c).count() as f32;
+            count([255, 0, 0, 255]) / (count([255, 0, 0, 255]) + count([0, 0, 255, 255]))
+        })
+    };
+    let (floor, moss) = ("model = \"floor\"", "model = \"moss\"\nturn = 45");
+    assert!(red([floor, moss]).iter().all(|r| (r - 0.25).abs() < 0.03), "{:?}", red([floor, moss]));
+    assert_eq!(red([moss, floor]), [0.0; 3]);
+    // A little above it the order does not matter.
+    assert!(red(["model = \"moss\"\nat = [0, 0.05, 0]", floor]).iter().all(|r| *r > 0.2));
+}
+
+#[test]
+fn a_file_becomes_an_object_and_its_models_are_changed_one_by_one() {
+    let text =
+        format!("# Mine.\nname = \"thing\"\ntall = 1.2\ndensity = 20\n{BLOCK}{FRONT}\n[[face]]\nname = \"back\"\nsame = \"front\"\n");
+    let load = |t: &str| Impure::parse(t, std::path::Path::new("thing.toml"), |_| Ok(Image::new(80, 80, [9, 9, 9, 255])));
+    let mut d = Document::new(&text).unwrap();
+    d.wrap("near").unwrap();
+    let o = load(&d.text()).unwrap_or_else(|e| panic!("{e}\n{}", d.text()));
+    assert!(d.text().starts_with("# Mine.\nname = \"thing\"\ntall = 1.2\n"), "{}", d.text());
+    assert_eq!((o.models[0].faces.len(), o.models[0].pictures.len(), o.models[0].tall, o.shows.len()), (6, 1, 1.2, 1));
+    assert_eq!((o.models[0].wishes[0].density, o.models[0].wishes[2].same), (Some(20.0), Some(0)));
+    assert!(d.wrap("again").is_err());
+
+    // Another one beside it. What is done to one leaves the other as it is.
+    let n = d.add_model("far").unwrap();
+    let mut far = Document::of(&d.text(), Some(n)).unwrap();
+    far.add_part("shape = { kind = \"plane\", size = [1, 1], facing = \"front\" }\n").unwrap();
+    far.add_picture("file = \"b.png\"\nprojection = { kind = \"face\" }\n").unwrap();
+    far.set_number(&path!["part", 0, "shape", "size", 0], 3.0).unwrap();
+    far.add_filter(0, "{ kind = \"mirror\" }").unwrap();
+    let mut d = Document::new(&far.text()).unwrap();
+    d.add_show("far").unwrap();
+    let o = load(&d.text()).unwrap_or_else(|e| panic!("{e}\n{}", d.text()));
+    assert_eq!((o.models[1].faces[0].size.x, o.models[0].faces[0].size.x, o.shows[1].model), (3.0, 1.0, 1));
+    assert_eq!((o.models[0].pictures[0].name.as_str(), o.models[1].pictures[0].name.as_str()), ("front-80x80", "b"));
+
+    // The wiring.
+    d.swap_shows(0).unwrap();
+    d.repeat_show(0, 4).unwrap();
+    d.rename_model(1, "side").unwrap();
+    let o = load(&d.text()).unwrap_or_else(|e| panic!("{e}\n{}", d.text()));
+    let shows: Vec<(usize, f32, [f32; 2])> = o.shows.iter().map(|s| (s.model, s.turn, s.around)).collect();
+    assert_eq!(shows[..2], [(1, 0.0, [-45.0, 45.0]), (1, 90.0, [45.0, 135.0])]);
+    assert_eq!((shows.len(), shows[4], o.models[1].name.as_str()), (5, (0, 0.0, [-180.0, 180.0]), "side"));
+    d.remove_model(1).unwrap();
+    let o = load(&d.text()).unwrap();
+    assert!(o.models.len() == 1 && o.shows.len() == 1 && d.remove_model(0).is_err());
 }
