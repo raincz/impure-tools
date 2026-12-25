@@ -3,6 +3,7 @@
 use crate::state::{Colors, Orbit, Side, State};
 use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureOptions};
 use impure::check::Fit;
+use impure::glam::Vec2;
 use impure::image::Rgba;
 use impure::model::Model;
 use impure::raster::Hits;
@@ -11,6 +12,7 @@ use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Key {
+    Still { version: usize, picture: usize },
     Texture { version: usize, colors: Colors, seams: bool, unfold: bool, face: usize },
     Side { version: usize, picture: usize, side: Side },
     Model { version: usize, colors: Colors, seams: bool, orbit: Orbit, size: [usize; 2] },
@@ -137,6 +139,19 @@ pub fn side(ctx: &egui::Context, s: &mut State) -> Option<egui::TextureId> {
 /// The chosen picture as its filters leave it, once more for the middle.
 pub fn matched(ctx: &egui::Context, s: &mut State) -> Option<egui::TextureId> {
     of_picture(ctx, s, Side::Picture, Place::Match)
+}
+
+/// The chosen picture for tying points to it: not bent to them, or it would run away from the mouse.
+pub fn still(ctx: &egui::Context, s: &mut State) -> Option<egui::TextureId> {
+    let key = Key::Still { version: s.version, picture: s.picture };
+    let p = s.loaded.as_ref()?.model.pictures.get(s.picture)?;
+    let draw = || {
+        let filters = p.filters.without_links();
+        let look = |i: usize| filters.look(&p.image, None, Vec2::new((i % p.image.w) as f32 + 0.5, (i / p.image.w) as f32 + 0.5));
+        let color = |c: Rgba| Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3]);
+        image(p.image.w, p.image.h, (0..p.image.px.len()).map(|i| look(i).map_or(Color32::TRANSPARENT, |l| color(l.1))).collect())
+    };
+    Some(s.cache.get(ctx, Place::Match, key, draw))
 }
 
 fn of_picture(ctx: &egui::Context, s: &mut State, side: Side, place: Place) -> Option<egui::TextureId> {

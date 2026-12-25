@@ -342,6 +342,11 @@ pub fn picture(ui: &mut Ui, s: &mut State) {
     ui.horizontal(|ui| {
         ui.strong("Filters");
         ui.menu_button("Add", |ui| {
+            let what = "Places on the model tied to places in the picture, which is bent until they meet";
+            if ui.button("Match points").on_hover_text(what).clicked() {
+                s.match_points(false);
+                ui.close();
+            }
             for (name, what, text) in new_filters(w, h) {
                 if ui.button(name).on_hover_text(what).clicked() {
                     s.done();
@@ -352,7 +357,7 @@ pub fn picture(ui: &mut Ui, s: &mut State) {
             }
         });
         let what = "Adds a gain that makes this picture as bright as the first one of the chosen face, where both show the same";
-        if ui.add_enabled(tone.is_some(), egui::Button::new("Match")).on_hover_text(what).clicked()
+        if ui.add_enabled(tone.is_some(), egui::Button::new("Match brightness")).on_hover_text(what).clicked()
             && let Some([r, g, b]) = tone
         {
             s.done();
@@ -373,15 +378,25 @@ pub fn picture(ui: &mut Ui, s: &mut State) {
             let kind = f.get("kind").and_then(Value::as_str).unwrap_or("?");
             let says = match (kind, f.get("by")) {
                 ("stretch", Some(by)) => format!("{}  stretch by {by}", i + 1),
+                ("links", _) => {
+                    let n = spec.get("links").and_then(Value::as_array).map_or(0, Vec::len);
+                    format!("{}  match points ({n})", i + 1)
+                }
                 _ => format!("{}  {kind}", i + 1),
             };
-            if ui.selectable_label(s.filter == Some(i), says).clicked() {
-                s.filter = if s.filter == Some(i) { None } else { Some(i) };
+            if ui.selectable_label(s.filter == Some(i), says).on_hover_text("Open it, to change it").clicked() {
+                (s.filter, s.flat) = (if s.filter == Some(i) { None } else { Some(i) }, false);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.small_button("x").on_hover_text("Take it out").clicked() {
                     s.done();
-                    s.edit("remove", |d| d.remove_filter(k, i));
+                    s.edit("remove", |d| {
+                        // The points are the filter's, and go with it.
+                        if kind == "links" {
+                            d.clear_links(k)?;
+                        }
+                        d.remove_filter(k, i)
+                    });
                     s.filter = None;
                 }
                 for (name, first, to, can) in
@@ -410,6 +425,15 @@ pub fn picture(ui: &mut Ui, s: &mut State) {
                 }
             });
         }
+    }
+    let points = spec.get("links").and_then(Value::as_array).map_or(0, Vec::len);
+    if points > 0 && !filters.iter().any(|f| f.get("kind").and_then(Value::as_str) == Some("links")) {
+        ui.horizontal(|ui| {
+            ui.weak(format!("{points} points matched, and not used"));
+            if ui.button("Open").clicked() {
+                s.match_points(true);
+            }
+        });
     }
     ui.horizontal(|ui| {
         ui.weak("weight");

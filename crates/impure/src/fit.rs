@@ -204,7 +204,7 @@ fn at<'a>(v: &'a mut Value, path: &[Step]) -> Result<&'a mut Value> {
 }
 
 /// As many equations as unknowns. What nothing determines stays 0.
-fn solve(mut m: Vec<Vec<f64>>, mut v: Vec<f64>) -> Vec<f64> {
+pub(crate) fn solve(mut m: Vec<Vec<f64>>, mut v: Vec<f64>) -> Vec<f64> {
     let n = v.len();
     for k in 0..n {
         let Some(best) = (k..n).max_by(|&a, &b| m[a][k].abs().total_cmp(&m[b][k].abs())) else { break };

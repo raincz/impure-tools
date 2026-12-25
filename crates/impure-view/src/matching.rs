@@ -1,5 +1,6 @@
-//! The chosen picture beside the model, and places of the two tied together.
+//! A filter is being edited: the picture beside the model, all other filters as they are, and what this one has to pull at.
 
+use crate::knobs::handles;
 use crate::paint::{self, color_of};
 use crate::state::State;
 use crate::ui::{Shown, model, outline};
@@ -16,23 +17,61 @@ use impure::projection::View;
 const CATCH: f32 = 10.0;
 const PENDING: Color32 = Color32::WHITE;
 
-pub fn show(ui: &mut Ui, s: &mut State) {
+pub fn show(ui: &mut Ui, s: &mut State, kind: &str) {
     if s.matching.picture != s.picture {
         (s.matching.on, s.matching.at) = (Vec::new(), Vec::new());
         s.matching.picture = s.picture;
     }
-    if s.loaded.as_ref().is_none_or(|l| l.model.pictures.is_empty()) {
-        ui.weak("The model has no picture yet.");
+    let points = kind == "links";
+    ui.horizontal_wrapped(|ui| {
+        if !header(ui, s, kind) {
+            return;
+        }
+        match kind {
+            "links" => tools(ui, s),
+            "stretch" => {
+                ui.weak("yellow: the line, pink: where it goes, orange: how far the picture gives way");
+                let what = "The face large, with its neighbours: drag a joint there to where it belongs, and a stretch is made of it";
+                if ui.button("On the unfolded face").on_hover_text(what).clicked() {
+                    s.flat = true;
+                }
+            }
+            "key" => drop(ui.weak("Click the colour in the picture that is to be see-through")),
+            "crop" | "cut" => drop(ui.weak("Drag its corners")),
+            "trim" => drop(ui.weak("Drag its corners; double click on the line for another one, the right button takes one away")),
+            "gradient" => drop(ui.weak("Drag its two ends; how bright it is there is on the left")),
+            _ => drop(ui.weak("Its numbers are on the left")),
+        }
+    });
+    if s.editing().as_deref() != Some(kind) {
         return;
     }
-    ui.horizontal_wrapped(|ui| tools(ui, s));
     let all = ui.available_rect_before_wrap();
     let middle = all.center().x;
     let left = Rect::from_min_max(all.min, pos2(middle - 4.0, all.max.y));
     let right = Rect::from_min_max(pos2(middle + 4.0, all.min.y), all.max);
-    ui.scope_builder(egui::UiBuilder::new().max_rect(left).id_salt("picture"), |ui| picture(ui, s));
-    ui.scope_builder(egui::UiBuilder::new().max_rect(right).id_salt("model"), |ui| on_model(ui, s));
-    tie(s);
+    ui.scope_builder(egui::UiBuilder::new().max_rect(left).id_salt("picture"), |ui| picture(ui, s, kind));
+    ui.scope_builder(
+        egui::UiBuilder::new().max_rect(right).id_salt("model"),
+        |ui| {
+            if points { on_model(ui, s) } else { drop(model(ui, s)) }
+        },
+    );
+    if points {
+        tie(s);
+    }
+}
+
+/// The way back, and what this is. Whether one stays.
+pub fn header(ui: &mut Ui, s: &mut State, kind: &str) -> bool {
+    if ui.button("< Back").on_hover_text("To the whole model (Esc)").clicked() {
+        s.leave();
+        return false;
+    }
+    let name = s.loaded.as_ref().and_then(|l| l.model.pictures.get(s.picture)).map_or("", |p| p.name.as_str());
+    ui.strong(format!("{name}: {}", if kind == "links" { "match points" } else { kind }));
+    ui.separator();
+    true
 }
 
 fn tools(ui: &mut Ui, s: &mut State) {
@@ -48,8 +87,8 @@ fn tools(ui: &mut Ui, s: &mut State) {
     let mut chosen: Vec<String> =
         s.matching.knobs.clone().unwrap_or_else(|| all.iter().filter(|g| g.usual).map(|g| g.name.clone()).collect());
     chosen.retain(|c| all.iter().any(|g| g.name == *c));
-    ui.menu_button("Find ...", |ui| {
-        ui.weak("What a fit may change");
+    ui.menu_button("may change", |ui| {
+        ui.weak("What is changed to put the picture in its place");
         for g in &all {
             let mut on = chosen.contains(&g.name);
             if ui.checkbox(&mut on, &g.name).changed() {
@@ -64,15 +103,15 @@ fn tools(ui: &mut Ui, s: &mut State) {
     });
     let Some(p) = s.loaded.as_ref().and_then(|l| l.model.pictures.get(k)) else { return };
     let (links, size) = (p.links.len(), [p.image.w, p.image.h]);
-    let what = "Changes these numbers until the links are as near to each other as can be";
-    let button = egui::Button::new(format!("Fit {}", chosen.join(", ")));
+    let what = "Moves the whole picture so that all points are as near to each other as can be, by changing these numbers";
+    let button = egui::Button::new(format!("Put it in place ({})", chosen.join(", ")));
     if ui.add_enabled(links > 0 && !chosen.is_empty(), button).on_hover_text(what).clicked() {
         let knobs: Vec<Vec<Step>> = all.iter().filter(|g| chosen.contains(&g.name)).flat_map(|g| g.knobs.iter().cloned()).collect();
         match fit(&s.table, k, &knobs, size) {
             Ok(f) => {
                 s.done();
                 s.edit("fit", |d| d.put_fit(k, &knobs, &f.values));
-                let few = if f.measured < knobs.len() { "; too few links to be sure of all numbers" } else { "" };
+                let few = if f.measured < knobs.len() { "; too few points to be sure of all numbers" } else { "" };
                 s.note = Some(format!("{:.1} pixels apart before, {:.1} now{few}", f.before, f.after));
             }
             Err(e) => s.note = Some(e.to_string()),
@@ -82,12 +121,13 @@ fn tools(ui: &mut Ui, s: &mut State) {
     let there = filters.iter().position(|f| f.get("kind").and_then(|k| k.as_str()) == Some("links"));
     let off = there.is_some_and(|n| filters[n].get("off").and_then(|o| o.as_bool()).unwrap_or(false));
     let mut on = there.is_some() && !off;
-    let what = "Bends the picture until all links meet. Fit first: what is left then is what the picture has in the wrong place";
-    if ui.checkbox(&mut on, "Stretch to links").on_hover_text(what).changed() {
+    let what = "Bends the picture until all points meet. Put it in place first: what is left then is what it has in the wrong place. The same as the \
+                filter being on";
+    if ui.checkbox(&mut on, "Bend it to the points").on_hover_text(what).changed() {
         s.done();
         s.edit("stretch to links", |d| match there {
             Some(n) => d.put(&path!["picture", k, "filters", n], "off", !on),
-            None => d.add_filter(k, "{ kind = \"links\", reach = 20 }").map(|_| ()),
+            None => d.add_filter(k, "{ kind = \"links\", reach = 0 }").map(|_| ()),
         });
     }
     ui.separator();
@@ -96,8 +136,11 @@ fn tools(ui: &mut Ui, s: &mut State) {
         let far: Vec<(usize, f32)> = distances(&l.model, k).into_iter().enumerate().filter_map(|(i, d)| Some((i, d?))).collect();
         if let Some(worst) = far.iter().max_by(|a, b| a.1.total_cmp(&b.1)) {
             let mean = far.iter().map(|f| f.1).sum::<f32>() / far.len() as f32;
-            ui.label(format!("{links} links, {mean:.1} pixels apart, number {} most: {:.1}", worst.0 + 1, worst.1));
+            ui.label(format!("{links} points, {mean:.1} pixels apart, number {} most: {:.1}", worst.0 + 1, worst.1));
         }
+    }
+    if links == 0 && s.matching.on.is_empty() && s.matching.at.is_empty() {
+        ui.colored_label(PENDING, "Click a place in the picture, and the same place on the model");
     }
     let m = &s.matching;
     if m.on.len() + m.at.len() > 0 {
@@ -177,16 +220,17 @@ fn end_of(k: usize, link: usize, key: &str, line: bool, end: usize) -> [Vec<Step
     })
 }
 
-fn picture(ui: &mut Ui, s: &mut State) {
+fn picture(ui: &mut Ui, s: &mut State, kind: &str) {
     let k = s.picture;
-    let Some(id) = paint::matched(ui.ctx(), s) else { return };
+    let Some(id) = (if kind == "links" { paint::still(ui.ctx(), s) } else { paint::matched(ui.ctx(), s) }) else { return };
     let (rect, r) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
     let Some(l) = &s.loaded else { return };
     let (p, tall) = (&l.model.pictures[k], l.model.tall);
     let (w, h) = (p.image.w as f32, p.image.h as f32);
+    let filters = if kind == "links" { p.filters.without_links() } else { p.filters.clone() };
     // What there is of it, with a little around.
     let there = (0..p.image.px.len()).filter(|&i| p.image.px[i][3] > 0).map(|i| Vec2::new((i % p.image.w) as f32, (i / p.image.w) as f32));
-    let there = there.map(|q| p.filters.forth(None, q + 0.5, w));
+    let there = there.map(|q| filters.forth(None, q + 0.5, w));
     let (least, most) = there.fold((Vec2::splat(f32::MAX), Vec2::splat(f32::MIN)), |(a, b), q| (a.min(q), b.max(q)));
     let (least, most) = if least.x > most.x { (Vec2::ZERO, Vec2::new(w, h)) } else { (least - 6.0, most + 6.0) };
     let (size, center) = (most - least, (least + most) / 2.0);
@@ -219,12 +263,36 @@ fn picture(ui: &mut Ui, s: &mut State) {
         }
     }
 
-    let file = |at: Pos2| p.filters.back(None, back(at), w);
+    let file = |at: Pos2| filters.back(None, back(at), w);
+    if kind != "links" {
+        // What is below the mouse, also on the model.
+        let below = r.hover_pos().map(&back).and_then(|q| l.checks.as_ref()?.1.hits.get(q.x.floor() as i32, q.y.floor() as i32));
+        let clicked = r.clicked().then(|| r.interact_pointer_pos()).flatten().map(file);
+        let there = |q: &Vec2| q.x >= 0.0 && q.y >= 0.0 && q.x < w && q.y < h;
+        let color = clicked.filter(there).map(|q| p.image.get(q.x as usize, q.y as usize)).filter(|c| kind == "key" && c[3] > 0);
+        s.pointing = below.map(|h| (h.face, h.on)).or(s.pointing);
+        if let (Some(c), Some(n)) = (color, s.filter) {
+            s.done();
+            s.edit("key", |d| (0..3).try_for_each(|i| d.set_number(&path!["picture", k, "filters", n, "color", i], c[i].into())));
+        }
+        let glam = |p: egui::Vec2| Vec2::new(p.x, p.y);
+        handles(
+            ui,
+            &painter,
+            s,
+            |p| screen(glam(p)),
+            |at| {
+                let p = back(at);
+                vec2(p.x, p.y)
+            },
+        );
+        return;
+    }
     let far = distances(&l.model, k);
     let (mut gone, mut moved) = (None, None);
     for (i, link) in p.links.iter().enumerate() {
         let color = color_of(i);
-        let drawn: Vec<Pos2> = link.at.iter().map(|&a| screen(p.filters.forth(None, a, w))).collect();
+        let drawn: Vec<Pos2> = link.at.iter().map(|&a| screen(filters.forth(None, a, w))).collect();
         let on = |on: &Vec2| p.view.place(l.model.faces[link.face].at(*on), link.face, *on).map(|q| screen(q.truncate()));
         let model: Vec<Option<Pos2>> = link.on.iter().map(on).collect();
         let line = drawn.len() == 2;
@@ -249,7 +317,7 @@ fn picture(ui: &mut Ui, s: &mut State) {
             gone = gone.or(away.then_some(i));
         }
     }
-    let pending: Vec<Pos2> = s.matching.at.iter().map(|&a| screen(p.filters.forth(None, a, w))).collect();
+    let pending: Vec<Pos2> = s.matching.at.iter().map(|&a| screen(filters.forth(None, a, w))).collect();
     for &at in &pending {
         painter.circle_stroke(at, 6.0, Stroke::new(2.0, PENDING));
     }

@@ -1,7 +1,7 @@
 //! Choosing a picture for the model, and where it begins: near enough to be seen, for links and a fit to put it right.
 
 use crate::floating::{Plane, side_of};
-use crate::state::{Large, Loaded, Orbit, State};
+use crate::state::{Loaded, Orbit, State};
 use eframe::egui::{self, Color32, ColorImage, RichText, TextureHandle, TextureOptions, vec2};
 use impure::glam::{Quat, Vec2, Vec3};
 use impure::image::Image;
@@ -230,10 +230,13 @@ pub fn put(s: &mut State, file: &Path, image: &Image, drawn: Drawn) {
     s.edit("add picture", |d| d.add_picture(&format!("{said}file = {path:?}\n{how}")).map(|_| ()));
     if s.loaded.as_ref().is_some_and(|l| l.model.pictures.len() > last) {
         (s.picture, s.filter) = (last, None);
-        s.large = if matches!(drawn, Drawn::Face | Drawn::Plane) { Large::Model } else { Large::Match };
+        s.flat = false;
         s.float = true;
-        if drawn == Drawn::Plane {
-            crate::floating::step_back(s);
+        match drawn {
+            Drawn::Plane => crate::floating::step_back(s),
+            Drawn::Face => {}
+            // Where these were drawn from is only a guess, and points say it better.
+            _ => s.match_points(true),
         }
     }
 }

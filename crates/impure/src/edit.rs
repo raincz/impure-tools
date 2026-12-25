@@ -103,6 +103,13 @@ impl Document {
         self.add_to(picture, "links", link)
     }
 
+    /// All of them.
+    pub fn clear_links(&mut self, picture: usize) -> Result<()> {
+        let table = self.item(&path!["picture", picture])?.as_table_like_mut().ok_or("the picture is no table")?;
+        table.remove("links");
+        Ok(())
+    }
+
     pub fn remove_link(&mut self, picture: usize, n: usize) -> Result<()> {
         let all = self.list(picture, "links")?;
         if n >= all.len() {

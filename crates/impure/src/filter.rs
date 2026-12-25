@@ -4,7 +4,7 @@
 
 use crate::Result;
 use crate::image::{Image, Rgba};
-use glam::{Vec2, vec2};
+use glam::{DVec2, Vec2, vec2};
 use serde::Deserialize;
 
 /// As it is written in a model.
@@ -49,13 +49,16 @@ pub enum Filter {
     /// Turned over, left and right.
     Mirror {},
     Stretch(Stretch),
-    /// Brings what the picture's links tie together to the same place, all at once. `reach`: so far beside a link its pull is half as strong.
+    /// Brings what the picture's links tie together to the same place, all at once, and what lies between evenly with it, like a sheet that is
+    /// held there. `reach`: only so many pixels around the links, and fading over as many again; 0 is the whole picture.
     Links {
-        #[serde(default = "reach")]
+        #[serde(default)]
         reach: f32,
         /// Known when the model is put together.
         #[serde(skip)]
         pulls: Vec<Pull>,
+        #[serde(skip)]
+        sheet: Sheet,
     },
     /// Red, green and blue times this.
     Gain {
@@ -107,30 +110,106 @@ pub struct Pull {
 }
 
 impl Pull {
-    /// For a place after the filter: how far it is from this one, and the way back that holds there.
-    fn at(&self, p: Vec2) -> (f32, Vec2) {
-        let (Some(&a), Some(&b)) = (self.to.first(), self.to.last()) else { return (f32::MAX, Vec2::ZERO) };
+    /// How far away it is, after the filter.
+    fn far(&self, p: Vec2) -> f32 {
+        let (Some(&a), Some(&b)) = (self.to.first(), self.to.last()) else { return f32::MAX };
         let along = b - a;
         let t = if along == Vec2::ZERO { 0.0 } else { ((p - a).dot(along) / along.length_squared()).clamp(0.0, 1.0) };
-        let near = a + along * t;
-        let from = self.from[0].lerp(self.from[self.from.len() - 1], t);
-        (p.distance_squared(near), from - near)
+        p.distance(a + along * t)
     }
 }
 
-/// Where a place after the filter was before it. On a link exactly what that says, between them something in between, and far off nothing.
-fn pulled(pulls: &[Pull], reach: f32, p: Vec2) -> Vec2 {
-    let (mut way, mut all) = (Vec2::ZERO, 1.0 / (reach * reach));
-    for (far, back) in pulls.iter().map(|l| l.at(p)) {
-        let weight = 1.0 / (far + 1e-6);
-        way += back * weight;
-        all += weight;
-    }
-    p + way / all
+/// A thin sheet that is held at some places and bends as little as it can between them: for a place after the filter the way back to where it
+/// was before. One link moves all of it alike, two or more in a line stretch it along that, three turn and shear it; only more bend it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Sheet {
+    /// Where it is held, and how strongly each place bends it.
+    held: Vec<(DVec2, DVec2)>,
+    /// Around this place, and along up to two directions: how the whole of it moves.
+    middle: DVec2,
+    ways: Vec<DVec2>,
+    even: Vec<DVec2>,
 }
 
-fn reach() -> f32 {
-    20.0
+impl Sheet {
+    fn new(pulls: &[Pull]) -> Sheet {
+        // A line is held at several places.
+        let mut held: Vec<(DVec2, DVec2)> = Vec::new();
+        for l in pulls {
+            let steps = if l.to.len() > 1 { 4 } else { 0 };
+            for i in 0..=steps {
+                let t = i as f32 / steps.max(1) as f32;
+                let of = |p: &[Vec2]| p[0].lerp(p[p.len() - 1], t).as_dvec2();
+                let (from, to) = (of(&l.from), of(&l.to));
+                // Two at the same place cannot both be right; the first one is.
+                if held.iter().all(|h| h.0.distance(to) > 0.05) {
+                    held.push((to, from - to));
+                }
+            }
+        }
+        if held.is_empty() {
+            return Sheet::default();
+        }
+        let n = held.len();
+        let middle = held.iter().map(|h| h.0).sum::<DVec2>() / n as f64;
+        // The direction in which they lie furthest apart, and the one across it, if they do not lie in one line.
+        let far = held.iter().map(|h| h.0 - middle).max_by(|a, b| a.length_squared().total_cmp(&b.length_squared())).unwrap_or_default();
+        let mut ways = Vec::new();
+        if far.length() > 0.5 {
+            let along = far.normalize();
+            ways.push(along);
+            let across = held.iter().map(|h| (h.0 - middle).perp_dot(along).abs()).fold(0.0, f64::max);
+            if across > 0.02 * far.length() && across > 0.5 {
+                ways.push(along.perp());
+            }
+        }
+        let k = ways.len() + 1;
+        let row = |p: DVec2| std::iter::once(1.0).chain(ways.iter().map(move |w| (p - middle).dot(*w)));
+        let mut m = vec![vec![0.0; n + k]; n + k];
+        for i in 0..n {
+            for j in 0..n {
+                m[i][j] = bend(held[i].0.distance_squared(held[j].0));
+            }
+            for (j, v) in row(held[i].0).enumerate() {
+                (m[i][n + j], m[n + j][i]) = (v, v);
+            }
+        }
+        let [x, y] = [|v: DVec2| v.x, |v: DVec2| v.y].map(|part| {
+            let v = held.iter().map(|h| part(h.1)).chain(std::iter::repeat_n(0.0, k)).collect();
+            crate::fit::solve(m.clone(), v)
+        });
+        let at = |i: usize| DVec2::new(x[i], y[i]);
+        let strong = (0..n).map(|i| (held[i].0, at(i))).collect();
+        Sheet { held: strong, middle, even: (n..n + k).map(at).collect(), ways }
+    }
+
+    fn way(&self, p: Vec2) -> Vec2 {
+        let p = p.as_dvec2();
+        let bent = self.held.iter().map(|(at, strong)| *strong * bend(p.distance_squared(*at))).sum::<DVec2>();
+        let ways = std::iter::once(1.0).chain(self.ways.iter().map(|w| (p - self.middle).dot(*w)));
+        let even = self.even.iter().zip(ways).map(|(e, v)| *e * v).sum::<DVec2>();
+        (bent + even).as_vec2()
+    }
+}
+
+/// What a thin sheet does at this distance (squared) from where one pushes it.
+fn bend(far: f64) -> f64 {
+    if far < 1e-12 { 0.0 } else { far * far.ln() }
+}
+
+/// Where a place after the filter was before it.
+fn pulled(pulls: &[Pull], sheet: &Sheet, reach: f32, p: Vec2) -> Vec2 {
+    if pulls.is_empty() {
+        return p;
+    }
+    let left = if reach > 0.0 {
+        let far = pulls.iter().map(|l| l.far(p)).fold(f32::MAX, f32::min);
+        let t = (2.0 - far / reach).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    } else {
+        1.0
+    };
+    if left == 0.0 { p } else { p + sheet.way(p) * left }
 }
 
 fn even() -> f32 {
@@ -220,7 +299,7 @@ impl Filter {
                 Ok(())
             }
             Filter::Trim { line } if line.len() < 2 || line.first() == line.last() => Err("the line of a trim needs two ends".into()),
-            Filter::Links { reach, .. } => positive(&[*reach], "reach"),
+            Filter::Links { reach, .. } if *reach < 0.0 || !reach.is_finite() => Err("reach cannot be less than 0".into()),
             Filter::Gain { color } => positive(color, "gain"),
             Filter::Gamma { value } => positive(&[*value], "gamma"),
             Filter::Gradient { gain, curve, .. } => positive(gain, "gain").and(positive(&[*curve], "curve")),
@@ -279,8 +358,9 @@ impl Chain {
                 to: to.iter().map(|&p| after.back(None, p, wide)).collect(),
             });
             let new = new.collect();
-            if let Filter::Links { pulls, .. } = &mut self.filters[n].0 {
+            if let Filter::Links { pulls, sheet, .. } = &mut self.filters[n].0 {
                 *pulls = new;
+                *sheet = Sheet::new(pulls);
             }
         }
     }
@@ -356,7 +436,7 @@ fn step_back(f: &Filter, p: Vec2, wide: f32) -> Vec2 {
     match f {
         Filter::Mirror {} => vec2(wide - p.x, p.y),
         Filter::Stretch(s) => s.back(p),
-        Filter::Links { reach, pulls } => pulled(pulls, *reach, p),
+        Filter::Links { reach, pulls, sheet } => pulled(pulls, sheet, *reach, p),
         _ => p,
     }
 }
@@ -365,15 +445,25 @@ fn step_forth(f: &Filter, p: Vec2, wide: f32) -> Vec2 {
     match f {
         Filter::Mirror {} => vec2(wide - p.x, p.y),
         Filter::Stretch(s) => s.forth(p),
-        // There is no formula for this way round: look for the place that comes from here.
-        Filter::Links { reach, pulls } => {
+        // There is no formula for this way round: look for the place that comes from here, along the slopes.
+        Filter::Links { reach, pulls, sheet } => {
+            let from = |q: Vec2| pulled(pulls, sheet, *reach, q);
             let mut to = p;
-            for _ in 0..60 {
-                let off = p - pulled(pulls, *reach, to);
-                to += off * 0.7;
-                if off.length_squared() < 1e-8 {
+            for _ in 0..40 {
+                let off = p - from(to);
+                if off.length_squared() < 1e-7 {
                     break;
                 }
+                let (x, y) = (from(to + Vec2::X * 0.5) - from(to - Vec2::X * 0.5), from(to + Vec2::Y * 0.5) - from(to - Vec2::Y * 0.5));
+                let area = x.perp_dot(y);
+                let step = if area.abs() > 1e-3 { vec2(off.perp_dot(y), x.perp_dot(off)) / area } else { off };
+                // Not further than it can be right.
+                let step = step.clamp_length_max(4.0 * off.length().max(1.0));
+                let mut part = 1.0;
+                while part > 0.05 && (p - from(to + step * part)).length_squared() >= off.length_squared() {
+                    part *= 0.5;
+                }
+                to += step * part;
             }
             to
         }
@@ -472,6 +562,28 @@ mod tests {
         assert!(middle.distance(vec2(40.0, 30.0)) < 0.01, "along the line as well: {middle}");
         let far = c.back(None, vec2(1000.0, 1000.0), 100.0);
         assert!(far.distance(vec2(-900.0, 1000.0)) < 0.1, "{far}");
+    }
+
+    #[test]
+    fn what_is_held_at_its_corners_is_even_between_them() {
+        let mut c = chain(r#"{ kind = "links" }"#);
+        // Four corners of something 40 x 30 brought to those of a square of 52: all of it is only stretched.
+        let from = [vec2(5.0, 5.0), vec2(45.0, 5.0), vec2(45.0, 35.0), vec2(5.0, 35.0)];
+        let to = [vec2(0.0, 0.0), vec2(52.0, 0.0), vec2(52.0, 52.0), vec2(0.0, 52.0)];
+        let links: Vec<_> = from.iter().zip(to).map(|(f, t)| (vec![*f], vec![t])).collect();
+        c.link(&links, 60.0);
+        for (x, y) in [(26.0, 0.0), (26.0, 26.0), (13.0, 39.0), (52.0, 20.0), (60.0, 60.0)] {
+            let right = vec2(5.0 + x / 52.0 * 40.0, 5.0 + y / 52.0 * 30.0);
+            assert!(c.back(None, vec2(x, y), 60.0).distance(right) < 0.01, "{x} {y}: {}", c.back(None, vec2(x, y), 60.0));
+            assert!(c.forth(None, right, 60.0).distance(vec2(x, y)) < 0.02, "and back: {}", c.forth(None, right, 60.0));
+        }
+        // One moves all alike, and two stretch along the way between them.
+        c.link(&links[..1], 60.0);
+        assert!(c.back(None, vec2(30.0, 40.0), 60.0).distance(vec2(35.0, 45.0)) < 1e-3);
+        c.link(&links[..2], 60.0);
+        assert!(c.back(None, vec2(26.0, 40.0), 60.0).distance(vec2(25.0, 45.0)) < 0.01, "{}", c.back(None, vec2(26.0, 40.0), 60.0));
+        c.link(&[], 60.0);
+        assert_eq!(c.back(None, vec2(7.0, 8.0), 60.0), vec2(7.0, 8.0));
     }
 
     #[test]

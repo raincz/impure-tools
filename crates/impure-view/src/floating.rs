@@ -97,6 +97,9 @@ fn extent(m: &Model) -> (Vec3, f32) {
     ((least + most) / 2.0, least.distance(most).max(1e-3))
 }
 
+const POINTS: &str = "Say of places on the model where they are in the picture: to put it in its place, and to bend it where it is not drawn like \
+                      the shape. This is a filter, and stays in the list";
+
 const SIDES: [(&str, f32, f32); 6] =
     [("Front", 0.0, 0.0), ("Right", 90.0, 0.0), ("Back", 180.0, 0.0), ("Left", -90.0, 0.0), ("Above", 0.0, 90.0), ("Below", 0.0, -90.0)];
 
@@ -112,6 +115,10 @@ pub fn tools(ui: &mut Ui, s: &mut State) {
         let Some(plane) = Plane::of(s) else {
             let what = "The picture then floats beside the model, before the side you look at, and its pixels go straight from there onto whatever they \
                         meet. This takes the place of the way it is projected now";
+            if ui.button("Match points").on_hover_text(POINTS).clicked() {
+                s.match_points(false);
+                return;
+            }
             if ui.button("Let it float").on_hover_text(what).clicked() {
                 let [turn, tilt] = side_of(yaw, pitch);
                 let Some(l) = &s.loaded else { return };
@@ -148,6 +155,9 @@ pub fn tools(ui: &mut Ui, s: &mut State) {
         }
         if ui.button("Look from there").on_hover_text("Turns the model so that one sees it as the picture does").clicked() {
             (s.orbit.yaw, s.orbit.pitch, s.orbit.to) = (plane.turn, plane.tilt.clamp(-89.0, 89.0), middle);
+        }
+        if ui.button("Match points").on_hover_text(POINTS).clicked() {
+            s.match_points(false);
         }
     });
 }

@@ -6,7 +6,9 @@ Not settled yet; it will change as more is built with it.
 
 A new model: give the viewer the name of a file that does not exist yet, and choose a shape. *Add picture* takes one from the folder of the pictures, or drop a file on the window; it then floats beside the model, before the side you look at, and is drawn from there onto all it meets. More shapes are under *Shape*. A picture is taken out again with the x beside it, and its file stays. Nothing is written before it is saved.
 
-**Moving a picture.** *Model* shows the chosen picture floating, with thin lines from it to where its pixels land. Yellow slides it, orange pushes it nearer or pulls it away, green turns it around the model and tilts it, blue turns it in itself, pink makes it larger. Right angles and halves of them catch. Above the model are buttons for the six sides, and to put it where you look from. A picture that is projected in another way can be made to float with *Let it float*. This is the way for art without perspective; where a game draws in perspective, one of the other projections fits better, found by [links](#links).
+**Changing a filter.** Click it in the list. Its picture is then shown large beside the model, all other filters as they are, with what this one has to pull at. *Back* or Esc leads to the whole model again.
+
+**Moving a picture.** The chosen picture is shown floating, with thin lines from it to where its pixels land. Yellow slides it, orange pushes it nearer or pulls it away, green turns it around the model and tilts it, blue turns it in itself, pink makes it larger. Right angles and halves of them catch. Above the model are buttons for the six sides, and to put it where you look from. A picture that is projected in another way can be made to float with *Let it float*. This is the way for art without perspective; where a game draws in perspective, one of the other projections fits better, found by [links](#links).
 
 A picture is never tied to a face. It lands on what is before it, unless `shows` says which faces it may be on.
 
@@ -74,10 +76,10 @@ Projections:
 
 "This place on the model is that one in the picture", as a point or as a line with two ends. `on` is on the face's texture, from 0 to 1 from the upper left corner, `at` in the picture's file in pixels, whatever its filters do. By themselves links change nothing. They are for two things, best in this order:
 
-1. **To find where the picture was drawn from.** *Fit* in the viewer, or `impure fit MODEL PICTURE`, changes numbers until the links are as near to each other as can be. When the game's law is known (`steps`) that is only `at`, and two or three points will do. For a `camera` it takes four or more, not all on one flat face. Other numbers can be asked for, among them the sizes of a shape. Of a line only how far the model's lies beside the drawn one counts, not where on it its ends are. What remains is said for each link: one that is far off is a wrong click, or the shape is wrong.
+1. **To find where the picture was drawn from.** *Put it in place* in the viewer, or `impure fit MODEL PICTURE`, changes numbers until the links are as near to each other as can be. When the game's law is known (`steps`) that is only `at`, and two or three points will do. For a `camera` it takes four or more, not all on one flat face. Other numbers can be asked for, among them the sizes of a shape. Of a line only how far the model's lies beside the drawn one counts, not where on it its ends are. What remains is said for each link: one that is far off is a wrong click, or the shape is wrong.
 2. **To bend the picture** where it is not drawn as the shape is. The filter `links` brings each to where the model has it, all at once.
 
-In the viewer choose a picture and turn to *Match*: it stands beside the model. Click a place in one and the same in the other. Corners of the model catch the mouse.
+In the viewer both are one thing, the filter *match points*: add it, or press *Match points* above the model. The picture lies flat beside the model. Click a place in one and the same in the other; corners of the model catch the mouse. The model shows at once what comes of it, unless the filter is off. *Put it in place* is the fit. Taking the filter out takes its points with it.
 
 ### Pictures that are made
 
@@ -108,8 +110,8 @@ They work from the first to the last, each on what the one before made, and plac
 | `trim` | `line = [[x, y], ...]`, with as many corners as one likes, going on straight beyond its ends. What is to the right hand of who goes along it is taken away: what is right of it, if it goes up |
 | `mirror` | turned over, left and right |
 | `stretch` | see below |
-| `links` | brings what the picture's [links](#links) tie together to the same place. `reach`: so many pixels beside a link its pull is half as strong (20). Links that are close and pull in different ways can fold the picture over; nothing prevents that yet |
-| `gain` | `color = [r, g, b]`: colours times this. *Match* in the viewer adds one that makes the picture as bright as the first one of the chosen face |
+| `links` | *match points* in the viewer: brings what the picture's [links](#links) tie together to the same place, and what lies between evenly with it, like a thin sheet held there. One point moves all of it, two stretch it along the way between them, three turn and shear it, more bend it. `reach`: only so many pixels around them, fading over as many again; 0 is the whole picture. Links that are close and pull in different ways can fold the picture over; nothing prevents that yet |
+| `gain` | `color = [r, g, b]`: colours times this. *Match brightness* in the viewer adds one that makes the picture as bright as the first one of the chosen face |
 | `gamma` | `value`: above 1 brighter in the middle, below 1 darker |
 | `gradient` | `from`, `to`: two places; `gain = [a, b]`: brightness there, changing between them; `curve`: 1 evenly, above 1 most of it near the second place, below 1 near the first |
 | `key` | `color`, `near`: see-through where it is of this colour, or so near to it |
@@ -141,7 +143,7 @@ To make one, export, paint in the texture, and let the tool take out what you ch
 
 ### Two pictures that do not agree
 
-Two pictures of one thing may have the same stones in different sizes. Where faces from both meet, the joints then do not go on around the corner. In the viewer choose one of the faces and turn from *Model* to *Face*: it is shown large, with its neighbours folded flat around it. Drag a joint to where it belongs, on the face or on a neighbour. That adds a `stretch` to the picture it is from, whose line lies across the drag. Its handles are then drawn in the picture on the left: the ends of the line, where it goes, and how far the picture gives way.
+Two pictures of one thing may have the same stones in different sizes. Where faces from both meet, the joints then do not go on around the corner. In the viewer choose one of the faces and press *Unfold*: it is shown large, with its neighbours folded flat around it. Drag a joint to where it belongs, on the face or on a neighbour. That adds a `stretch` to the picture it is from, whose line lies across the drag. Click it in the list of filters, and its handles are drawn in the picture: the ends of the line, where it goes, and how far the picture gives way.
 
 `impure unfold MODEL FACE OUT.png` gives the same view as a picture.
 

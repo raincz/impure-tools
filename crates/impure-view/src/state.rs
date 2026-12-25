@@ -35,16 +35,6 @@ pub enum Side {
     OthersDifference,
 }
 
-/// What is large in the middle.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Large {
-    Model,
-    /// The chosen face with its neighbours, to drag what is drawn in the wrong place.
-    Face,
-    /// The chosen picture beside the model, to tie places of the two together.
-    Match,
-}
-
 /// What goes on while places are tied together.
 #[derive(Default)]
 pub struct Matching {
@@ -149,7 +139,7 @@ pub struct State {
     pub version: usize,
     pub picture: usize,
     pub face: usize,
-    /// The chosen filter of the chosen picture.
+    /// The filter of the chosen picture that is being edited, which then has the middle for itself.
     pub filter: Option<usize>,
     pub colors: Colors,
     pub seams: bool,
@@ -157,7 +147,8 @@ pub struct State {
     /// Textures with their neighbours folded flat around them.
     pub unfold: bool,
     pub side: Side,
-    pub large: Large,
+    /// The chosen face large and unfolded, with its neighbours, to drag what is drawn in the wrong place.
+    pub flat: bool,
     pub orbit: Orbit,
     /// Of the large face: how many times as large as fits, and how far moved.
     pub zoom: f32,
@@ -208,7 +199,7 @@ impl State {
             edges: true,
             unfold: false,
             side: Side::Picture,
-            large: Large::Model,
+            flat: false,
             orbit: Orbit { yaw: 0.0, pitch: 0.0, away: 1.0, to: Vec3::ZERO },
             zoom: 1.0,
             shift: [0.0; 2],
@@ -424,6 +415,30 @@ impl State {
     /// Forget what was changed here.
     pub fn take_file(&mut self) {
         self.read();
+    }
+
+    /// What kind of filter is being edited.
+    pub fn editing(&self) -> Option<String> {
+        let f = self.table.get("picture")?.get(self.picture)?.get("filters")?.get(self.filter?)?;
+        f.get("kind")?.as_str().map(String::from)
+    }
+
+    /// Back to the whole model.
+    pub fn leave(&mut self) {
+        (self.filter, self.flat, self.drag) = (None, false, None);
+    }
+
+    /// To the points of the chosen picture, with a filter for them if there is none. `off`: which is not to bend it yet.
+    pub fn match_points(&mut self, off: bool) {
+        let k = self.picture;
+        let all = self.table.get("picture").and_then(|p| p.get(k)?.get("filters")?.as_array()).cloned().unwrap_or_default();
+        let there = all.iter().position(|f| f.get("kind").and_then(|k| k.as_str()) == Some("links"));
+        if there.is_none() {
+            let text = if off { "{ kind = \"links\", reach = 0, off = true }" } else { "{ kind = \"links\", reach = 0 }" };
+            self.done();
+            self.edit("match points", |d| d.add_filter(k, text).map(|_| ()));
+        }
+        (self.filter, self.flat) = (there.or(self.filters(k).checked_sub(1)), false);
     }
 
     pub fn filters(&self, picture: usize) -> usize {

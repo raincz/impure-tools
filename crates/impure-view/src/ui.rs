@@ -2,7 +2,7 @@
 
 use crate::knobs;
 use crate::paint::{self, color_of};
-use crate::state::{Colors, Drag, Large, Side, State};
+use crate::state::{Colors, Drag, Side, State};
 use crate::{adding, floating};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
 use impure::align::drag;
@@ -23,19 +23,22 @@ pub fn show(ui: &mut Ui, s: &mut State) {
     egui::Panel::bottom("bottom").exact_size(24.0).show(ui, |ui| bottom(ui, s));
     if s.loaded.is_some() {
         let width = ui.available_width();
-        if s.large == Large::Match {
-            // The picture is in the middle then, and both need all the room there is.
-            egui::Panel::left("matching").default_size(width * 0.2).show(ui, |ui| pictures(ui, s));
+        if s.filter.is_some() || s.flat {
+            // The picture is in the middle then, and needs all the room there is.
+            egui::Panel::left("editing").default_size(width * 0.2).show(ui, |ui| pictures(ui, s));
         } else {
             egui::Panel::left("pictures").default_size(width * 0.32).show(ui, |ui| pictures(ui, s));
             egui::Panel::right("textures").default_size(width * 0.27).show(ui, |ui| textures(ui, s));
         }
     }
-    egui::CentralPanel::default().show(ui, |ui| match s.large {
-        _ if s.loaded.is_none() => begin(ui, s),
-        Large::Face => face(ui, s),
-        Large::Match => crate::matching::show(ui, s),
-        Large::Model => {
+    egui::CentralPanel::default().show(ui, |ui| {
+        if s.loaded.is_none() {
+            begin(ui, s);
+        } else if s.flat {
+            unfolded(ui, s);
+        } else if let Some(kind) = s.editing() {
+            crate::matching::show(ui, s, &kind);
+        } else {
             floating::tools(ui, s);
             let shown = model(ui, s);
             floating::show(ui, s, shown);
@@ -57,6 +60,9 @@ fn keys(ctx: &egui::Context, s: &mut State) {
     }
     if pressed(Modifiers::COMMAND, Key::Z) {
         s.undo(false);
+    }
+    if (s.filter.is_some() || s.flat) && !ctx.text_edit_focused() && pressed(Modifiers::NONE, Key::Escape) {
+        s.leave();
     }
     if pressed(Modifiers::COMMAND, Key::S) {
         s.save(false);
@@ -98,13 +104,6 @@ fn top(ui: &mut Ui, s: &mut State) {
         if changed {
             ui.colored_label(WARNING, "not saved");
         }
-        ui.separator();
-        ui.selectable_value(&mut s.large, Large::Model, "Model");
-        ui.selectable_value(&mut s.large, Large::Match, "Match").on_hover_text(
-            "The chosen picture beside the model: tie places of the two together, to find where it was drawn from, or to stretch it",
-        );
-        ui.selectable_value(&mut s.large, Large::Face, "Face")
-            .on_hover_text("The chosen face with its neighbours, to drag what does not fit");
         ui.separator();
         for (c, name) in [(Colors::Texture, "Texture"), (Colors::Source, "Source"), (Colors::Density, "Density")] {
             ui.selectable_value(&mut s.colors, c, name);
@@ -164,12 +163,13 @@ fn top(ui: &mut Ui, s: &mut State) {
 /// What the mouse is on.
 fn bottom(ui: &mut Ui, s: &State) {
     let Some((l, (face, on))) = s.loaded.as_ref().zip(s.pointed) else {
-        ui.weak(if s.large == Large::Match {
-            "Click a place in the picture and the same one on the model. Drag either end; the right button takes a link away. Corners catch the mouse."
-        } else if s.large == Large::Face {
-            "Drag a joint, or whatever is drawn in the wrong place, to where it belongs. Right button to move, wheel to come nearer."
-        } else {
-            "Point at a place to see where it is from. Model: drag to turn, right button to move, wheel to come nearer."
+        ui.weak(match s.editing().as_deref() {
+            _ if s.flat => "Drag a joint, or whatever is drawn in the wrong place, to where it belongs. Right button to move, wheel to come nearer.",
+            Some("links") => {
+                "Click a place in the picture and the same one on the model. Drag either end; the right button takes a point away. Corners catch the mouse."
+            }
+            Some(_) => "Wheel to come nearer, right button to move. Esc goes back to the whole model.",
+            None => "Point at a place to see where it is from. Model: drag to turn, right button to move, wheel to come nearer.",
         });
         return;
     };
@@ -236,7 +236,7 @@ fn pictures(ui: &mut Ui, s: &mut State) {
         ui.weak("The model has no picture yet.");
         return;
     }
-    if s.large == Large::Match {
+    if s.filter.is_some() || s.flat {
         if s.picture != before {
             s.filter = None;
         }
@@ -267,10 +267,8 @@ fn pictures(ui: &mut Ui, s: &mut State) {
     let p = &l.model.pictures[n];
     // What there is to see: the picture, and the model in it, with a little around.
     let (w, h) = (p.image.w, p.image.h);
-    // With a filter in hand, the picture itself, as large as can be.
-    let (near, more) = if s.filter.is_some() { (true, 14) } else { (false, 4) };
-    let there =
-        |i: usize| if side == Side::File { p.image.px[i][3] > 0 } else { own.picture.px[i][3] > 0 || !near && own.hits.px[i].is_some() };
+    let more = 4;
+    let there = |i: usize| if side == Side::File { p.image.px[i][3] > 0 } else { own.picture.px[i][3] > 0 || own.hits.px[i].is_some() };
     let (mut least, mut most) = ([w, h], [0, 0]);
     for (x, y) in (0..w * h).filter(|&i| there(i)).map(|i| (i % w, i / w)) {
         least = [least[0].min(x), least[1].min(y)];
@@ -325,13 +323,6 @@ fn pictures(ui: &mut Ui, s: &mut State) {
         }
     });
     ui.separator();
-    if side != Side::File {
-        let screen = |at: egui::Vec2| rect.min + vec2(at.x - least[0], (at.y - least[1]) * tall) * scale;
-        let back = |at: Pos2| vec2((at.x - rect.min.x) / scale + least[0], (at.y - rect.min.y) / scale / tall + least[1]);
-        // They may reach beyond the picture a little.
-        let painter = ui.painter().clone().with_clip_rect(rect.expand(8.0));
-        knobs::handles(ui, &painter, s, screen, back);
-    }
     egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| knobs::picture(ui, s));
 }
 
@@ -366,6 +357,10 @@ fn textures(ui: &mut Ui, s: &mut State) {
         knobs::same(ui, s);
         knobs::add_made(ui, s);
     });
+    let what = "Large, with its neighbours folded flat around it: do lines go on across the edges? And if not, drag them";
+    if ui.button("Unfold").on_hover_text(what).clicked() {
+        s.flat = true;
+    }
     knobs::shape(ui, s);
     ui.separator();
     let faces = s.loaded.as_ref().map_or(0, |l| l.model.faces.len());
@@ -452,6 +447,20 @@ fn texture(ui: &mut Ui, s: &mut State, n: usize) {
     if let Some((_, on)) = s.pointed.filter(|p| p.0 == n) {
         cross(&ui.painter_at(whole), rect.min + vec2(on.x, on.y) * scale);
     }
+}
+
+/// The same, with the way back above it.
+fn unfolded(ui: &mut Ui, s: &mut State) {
+    ui.horizontal(|ui| {
+        if ui.button("< Back").on_hover_text("To where one was (Esc: to the whole model)").clicked() {
+            s.flat = false;
+        }
+        if let Some(l) = &s.loaded {
+            ui.strong(format!("{}, unfolded", l.model.faces[s.face].name));
+        }
+        ui.weak("what is dragged becomes a stretch in the picture it is from");
+    });
+    face(ui, s);
 }
 
 /// The chosen face, large, with its neighbours folded flat around it. What is dragged there becomes a stretch in the picture it is from.
@@ -607,7 +616,7 @@ pub fn model(ui: &mut Ui, s: &mut State) -> Option<Shown> {
     if s.edges {
         outline(&painter, s, &view, s.face, screen, Color32::from_rgba_unmultiplied(0, 255, 255, 160));
     }
-    if s.large != Large::Match
+    if s.editing().as_deref() != Some("links")
         && let Some((face, on)) = s.pointed
         && let Some(at) = view.place(l.model.faces[face].at(on), face, on)
     {

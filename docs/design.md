@@ -132,11 +132,9 @@ First, with sizes to set: a plane, a block, a slanted block, a prism (gable), an
 
 ## Viewer
 
-For a person to explore a model. Three views side by side, of the same thing:
+One main view: the model as it is, on its right the textures of its faces, unfolded, with what each picture gives; on its left the pictures, each with its filters. The chosen picture can float beside the model.
 
-1. **Pictures**, with the shape's edges drawn over them, or the model as this picture would show it, or what differs;
-2. **Model**, to turn;
-3. **Textures**, unfolded, with what each picture gives.
+A filter is changed in a view of its own, which opens when it is clicked: the picture large beside the model, all other filters as they are, and only what this filter has to pull at. So there are no modes to know about, and a new kind of filter brings its own tools along.
 
 Point at a place in one and it lights up in the other two. That alone answers most questions of "where does this come from". Shown over them: which picture won, seams, density, gaps.
 
