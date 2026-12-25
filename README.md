@@ -1,0 +1,37 @@
+# impure-tools
+
+Old games drew their worlds as pictures in a fixed perspective: walls seen aslant, floors as trapezoids, a roof from two distances. Put on a real 3D shape as they are, such pictures warp, blur or show their perspective twice.
+
+This project turns them into what a renderer needs. You give a **shape** and **pictures** of it, each with the perspective it was drawn in. You get the **textures** of the shape's faces, or an **impure**.
+
+*Impure*, for imposter-texture: something that counts as one surface but is shown by different pictures depending on where one stands, or by several flat pictures one behind the other. For things that have no clear shape, such as woods or ragged rock.
+
+It knows no game. Any game's converter can use it, for faux 3D as well as for isometric art.
+
+## Using it
+
+Try the sample first: `cargo run --release -p impure-view -- samples/cottage.toml`
+
+    cargo run --release -p impure-view -- MODEL.toml --art FOLDER       # look at a model; shown anew when a file changes
+    cargo run --release -p impure-cli -- show MODEL.toml --art FOLDER   # what each picture gives to each face
+    cargo run --release -p impure-cli -- export MODEL.toml OUT --art FOLDER --mesh
+
+`impure-cli` can also draw a model back through its pictures (`redraw`), find a number of the shape that fits best (`vary`) and take what was painted by hand out of an exported texture (`patch`). `--art` is the folder with the pictures.
+
+- [docs/format.md](docs/format.md): the file that describes a model.
+- [docs/design.md](docs/design.md): the idea, how it works, what comes next.
+- [docs/shapes.md](docs/shapes.md): shapes and cut-outs that old pictures show, and ways to make them solid.
+- [docs/lessons.md](docs/lessons.md): what went wrong on the way, and the rules that came out of it.
+
+## State
+
+Shapes with flat faces work, from the model file to textures, with a viewer that only looks. Impures do not exist yet as results; `relief`, `solid` and `imposter` are pieces from earlier work, to be built upon.
+
+    cargo test
+
+## Game art
+
+None in this repository, ever: it belongs to those who made it.
+
+- Whatever is from a game stays on your own computer, in `private/`, which git ignores: pictures, and also models and notes made from them. Files, documentation and commit messages here do not refer to it.
+- Samples are made by our own code: [tests/samples.rs](crates/impure/tests/samples.rs) paints them, and fails if any other file that is no text is about to get in.

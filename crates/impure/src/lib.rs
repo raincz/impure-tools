@@ -1,0 +1,27 @@
+//! Pictures drawn in a fixed perspective, turned into textures for real shapes. See `docs/design.md` for the idea and `docs/format.md` for
+//! the file that describes a model.
+//!
+//! [`model`] is what one has: a shape, pictures of it, and how each was projected. [`remap`] makes a texture for every face out of that,
+//! and says for every texel where it is from and how dense it was there. [`check`] draws the result through a picture's own projection to
+//! compare the two. [`export`] writes it all down.
+//!
+//! [`imposter`], [`relief`] and [`solid`] were made for one game and carried over, as examples of shapes still to come.
+//! Nothing here knows a game.
+
+pub mod check;
+pub mod export;
+pub mod geometry;
+pub mod image;
+pub mod imposter;
+pub mod model;
+pub mod picture;
+pub mod projection;
+pub mod raster;
+pub mod relief;
+pub mod remap;
+pub mod solid;
+
+pub use glam;
+
+pub type Error = Box<dyn std::error::Error + Send + Sync>;
+pub type Result<T> = std::result::Result<T, Error>;

@@ -1,0 +1,10 @@
+[package]
+name = "impure-view"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+impure.workspace = true
+eframe = { version = "0.38.1", default-features = false, features = ["default_fonts", "wgpu", "wayland", "x11"] }

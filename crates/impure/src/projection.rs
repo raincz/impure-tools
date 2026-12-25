@@ -1,0 +1,241 @@
+//! Where a point of the shape is in a picture. A projection need not be a true perspective: all that is asked of it is a place, and which
+//! of two points at the same place is in front. How dense a picture is, and whether a face is seen from outside, follow from the places.
+
+use crate::Result;
+use glam::{Mat3, Quat, Vec2, Vec3, vec3};
+use serde::Deserialize;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum From {
+    #[default]
+    Front,
+    Above,
+    Below,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Between {
+    /// Smaller by the same factor with each part of a step.
+    #[default]
+    Geometric,
+    /// As a true perspective between two known sizes.
+    Perspective,
+}
+
+/// As it is written in a model. Places in a picture are in its pixels, from its upper left corner; the middle of the first pixel is at 0.5.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum Projection {
+    /// Without any perspective: so many pixels to a unit of space, and where the origin of the model is.
+    Flat {
+        pixels: f32,
+        origin: [f32; 2],
+        #[serde(default)]
+        from: From,
+    },
+    /// Things are drawn in these sizes, in pixels to a unit, 0, 1, 2... units away; `z` = 0 is where the first one holds. Beyond the last
+    /// one, or with only one, each is smaller than the one before by `factor`. Such pictures have a horizon but no place for the eye.
+    Steps {
+        sizes: Vec<f32>,
+        factor: Option<f32>,
+        #[serde(default)]
+        between: Between,
+        /// The vanishing point.
+        middle: [f32; 2],
+        /// How high the horizon is in space.
+        eye: f32,
+    },
+    /// The same everywhere, as isometric pictures are: the place is `origin` + x * `x` + y * `y` + z * `z`.
+    Linear { origin: [f32; 2], x: [f32; 2], y: [f32; 2], z: [f32; 2] },
+    /// A true camera. `focal`: how many pixels wide something of width 1 is at distance 1.
+    Camera { eye: [f32; 3], to: [f32; 3], focal: f32, middle: [f32; 2] },
+    /// One face only, by the places of its four corners, in the order of the face's own.
+    Corners { face: String, places: [[f32; 2]; 4] },
+}
+
+/// Ready to be used.
+#[derive(Debug, Clone)]
+pub struct View {
+    kind: Kind,
+    turn: Quat,
+    at: Vec3,
+    /// How many times as high as wide a pixel is.
+    tall: f32,
+}
+
+#[derive(Debug, Clone)]
+enum Kind {
+    Flat { pixels: f32, origin: Vec2, from: From },
+    Steps { sizes: Vec<f32>, between: Between, middle: Vec2, eye: f32 },
+    Linear { origin: Vec2, x: Vec3, y: Vec3 },
+    Camera { eye: Vec3, axes: Mat3, focal: f32, middle: Vec2 },
+    Corners { face: usize, to: Mat3 },
+}
+
+impl View {
+    /// `turn` in degrees around the upright axis, then `at`: where the model stands in this picture. `corners`: of the texture of a face, by
+    /// its name, with its number.
+    pub fn new(p: &Projection, turn: f32, at: [f32; 3], tall: f32, corners: impl Fn(&str) -> Option<(usize, Vec<Vec2>)>) -> Result<View> {
+        let positive = |v: f32, what: &str| if v > 0.0 && v.is_finite() { Ok(v) } else { Err(format!("{what} must be more than 0")) };
+        let kind = match p {
+            Projection::Flat { pixels, origin, from } => {
+                Kind::Flat { pixels: positive(*pixels, "pixels")?, origin: (*origin).into(), from: *from }
+            }
+            Projection::Steps { sizes, factor, between, middle, eye } => {
+                let mut sizes = sizes.clone();
+                for s in &sizes {
+                    positive(*s, "sizes")?;
+                }
+                let last = *sizes.last().ok_or("steps without sizes")?;
+                match factor {
+                    Some(f) => sizes.push(last * positive(*f, "factor")?),
+                    None if sizes.len() < 2 => return Err("steps need two sizes, or a factor".into()),
+                    None => {}
+                }
+                Kind::Steps { sizes, between: *between, middle: (*middle).into(), eye: *eye }
+            }
+            Projection::Linear { origin, x, y, z } => {
+                Kind::Linear { origin: (*origin).into(), x: vec3(x[0], y[0], z[0]), y: vec3(x[1], y[1], z[1]) }
+            }
+            Projection::Camera { eye, to, focal, middle } => {
+                let (eye, to) = (Vec3::from(*eye), Vec3::from(*to));
+                let ahead = (to - eye).try_normalize().ok_or("a camera must look somewhere")?;
+                let right = ahead.cross(Vec3::Y).try_normalize().unwrap_or(Vec3::X);
+                let axes = Mat3::from_cols(right, ahead.cross(right), ahead).transpose();
+                Kind::Camera { eye, axes, focal: positive(*focal, "focal")?, middle: (*middle).into() }
+            }
+            Projection::Corners { face, places } => {
+                let (n, corners) = corners(face).ok_or_else(|| format!("there is no face {face}"))?;
+                let corners: [Vec2; 4] = corners.try_into().map_err(|_| format!("{face} has not four corners"))?;
+                let to = square_to(places.map(Vec2::from)) * square_to(corners).inverse();
+                if !to.is_finite() {
+                    return Err(format!("the places for {face} are no four-sided thing").into());
+                }
+                Kind::Corners { face: n, to }
+            }
+        };
+        Ok(View { kind, turn: Quat::from_rotation_y(turn.to_radians()), at: at.into(), tall })
+    }
+
+    /// Place in the picture, and how far away: a number to compare, not a measure. `face` and `on`: the number of the face the point is on,
+    /// and where on its texture. None if it cannot be in the picture at all.
+    pub fn place(&self, p: Vec3, face: usize, on: Vec2) -> Option<Vec3> {
+        let p = self.turn * p + self.at;
+        let tall = self.tall;
+        match &self.kind {
+            &Kind::Flat { pixels, origin: o, from } => {
+                let (up, away) = match from {
+                    From::Front => (p.y, -p.z),
+                    From::Above => (-p.z, -p.y),
+                    From::Below => (p.z, p.y),
+                };
+                Some(vec3(o.x + p.x * pixels, o.y - up * pixels / tall, away))
+            }
+            Kind::Steps { sizes, between, middle, eye } => {
+                let away = -p.z;
+                let k = away.clamp(0.0, (sizes.len() - 2) as f32).floor() as usize;
+                let (t, a, b) = (away - k as f32, sizes[k], sizes[k + 1]);
+                let size = match between {
+                    Between::Geometric => a * (b / a).powf(t),
+                    Between::Perspective => 1.0 / ((1.0 - t) / a + t / b),
+                };
+                (size > 0.0 && size.is_finite() && size < 1e5)
+                    .then(|| vec3(middle.x + p.x * size, middle.y + (eye - p.y) * size / tall, away))
+            }
+            Kind::Linear { origin, x, y } => Some(vec3(origin.x + p.dot(*x), origin.y + p.dot(*y), p.dot(x.cross(*y)))),
+            Kind::Camera { eye, axes, focal, middle } => {
+                let v = *axes * (p - eye);
+                (v.z > 1e-3).then(|| vec3(middle.x + v.x / v.z * focal, middle.y + v.y / v.z * focal / tall, v.z))
+            }
+            Kind::Corners { face: only, to } => {
+                let v = *to * on.extend(1.0);
+                (face == *only && v.z.abs() > 1e-6).then(|| vec3(v.x / v.z, v.y / v.z, 0.0))
+            }
+        }
+    }
+}
+
+/// The map from the corners (0 0), (1 0), (1 1), (0 1) to these four places, straight lines staying straight.
+fn square_to([a, b, c, d]: [Vec2; 4]) -> Mat3 {
+    let (p, q, r) = (b - c, d - c, a - b + c - d);
+    let area = p.perp_dot(q);
+    let (g, h) = (r.perp_dot(q) / area, p.perp_dot(r) / area);
+    Mat3::from_cols((b - a + g * b).extend(g), (d - a + h * d).extend(h), a.extend(1.0))
+}
+
+/// How many pixels there are to a texel in the direction where there are fewest: `u` and `v` are the ways in the picture for one step along
+/// the texture. Not the area, or a floor seen flat would count as fine. None if it is seen from behind.
+pub fn density(u: Vec2, v: Vec2) -> Option<[f32; 2]> {
+    let area = u.perp_dot(v);
+    let sum = u.length_squared() + v.length_squared();
+    let root = (sum * sum - 4.0 * area * area).max(0.0).sqrt();
+    let most = ((sum + root) / 2.0).sqrt();
+    (area > 0.0).then(|| [area / most, most])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glam::vec2;
+
+    fn view(p: Projection, tall: f32) -> View {
+        View::new(&p, 0.0, [0.0; 3], tall, |_| Some((0, vec![vec2(0.0, 2.0), vec2(3.0, 2.0), vec2(3.0, 0.0), vec2(0.0, 0.0)]))).unwrap()
+    }
+
+    fn close(v: &View, p: [f32; 3], place: [f32; 2]) {
+        let at = v.place(p.into(), 0, vec2(p[0], p[1])).unwrap();
+        assert!(at.truncate().distance(place.into()) < 0.01, "{p:?}: {at} and not {place:?}");
+    }
+
+    #[test]
+    fn steps_have_the_sizes_given_and_go_on_beyond_them() {
+        let steps = |sizes: &[f32], factor, between| {
+            view(Projection::Steps { sizes: sizes.into(), factor, between, middle: [100.0, 50.0], eye: 0.5 }, 1.25)
+        };
+        let v = steps(&[100.0, 60.0, 40.0], None, Between::Geometric);
+        close(&v, [0.5, 0.0, 0.0], [150.0, 90.0]);
+        close(&v, [0.5, 0.0, -1.0], [130.0, 74.0]);
+        close(&v, [0.5, 0.0, -2.0], [120.0, 66.0]);
+        close(&v, [1.0, 0.5, -3.0], [126.6667, 50.0]);
+        close(&steps(&[100.0], Some(0.25), Between::Geometric), [1.0, 0.5, -0.5], [150.0, 50.0]);
+        close(&steps(&[100.0], Some(0.25), Between::Perspective), [1.0, 0.5, -0.5], [140.0, 50.0]);
+    }
+
+    #[test]
+    fn corners_are_where_they_are_said_to_be() {
+        let places = [[10.0, 50.0], [70.0, 60.0], [60.0, 10.0], [20.0, 20.0]];
+        let v = view(Projection::Corners { face: "f".into(), places }, 1.0);
+        for (on, place) in [[0.0, 2.0], [3.0, 2.0], [3.0, 0.0], [0.0, 0.0]].into_iter().zip(places) {
+            close(&v, [on[0], on[1], 0.0], place);
+        }
+        assert!(v.place(Vec3::ZERO, 1, Vec2::ZERO).is_none(), "another face");
+    }
+
+    #[test]
+    fn a_camera_sees_up_as_up_and_near_as_near() {
+        let v = view(Projection::Camera { eye: [0.0, 1.0, 5.0], to: [0.0, 1.0, 0.0], focal: 100.0, middle: [50.0, 50.0] }, 1.0);
+        close(&v, [1.0, 2.0, 0.0], [70.0, 30.0]);
+        assert!(v.place(vec3(0.0, 0.0, 6.0), 0, Vec2::ZERO).is_none());
+        let away = |z: f32| v.place(vec3(0.0, 0.0, z), 0, Vec2::ZERO).unwrap().z;
+        assert!(away(1.0) < away(0.0));
+    }
+
+    #[test]
+    fn linear_looks_from_the_right_side() {
+        // From above, in front and to the right, as isometric games do.
+        let v = view(Projection::Linear { origin: [0.0; 2], x: [2.0, 1.0], y: [0.0, -2.0], z: [-2.0, 1.0] }, 1.0);
+        let away = |p: Vec3| v.place(p, 0, Vec2::ZERO).unwrap().z;
+        assert!(away(Vec3::Y) < away(Vec3::ZERO) && away(Vec3::X) < away(Vec3::ZERO) && away(Vec3::Z) < away(Vec3::ZERO));
+    }
+
+    #[test]
+    fn density_is_that_of_the_worse_direction() {
+        let near = |a: Option<[f32; 2]>, b: [f32; 2]| assert!(a.is_some_and(|a| Vec2::from(a).distance(b.into()) < 1e-4), "{a:?}");
+        near(density(vec2(1.0, 0.0), vec2(0.0, 1.0)), [1.0, 1.0]);
+        near(density(vec2(2.0, 0.0), vec2(0.0, 0.25)), [0.25, 2.0]);
+        near(density(vec2(0.0, -3.0), vec2(3.0, 0.0)), [3.0, 3.0]);
+        assert!(density(vec2(-1.0, 0.0), vec2(0.0, 1.0)).is_none(), "from behind");
+    }
+}

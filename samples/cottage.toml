@@ -1,0 +1,42 @@
+# A cottage that never was in any game. Its pictures are made by crates/impure/tests/samples.rs, which paints the shape below and draws it
+# through the projections below. So everything here is known to be right, and may be given away.
+name = "cottage"
+
+[[part]]
+name = "wall"
+shape = { kind = "block", size = [1, 0.7, 1] }
+
+[[part]]
+name = "roof"
+at = [0, 0.7, 0]
+shape = { kind = "cross-gable", size = 1, eaves = 0.05, ridge = 0.4 }
+
+[[part]]
+name = "yard"
+at = [0, 0, 1]
+shape = { kind = "plane", size = [1, 1], facing = "up" }
+
+# Close by. The upper edge of the window cuts off the roof.
+[[picture]]
+file = "cottage-near.png"
+at = [0, 0, -0.5]
+window = [0, 18, 160, 120]
+projection = { kind = "steps", sizes = [80, 52, 34], middle = [80, 50], eye = 0.5 }
+
+# One step back: all of it, but smaller and darker.
+[[picture]]
+file = "cottage-far.png"
+at = [0, 0, -1.5]
+gain = [1.4, 1.4, 1.4]
+projection = { kind = "steps", sizes = [80, 52, 34], middle = [80, 50], eye = 0.5 }
+
+# In passing, on the left.
+[[picture]]
+file = "cottage-aside.png"
+at = [-1.1, 0, -0.3]
+projection = { kind = "steps", sizes = [80, 52, 34], middle = [80, 50], eye = 0.5 }
+
+# From above, as another kind of game would have it.
+[[picture]]
+file = "cottage-above.png"
+projection = { kind = "linear", origin = [84, 74], x = [40, 20], y = [0, -44], z = [-40, 20] }

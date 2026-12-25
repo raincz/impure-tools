@@ -1,0 +1,155 @@
+# Design
+
+What is built is marked as such. The rest is open to be picked apart.
+
+## The goal
+
+Take apart the pictures of a game with a fixed perspective, by a description in a file, into new faces that can be put on real geometry as they are. And see whether that worked here, without going through the game each time.
+
+The tool remaps everything as well as the pictures allow, and says how well that is: where each texel is from, and how dense it was there. Whether that is good enough for some place in some game is for that game to judge. So a model says nothing about where it will be looked at from.
+
+What no picture shows stays open, unless the model says how to fill it. That something is even, or repeats, is for the model to say; the tool assumes nothing of the art. Nothing is made up without being marked.
+
+## The idea
+
+1. Define a shape.
+2. Give all pictures of it there are, each with its projection: which point of the shape is drawn where.
+3. For every texel of the shape's faces, work out from the projection which pictures show it, and how well.
+4. Take the best ones, by a rule that avoids seams; fill what none shows, if asked; lay corrections by hand on top.
+5. Give out textures, and draw the result through the pictures' own projections to compare.
+
+Every picture goes in, not only the ones that look best. One that ends up contributing nothing does no harm.
+
+## Words
+
+| Word | Meaning |
+|---|---|
+| shape | flat faces in space, each with a rectangle of texture |
+| picture | what the game has: pixels, some see-through |
+| projection | for a point of the shape its place in a picture. Need not be a true perspective |
+| density | how many pixels of a picture there are to a texel, in the direction where there are fewest |
+| model | the file that says all of this for one thing: [format.md](format.md) |
+| patch | what was painted by hand, kept by itself and laid on top last |
+| impure | see the README |
+
+## Projections
+
+The library needs only two things of a projection: the place of a point in the picture, and which of two points at the same place is in front. Density and whether a face is seen from outside follow from the places. Built:
+
+- **Flat**: a front view, one pixel to a texel.
+- **Steps**: each step further away everything is smaller, by one factor or by a list of sizes. Common in dungeon crawlers and not a true perspective; formula in [shapes.md](shapes.md#floors).
+- **Isometric**: the same linear map everywhere.
+- **Perspective**: a true camera.
+- **By corners**: four points of a face and where they are in the picture. For everything irregular; a plane in true perspective is fully given by it.
+
+## Density
+
+With J the change of the place in the picture for one step along the texture's u and v (a 2 x 2 matrix), the density is the **smaller singular value** of J: 1 is one pixel to a texel, 0.1 is a pixel smeared over ten.
+
+Not the area (the determinant). A floor seen flat has many pixels across and few in depth; its area says "fine" while it turns into streaks. That is the most common fault there is.
+
+A hidden or see-through point has density 0. Hidden by the shape itself counts too: a roof behind a gable.
+
+## Picking
+
+**Settled: one picture per texel, never a blend.** Fading may become an option per seam. Two pixel grids laid over one another give neither.
+
+Taken alone, "the densest wins" switches back and forth, and puts pixels of two sizes side by side. So, for each face (built):
+
+1. A picture is worth the sum of its density over the face, no texel counting more than 1. The one worth most is the base.
+2. Then the one that adds most to what is there, and so on. What is still open it may always fill.
+3. What another picture shows already it takes only if it is denser by `margin`, and in one piece of at least `patch` of the face.
+
+How fine the texture is decides much: with texels as large as the pixels of a middling picture that shows nearly all, that one wins alone; with finer ones a closer picture becomes worth a seam. Without a wish, a face is as fine as the middle of its finest picture. **A known fault:** on a long face in perspective the near end is much denser than the middle, and there pixels are lost: a quarter or more on a face four units long, nearly none with twice as many texels.
+
+Still to come: seams that run along what is dark in both, as such lines hide a change: joints, outlines, shadows (the cheapest way through a cost, as `imposter::cut` does).
+
+## Aligning
+
+The densest picture wins on each face by itself, so neighbouring faces often come from different pictures. Those need not agree: the same number of stones, but not of the same size. No measure we have sees it, neither density nor the outline, so it is a matter for the eye: textures can be shown with their neighbours folded flat around them, and a picture can be stretched along a face from joint to joint (built, see [format.md](format.md#two-pictures-that-do-not-agree)). When the model is drawn back through a picture its stretch is taken out again, so that the comparison stays fair.
+
+Perhaps later: a proposal by the tool, from the dark lines on both sides of an edge.
+
+## Shading
+
+Old art is shaded in the picture. To put two pictures on one shape that has to come out first.
+
+- **Correction gradients**, a few per picture: linear along a direction, by depth, or by distance from a point. The main tool, by hand.
+- **A first proposal by the tool** (built, as one factor for each colour, called tone): where two pictures show the same texels, their ratio is the difference in shading. Fit a smooth gradient through it, not the ratio itself, or the detail of the art goes with it.
+- **Joining tiles**: often a tile is shaded so that its near edge, one step darker by the game's palette, meets the far edge of the one before. Such a tile needs the gradient that makes both edges equal.
+- **Palettes**: a game may darken by a table instead of a factor. Then the table is the exact way back, as far as it can be undone; several colours may have become one. Keep colour numbers next to RGB as long as possible.
+
+## Gaps
+
+What no picture covers well enough is shown, not hidden, and filled in a way chosen for it. Built: leave open, move along and repeat (both are `step`), nearest.
+
+| Way | For |
+|---|---|
+| leave open | gaps that are meant: under a door, between bars |
+| move along | an edge that goes on as it was, such as a rake up to the tip |
+| repeat | bricks, tiles |
+| strew | rough ground without shapes, from a sample; never where there are shapes |
+| nearest | a few texels at an edge |
+
+## Checking
+
+Draw the finished model through each picture's own projection and compare with that picture (built). This finds a wrong **shape**, which no mapping can repair and which costs the most time: a vault taken for a flat ceiling, a roof's slope for an upright face.
+
+**A picture always fits what was taken from it, also on a wrong shape.** So the real test is to leave it out, and see whether the others can stand in for it. That, and whether the shape covers what is drawn and no more, makes one number, the misfit.
+
+The other way round, `impure vary` tries values for one number of the model and says where the misfit is least. For the sample, whose shape is known, it finds the ridge again.
+
+## Results
+
+- One texture per face, or one sheet for all, and the mesh with its texture coordinates.
+- For every texel: which picture, from where, how dense. For the user interface, and for finding faults.
+- Later, impures: slices with their depth; pictures by direction with the angle where they change.
+
+Plain data. How a renderer shows it is not our business, but [lessons.md](lessons.md) says what it has to mind.
+
+## The model file
+
+One readable file per thing, and the only truth: a text editor changes it and the viewer shows it at once; later the viewer changes it too. Paths to pictures are relative to a folder given from outside, so models can be published and art cannot. See [format.md](format.md).
+
+## Shapes
+
+First, with sizes to set: a plane, a block, a slanted block, a prism (gable), an outline pulled into depth, and several of these put together, such as an arch. Later: meshes from other programs. This is not to become a modelling program.
+
+## Viewer
+
+For a person to explore a model. Three views side by side, of the same thing:
+
+1. **Pictures**, with the shape's edges drawn over them, or the model as this picture would show it, or what differs;
+2. **Model**, to turn;
+3. **Textures**, unfolded, with what each picture gives.
+
+Point at a place in one and it lights up in the other two. That alone answers most questions of "where does this come from". Shown over them: which picture won, seams, density, gaps.
+
+It changes nothing yet. Tools can come one by one, as they turn out to be missed: drag a corner of the shape in a picture; paint never or always; lay a gradient; pick how a gap is filled. All of them would only write the model file.
+
+The library does all of it without the viewer as well, so that a model can be worked on by someone, or something, that only has a command line.
+
+## Slices, for later
+
+Foliage, as a wall of trees, is a case between real geometry and an impure: slices parallel to the picture, one behind the other, each with its depth. Real geometry has to work first. What is known so far:
+
+- The model may be seen at a steeper angle than any picture was drawn from. So each slice also keeps all that stands before it: hidden from the picture's own place, but without it one would look into nothing when turning. `imposter.rs` does this for ragged rock.
+- So several faces share the same pixel of a picture on purpose. For closed shapes that is what hiding one face behind another prevents; slices need a rule of their own there.
+- To be found out: how a picture is cut into trees, and where the depth of each comes from. Its foot on the floor gives it, where one sees the foot.
+
+## Order of work
+
+1. *Done:* flat faces, projections, density, picking, patches, export. Test: a block made up in code, drawn through known projections and won back.
+2. *Done:* drawing back, comparing, varying a number. Test: the ridge of the sample's roof.
+3. *Done:* the viewer, only to look at.
+4. *Done:* faces with corners that go inwards; bent faces with one texture; an arch, fitted to a front view and a view past it.
+5. More models, and what they turn out to need: shading by gradients, seams along dark lines, other shapes. A chest with four pictures.
+6. Tools in the viewer.
+7. Slices.
+
+## Open
+
+- Two pictures drawn from different art, not only from different places: can the tool tell, by the difference left after shading?
+- Pixels are taken by the nearest. Where a texture is coarser than its picture, some are lost.
+- Colour numbers of the game's palette are not kept, only RGB.
+- The licence: GPL-3.0-or-later for now, as the code carried over. Decide before others use it.
