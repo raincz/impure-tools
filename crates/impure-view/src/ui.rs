@@ -1,16 +1,23 @@
 //! The three views, and what is around them.
 
+use crate::knobs;
 use crate::paint::{self, color_of};
-use crate::state::{Colors, Side, State};
+use crate::state::{Colors, Drag, Large, Side, State};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
+use impure::align::drag;
+use impure::edit::Document;
 use impure::glam::{Vec2, Vec3Swizzles};
 use impure::projection::View;
-use impure::remap::Source;
+use impure::remap::{Source, neighbour};
 
 const WARNING: Color32 = Color32::from_rgb(255, 170, 60);
 
 pub fn show(ui: &mut Ui, s: &mut State) {
     s.pointed = s.pointing.take();
+    keys(ui.ctx(), s);
+    if !ui.input(|i| i.pointer.any_down()) {
+        s.done();
+    }
     egui::Panel::top("top").show(ui, |ui| top(ui, s));
     egui::Panel::bottom("bottom").exact_size(24.0).show(ui, |ui| bottom(ui, s));
     if s.loaded.is_some() {
@@ -18,9 +25,25 @@ pub fn show(ui: &mut Ui, s: &mut State) {
         egui::Panel::left("pictures").default_size(width * 0.32).show(ui, |ui| pictures(ui, s));
         egui::Panel::right("textures").default_size(width * 0.27).show(ui, |ui| textures(ui, s));
     }
-    egui::CentralPanel::default().show(ui, |ui| model(ui, s));
+    egui::CentralPanel::default().show(ui, |ui| if s.large == Large::Face { face(ui, s) } else { model(ui, s) });
     if s.pointed != s.pointing {
         ui.ctx().request_repaint();
+    }
+}
+
+fn keys(ctx: &egui::Context, s: &mut State) {
+    use egui::{Key, KeyboardShortcut, Modifiers};
+    let both = Modifiers::COMMAND | Modifiers::SHIFT;
+    let pressed = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(m, k)));
+    // The longer one first, or the shorter one takes it.
+    if pressed(both, Key::Z) || pressed(Modifiers::COMMAND, Key::Y) {
+        s.undo(true);
+    }
+    if pressed(Modifiers::COMMAND, Key::Z) {
+        s.undo(false);
+    }
+    if pressed(Modifiers::COMMAND, Key::S) {
+        s.save(false);
     }
 }
 
@@ -30,6 +53,25 @@ fn top(ui: &mut Ui, s: &mut State) {
             ui.strong(&l.model.name);
             ui.separator();
         }
+        let changed = s.changed();
+        if ui.add_enabled(changed, egui::Button::new("Save")).on_hover_text("Ctrl+S").clicked() {
+            s.save(false);
+        }
+        let [undo, redo] = s.can_undo();
+        if ui.add_enabled(undo, egui::Button::new("Undo")).on_hover_text("Ctrl+Z").clicked() {
+            s.undo(false);
+        }
+        if ui.add_enabled(redo, egui::Button::new("Redo")).on_hover_text("Ctrl+Shift+Z").clicked() {
+            s.undo(true);
+        }
+        if changed {
+            ui.colored_label(WARNING, "not saved");
+        }
+        ui.separator();
+        ui.selectable_value(&mut s.large, Large::Model, "Model");
+        ui.selectable_value(&mut s.large, Large::Face, "Face")
+            .on_hover_text("The chosen face with its neighbours, to drag what does not fit");
+        ui.separator();
         for (c, name) in [(Colors::Texture, "Texture"), (Colors::Source, "Source"), (Colors::Density, "Density")] {
             ui.selectable_value(&mut s.colors, c, name);
         }
@@ -41,7 +83,42 @@ fn top(ui: &mut Ui, s: &mut State) {
         if ui.button("Reset view").clicked() {
             s.reset_view();
         }
+        if let Some(n) = &s.note {
+            ui.separator();
+            ui.label(n);
+        }
     });
+    if s.conflict {
+        ui.horizontal(|ui| {
+            ui.colored_label(WARNING, "Something else changed the file, and there are changes here that are not saved.");
+            if ui.button("Keep mine, write over the file").clicked() {
+                s.save(true);
+            }
+            if ui.button("Take the file, forget mine").clicked() {
+                s.take_file();
+            }
+        });
+    }
+    if s.closing {
+        ui.horizontal(|ui| {
+            ui.colored_label(WARNING, "There are changes that are not saved.");
+            if ui.button("Save and close").clicked() {
+                s.save(false);
+                // If that did not work, one should see why.
+                s.closing = false;
+                if !s.changed() {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+            if ui.button("Close without saving").clicked() {
+                s.take_file();
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            if ui.button("Go on").clicked() {
+                s.closing = false;
+            }
+        });
+    }
     if let Some(e) = &s.error {
         ui.colored_label(WARNING, e);
     }
@@ -53,7 +130,11 @@ fn top(ui: &mut Ui, s: &mut State) {
 /// What the mouse is on.
 fn bottom(ui: &mut Ui, s: &State) {
     let Some((l, (face, on))) = s.loaded.as_ref().zip(s.pointed) else {
-        ui.weak("Point at a place to see where it is from. Model: drag to turn, right button to move, wheel to come nearer.");
+        ui.weak(if s.large == Large::Face {
+            "Drag a joint, or whatever is drawn in the wrong place, to where it belongs. Right button to move, wheel to come nearer."
+        } else {
+            "Point at a place to see where it is from. Model: drag to turn, right button to move, wheel to come nearer."
+        });
         return;
     };
     let (f, t) = (&l.model.faces[face], &l.remap.textures[face]);
@@ -76,6 +157,7 @@ fn bottom(ui: &mut Ui, s: &State) {
 }
 
 fn pictures(ui: &mut Ui, s: &mut State) {
+    let before = s.picture;
     let Some(l) = &s.loaded else { return };
     ui.horizontal_wrapped(|ui| {
         for (i, p) in l.model.pictures.iter().enumerate() {
@@ -91,7 +173,8 @@ fn pictures(ui: &mut Ui, s: &mut State) {
     ui.separator();
     ui.horizontal_wrapped(|ui| {
         for (side, name, what) in [
-            (Side::Picture, "Picture", "As the game has it"),
+            (Side::File, "File", "As it is in the file"),
+            (Side::Picture, "Picture", "As its filters leave it"),
             (Side::Model, "Model", "The model, drawn as this picture was"),
             (Side::Difference, "Difference", "Between the two: the brighter, the further apart"),
             (Side::Others, "Without it", "The model as only the other pictures make it: the test of the shape"),
@@ -100,14 +183,20 @@ fn pictures(ui: &mut Ui, s: &mut State) {
             ui.selectable_value(&mut s.side, side, name).on_hover_text(what);
         }
     });
+    if s.picture != before {
+        s.filter = None;
+    }
     let Some(id) = paint::side(ui.ctx(), s) else { return };
     let (n, side) = (s.picture, s.side);
     let Some(l) = &s.loaded else { return };
-    let Some((_, checks)) = &l.checks else { return };
+    let Some((_, own, others)) = &l.checks else { return };
     let p = &l.model.pictures[n];
     // What there is to see: the picture, and the model in it, with a little around.
     let (w, h) = (p.image.w, p.image.h);
-    let there = |i: usize| p.image.px[i][3] > 0 || checks[0].hits.px[i].is_some();
+    // With a filter in hand, the picture itself, as large as can be.
+    let (near, more) = if s.filter.is_some() { (true, 14) } else { (false, 4) };
+    let there =
+        |i: usize| if side == Side::File { p.image.px[i][3] > 0 } else { own.picture.px[i][3] > 0 || !near && own.hits.px[i].is_some() };
     let (mut least, mut most) = ([w, h], [0, 0]);
     for (x, y) in (0..w * h).filter(|&i| there(i)).map(|i| (i % w, i / w)) {
         least = [least[0].min(x), least[1].min(y)];
@@ -116,8 +205,8 @@ fn pictures(ui: &mut Ui, s: &mut State) {
     if most[0] == 0 {
         (least, most) = ([0, 0], [w, h]);
     }
-    let least = least.map(|v| v.saturating_sub(4) as f32);
-    let most = [(most[0] + 4).min(w) as f32, (most[1] + 4).min(h) as f32];
+    let least = least.map(|v| v.saturating_sub(more) as f32);
+    let most = [(most[0] + more).min(w) as f32, (most[1] + more).min(h) as f32];
     let tall = l.model.tall;
     let (size, room) = (vec2(most[0] - least[0], (most[1] - least[1]) * tall), ui.available_size());
     let scale = (room.x / size.x).min(room.y * 0.6 / size.y).max(0.1);
@@ -127,28 +216,29 @@ fn pictures(ui: &mut Ui, s: &mut State) {
     ui.painter().image(id, rect, uv, Color32::WHITE);
     let screen = |at: Vec2| rect.min + vec2(at.x - least[0], (at.y - least[1]) * tall) * scale;
     let painter = ui.painter_at(rect);
-    let hits = &checks[0].hits;
-    if s.edges {
+    let hits = &own.hits;
+    if s.edges && side != Side::File {
         let mut seen = vec![false; l.model.faces.len()];
         hits.px.iter().flatten().for_each(|h| seen[h.face] = true);
         for face in (0..seen.len()).filter(|&f| seen[f]) {
             outline(&painter, s, &p.view, face, screen, Color32::from_rgba_unmultiplied(0, 255, 255, 110));
         }
     }
-    if let Some(at) = r.hover_pos() {
+    if let Some(at) = r.hover_pos().filter(|_| side != Side::File) {
         let q = (at - rect.min) / scale;
         if let Some(h) = hits.get((q.x + least[0]) as i32, (q.y / tall + least[1]) as i32) {
-            s.pointing = Some((h.face, p.belongs(h.face, h.on)));
+            s.pointing = Some((h.face, h.on));
         }
     }
-    if let Some((face, on)) = s.pointed.filter(|&(f, _)| hits.px.iter().flatten().any(|h| h.face == f))
+    if side != Side::File
+        && let Some((face, on)) = s.pointed.filter(|&(f, _)| hits.px.iter().flatten().any(|h| h.face == f))
         && let Some(at) = p.place(&l.model.faces, face, on)
     {
         cross(&painter, screen(at.xy()));
     }
 
     ui.add_space(4.0);
-    let sum = checks[usize::from(matches!(side, Side::Others | Side::OthersDifference))].sum();
+    let sum = others.as_ref().filter(|_| matches!(side, Side::Others | Side::OthersDifference)).unwrap_or(own).sum();
     ui.label(format!("{:.1} % apart over {} pixels", sum.apart * 100.0, sum.compared));
     ui.horizontal_wrapped(|ui| {
         for (color, count, what) in [
@@ -160,6 +250,15 @@ fn pictures(ui: &mut Ui, s: &mut State) {
             ui.label(format!("{count} {what}"));
         }
     });
+    ui.separator();
+    if side != Side::File {
+        let screen = |at: egui::Vec2| rect.min + vec2(at.x - least[0], (at.y - least[1]) * tall) * scale;
+        let back = |at: Pos2| vec2((at.x - rect.min.x) / scale + least[0], (at.y - rect.min.y) / scale / tall + least[1]);
+        // They may reach beyond the picture a little.
+        let painter = ui.painter().clone().with_clip_rect(rect.expand(8.0));
+        knobs::handles(ui, &painter, s, screen, back);
+    }
+    egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| knobs::picture(ui, s));
 }
 
 /// The edges of a face as a view sees them, which need not be straight.
@@ -189,6 +288,7 @@ fn cross(painter: &egui::Painter, at: Pos2) {
 
 fn textures(ui: &mut Ui, s: &mut State) {
     scores(ui, s);
+    knobs::shape(ui, s);
     ui.separator();
     let faces = s.loaded.as_ref().map_or(0, |l| l.model.faces.len());
     egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| (0..faces).for_each(|f| texture(ui, s, f)));
@@ -239,7 +339,7 @@ fn scores(ui: &mut Ui, s: &mut State) {
 }
 
 fn texture(ui: &mut Ui, s: &mut State, n: usize) {
-    let Some(id) = paint::texture(ui.ctx(), s, n) else { return };
+    let Some(id) = paint::texture(ui.ctx(), s, n, false) else { return };
     let Some(l) = &s.loaded else { return };
     let (f, t) = (&l.model.faces[n], &l.remap.textures[n]);
     ui.add_space(6.0);
@@ -266,6 +366,108 @@ fn texture(ui: &mut Ui, s: &mut State, n: usize) {
     }
     if let Some((_, on)) = s.pointed.filter(|p| p.0 == n) {
         cross(&ui.painter_at(whole), rect.min + vec2(on.x, on.y) * scale);
+    }
+}
+
+/// The chosen face, large, with its neighbours folded flat around it. What is dragged there becomes a stretch in the picture it is from.
+fn face(ui: &mut Ui, s: &mut State) {
+    let n = s.face;
+    let Some(id) = paint::texture(ui.ctx(), s, n, true) else { return };
+    let Some(l) = &s.loaded else { return };
+    let (size, texels) = (l.model.faces[n].size, &l.remap.textures[n]);
+    let margin = size / Vec2::new(texels.w as f32, texels.h as f32) * paint::MARGIN as f32;
+    let all = size + margin * 2.0;
+    let (rect, r) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+    let fits = (rect.width() / all.x).min(rect.height() / all.y);
+    if r.double_clicked() {
+        (s.zoom, s.shift) = (1.0, [0.0; 2]);
+    }
+    if let Some(at) = r.hover_pos() {
+        let by = (ui.input(|i| i.smooth_scroll_delta().y) * 0.004).exp();
+        let new = (s.zoom * by).clamp(0.5, 60.0);
+        // What is below the mouse stays there.
+        let from = at - rect.center() - egui::Vec2::from(s.shift);
+        s.shift = (egui::Vec2::from(s.shift) - from * (new / s.zoom - 1.0)).into();
+        s.zoom = new;
+    }
+    if r.dragged_by(egui::PointerButton::Secondary) || r.dragged_by(egui::PointerButton::Middle) {
+        s.shift = (egui::Vec2::from(s.shift) + r.drag_delta()).into();
+    }
+    let scale = fits * s.zoom;
+    let whole = Rect::from_center_size(rect.center() + egui::Vec2::from(s.shift), vec2(all.x, all.y) * scale);
+    let painter = ui.painter_at(rect);
+    painter.image(id, whole, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+    let first = whole.min + vec2(margin.x, margin.y) * scale;
+    let screen = |on: Vec2| first + vec2(on.x, on.y) * scale;
+    let on = |at: Pos2| Vec2::new((at.x - first.x) / scale, (at.y - first.y) / scale);
+    if s.edges {
+        let o = l.model.faces[n].outline();
+        for (i, &a) in o.iter().enumerate() {
+            painter.line_segment(
+                [screen(a), screen(o[(i + 1) % o.len()])],
+                Stroke::new(1.0, Color32::from_rgba_unmultiplied(0, 255, 255, 110)),
+            );
+        }
+    }
+    // What is there: this face, or one beside it.
+    let faces = &l.model.faces;
+    let there = |at: Pos2| {
+        let p = on(at);
+        if faces[n].has(p, Vec2::ZERO) { Some((n, p)) } else { neighbour(faces, n, p, margin.max_element()) }
+    };
+    if let Some(at) = r.hover_pos() {
+        s.pointing = there(at);
+    }
+
+    let now = r.interact_pointer_pos().and_then(there);
+    // Where a drag begins: the face, the place on it, and what is there.
+    let pressed = ui.input(|i| i.pointer.press_origin()).filter(|_| r.drag_started_by(egui::PointerButton::Primary));
+    let began = pressed.map(|at| {
+        there(at).and_then(|(k, on)| {
+            let t = &l.remap.textures[k];
+            if let Source::Picture(picture) = t.px[t.texel(&faces[k], on)].source { Some((picture, k, on)) } else { None }
+        })
+    });
+    match began {
+        Some(Some((picture, face, from))) => {
+            s.done();
+            s.drag = Some(Drag { picture, face, from, to: from, before: s.text.clone() });
+            s.picture = picture;
+        }
+        Some(None) => s.note = Some("Nothing of a picture is there to be dragged.".into()),
+        None => {}
+    }
+    if let Some(d) = &mut s.drag {
+        // Off the face it began on nothing more is moved.
+        if let Some((_, to)) = now.filter(|t| t.0 == d.face) {
+            d.to = to;
+        }
+        let (k, g, from, to, before) = (d.picture, d.face, d.from, d.to, d.before.clone());
+        // From how it was, each time: only the way from the beginning to where the mouse is now counts.
+        if let Some(l) = &s.loaded
+            && let Some(p) = l.model.pictures.get(k)
+        {
+            let made = match drag(p, &l.model.faces, g, from, to) {
+                Some(stretch) => Document::new(&before).and_then(|mut d| d.add_filter(k, &stretch.text()).map(|_| d.text())),
+                None => Ok(before),
+            };
+            match made {
+                Ok(text) => s.put("drag", text),
+                Err(e) => s.note = Some(e.to_string()),
+            }
+            s.filter = s.filters(k).checked_sub(1);
+        }
+        if !ui.input(|i| i.pointer.any_down()) {
+            s.drag = None;
+            s.done();
+        }
+    } else if let Some((_, on)) = s.pointed.filter(|p| p.0 == n) {
+        cross(&painter, screen(on));
+    }
+    // While dragging: from where to where.
+    if let (Some(_), Some(from), Some(to)) = (&s.drag, ui.input(|i| i.pointer.press_origin()), r.interact_pointer_pos()) {
+        painter.line_segment([from, to], Stroke::new(1.5, Color32::from_rgb(255, 90, 255)));
+        painter.circle_stroke(from, 4.0, Stroke::new(1.5, Color32::from_rgb(255, 220, 60)));
     }
 }
 

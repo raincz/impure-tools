@@ -1,0 +1,368 @@
+//! Values to change: whatever numbers a part of the file has, and handles for those that are places in a picture.
+
+use crate::state::State;
+use eframe::egui::{self, Color32, DragValue, Painter, Pos2, Rect, Sense, Stroke, Ui, Vec2, vec2};
+use impure::edit::Step;
+use impure::filter::{Chain, Filter, FilterSpec, Stretch};
+use impure::glam;
+use impure::path;
+use toml::Value;
+
+enum Change {
+    Number(Vec<Step>, f64),
+    Bool(Vec<Step>, String, bool),
+    Text(Vec<Step>, &'static str),
+}
+
+const LINE: Color32 = Color32::from_rgb(255, 220, 60);
+const MOVED: Color32 = Color32::from_rgb(255, 90, 255);
+const REACH: Color32 = Color32::from_rgb(255, 170, 60);
+
+fn with(path: &[Step], more: impl Into<Step>) -> Vec<Step> {
+    path.iter().cloned().chain([more.into()]).collect()
+}
+
+/// How much a value changes with a pixel of the mouse.
+fn speed(name: &str) -> f64 {
+    match name {
+        "turn" => 1.0,
+        "line" | "by" | "reach" | "fade" | "rect" | "middle" | "origin" | "from" | "to" | "places" | "sizes" | "pixels" | "focal"
+        | "near" => 0.1,
+        "steps" => 0.05,
+        _ => 0.002,
+    }
+}
+
+fn value(ui: &mut Ui, path: &[Step], name: &str, v: &Value, out: &mut Vec<Change>) {
+    let mut number = |ui: &mut Ui, now: f64, whole: bool| {
+        let mut new = now;
+        let knob = DragValue::new(&mut new).speed(speed(name)).max_decimals(if whole { 0 } else { 3 });
+        if ui.add(knob).changed() {
+            out.push(Change::Number(path.to_vec(), if whole { new.round() } else { new }));
+        }
+    };
+    match v {
+        // How many pieces is the only number that has to be whole.
+        Value::Integer(n) => number(ui, *n as f64, name == "steps"),
+        Value::Float(n) => number(ui, *n, false),
+        Value::Boolean(b) => {
+            let mut new = *b;
+            if ui.checkbox(&mut new, "").changed() {
+                let (Some(Step::Key(key)), table) = (path.last(), &path[..path.len() - 1]) else { return };
+                out.push(Change::Bool(table.to_vec(), key.clone(), new));
+            }
+        }
+        Value::String(t) => {
+            let choices: &[&'static str] = match name {
+                "between" => &["geometric", "perspective"],
+                "facing" => &["front", "right", "back", "left", "up", "down"],
+                _ => &[],
+            };
+            if choices.is_empty() {
+                ui.weak(t);
+                return;
+            }
+            egui::ComboBox::from_id_salt(format!("{path:?}")).selected_text(t).show_ui(ui, |ui| {
+                for c in choices {
+                    if ui.selectable_label(t == c, *c).clicked() {
+                        out.push(Change::Text(path.to_vec(), c));
+                    }
+                }
+            });
+        }
+        Value::Array(all) if all.iter().any(|v| matches!(v, Value::Array(_) | Value::Table(_))) => {
+            ui.vertical(|ui| {
+                for (i, v) in all.iter().enumerate() {
+                    ui.horizontal(|ui| value(ui, &with(path, i), name, v, out));
+                }
+            });
+        }
+        Value::Array(all) => all.iter().enumerate().for_each(|(i, v)| value(ui, &with(path, i), name, v, out)),
+        Value::Table(t) => {
+            ui.vertical(|ui| table(ui, path, t, &[], out));
+        }
+        Value::Datetime(_) => {}
+    }
+}
+
+fn table(ui: &mut Ui, path: &[Step], t: &toml::Table, without: &[&str], out: &mut Vec<Change>) {
+    for (k, v) in t.iter().filter(|(k, _)| !without.contains(&k.as_str())) {
+        ui.horizontal(|ui| {
+            ui.weak(k);
+            value(ui, &with(path, k.as_str()), k, v, out);
+        });
+    }
+}
+
+fn apply(s: &mut State, changes: Vec<Change>) {
+    for c in changes {
+        match c {
+            Change::Number(path, to) => s.edit(&format!("{path:?}"), |d| d.set_number(&path, to)),
+            Change::Bool(table, key, to) => s.edit(&format!("{table:?}{key}"), |d| d.put(&table, &key, to)),
+            Change::Text(path, to) => s.edit(&format!("{path:?}"), |d| d.set(&path, to)),
+        }
+    }
+}
+
+/// The part of the file the chosen face is of.
+pub fn shape(ui: &mut Ui, s: &mut State) {
+    let Some(name) = s.loaded.as_ref().map(|l| l.model.faces[s.face].name.clone()) else { return };
+    let Some(parts) = s.table.get("part").and_then(Value::as_array).cloned() else { return };
+    let of = |p: &Value| match p.get("name").and_then(Value::as_str) {
+        Some(n) if !n.is_empty() => name.strip_prefix(n).is_some_and(|rest| rest.starts_with('.')),
+        _ => !name.contains('.'),
+    };
+    let Some((n, Value::Table(part))) = parts.iter().enumerate().find(|(_, p)| of(p)) else { return };
+    egui::CollapsingHeader::new("Shape").show(ui, |ui| {
+        let mut out = Vec::new();
+        table(ui, &path!["part", n], part, &["name"], &mut out);
+        apply(s, out);
+    });
+}
+
+/// New filters, with values one can begin with. `w` and `h`: of the picture.
+fn new_filters(w: usize, h: usize) -> [(&'static str, &'static str, String); 8] {
+    let (x, y) = (w / 2, h / 2);
+    [
+        (
+            "Stretch",
+            "Moves a line, and what is beside it gives way",
+            format!(
+                "{{ kind = \"stretch\", line = [[{}, {y}], [{}, {y}]], by = 0.0, reach = [20, 20], fade = 8, soft = false }}",
+                w / 4,
+                w * 3 / 4
+            ),
+        ),
+        ("Crop", "What there is of the picture; beyond, nothing is known", format!("{{ kind = \"crop\", rect = [0, 0, {w}, {h}] }}")),
+        ("Cut", "A part that is not to be used", format!("{{ kind = \"cut\", rect = [{x}, {y}, {}, {}] }}", x + 10, y + 10)),
+        ("Mirror", "Turned over, left and right", "{ kind = \"mirror\" }".into()),
+        ("Gain", "Red, green and blue times something", "{ kind = \"gain\", color = [1.0, 1.0, 1.0] }".into()),
+        ("Gamma", "Above 1 brighter in the middle, below 1 darker", "{ kind = \"gamma\", value = 1.0 }".into()),
+        (
+            "Gradient",
+            "Brightness that changes evenly from one place to another",
+            format!("{{ kind = \"gradient\", from = [{x}, 0], to = [{x}, {h}], gain = [1.0, 1.0] }}"),
+        ),
+        ("Key", "See-through where it is of this colour", "{ kind = \"key\", color = [255, 0, 255], near = 0 }".into()),
+    ]
+}
+
+/// The filters of the chosen picture, and how it is projected.
+pub fn picture(ui: &mut Ui, s: &mut State) {
+    let k = s.picture;
+    let Some(Value::Table(spec)) = s.table.get("picture").and_then(|p| p.get(k)).cloned() else { return };
+    let Some(l) = &s.loaded else { return };
+    let Some(p) = l.model.pictures.get(k) else { return };
+    let (w, h) = (p.image.w, p.image.h);
+    let tone = l.remap.textures[s.face].scores.get(k).and_then(|t| t.tone);
+    let mut out = Vec::new();
+    let faces: Vec<String> = l.model.faces.iter().map(|f| f.name.clone()).collect();
+    let name = p.name.clone();
+    ui.horizontal(|ui| {
+        ui.strong(&name);
+        for (button, what, mirrored) in [
+            ("Duplicate", "The same picture once more, with all its settings", None),
+            (
+                "Duplicate mirrored",
+                "Also with a mirror as its last filter, and attached from the opposite side: for the other half of something you know to be even",
+                Some((w as f64, faces.as_slice())),
+            ),
+        ] {
+            if ui.button(button).on_hover_text(what).clicked() {
+                s.duplicate(mirrored);
+            }
+        }
+        if ui.button("Remove").on_hover_text("From the model; the file with the picture stays").clicked() {
+            s.done();
+            s.edit("remove picture", |d| d.remove_picture(k));
+            s.filter = None;
+        }
+    });
+    if s.picture != k || s.loaded.as_ref().is_none_or(|l| l.model.pictures.get(k).is_none()) {
+        return;
+    }
+    ui.horizontal(|ui| {
+        ui.strong("Filters");
+        ui.menu_button("Add", |ui| {
+            for (name, what, text) in new_filters(w, h) {
+                if ui.button(name).on_hover_text(what).clicked() {
+                    s.done();
+                    s.edit("add", |d| d.add_filter(k, &text).map(|_| ()));
+                    s.filter = Some(s.filters(k).saturating_sub(1));
+                    ui.close();
+                }
+            }
+        });
+        let what = "Adds a gain that makes this picture as bright as the first one of the chosen face, where both show the same";
+        if ui.add_enabled(tone.is_some(), egui::Button::new("Match")).on_hover_text(what).clicked()
+            && let Some([r, g, b]) = tone
+        {
+            s.done();
+            s.edit("match", |d| d.add_filter(k, &format!("{{ kind = \"gain\", color = [{r:.3}, {g:.3}, {b:.3}] }}")).map(|_| ()));
+            s.filter = Some(s.filters(k).saturating_sub(1));
+        }
+    });
+    let filters = spec.get("filters").and_then(Value::as_array).cloned().unwrap_or_default();
+    for (i, f) in filters.iter().enumerate() {
+        let Value::Table(f) = f else { continue };
+        let here = path!["picture", k, "filters", i];
+        ui.horizontal(|ui| {
+            let off = f.get("off").and_then(Value::as_bool).unwrap_or(false);
+            let mut on = !off;
+            if ui.checkbox(&mut on, "").on_hover_text("Off, it stays in the file but does nothing").changed() {
+                out.push(Change::Bool(here.to_vec(), "off".into(), !on));
+            }
+            let kind = f.get("kind").and_then(Value::as_str).unwrap_or("?");
+            let says = match (kind, f.get("by")) {
+                ("stretch", Some(by)) => format!("{}  stretch by {by}", i + 1),
+                _ => format!("{}  {kind}", i + 1),
+            };
+            if ui.selectable_label(s.filter == Some(i), says).clicked() {
+                s.filter = if s.filter == Some(i) { None } else { Some(i) };
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("x").on_hover_text("Take it out").clicked() {
+                    s.done();
+                    s.edit("remove", |d| d.remove_filter(k, i));
+                    s.filter = None;
+                }
+                for (name, first, to, can) in
+                    [("down", i, i + 1, i + 1 < filters.len()), ("up", i.wrapping_sub(1), i.wrapping_sub(1), i > 0)]
+                {
+                    if ui
+                        .add_enabled(can, egui::Button::new(name).small())
+                        .on_hover_text("Filters work from the first to the last")
+                        .clicked()
+                    {
+                        s.done();
+                        s.edit("swap", |d| d.swap_filters(k, first));
+                        s.filter = Some(to);
+                    }
+                }
+            });
+        });
+        if s.filter == Some(i) {
+            ui.indent(i, |ui| {
+                table(ui, &here, f, &["kind", "off"], &mut out);
+                if f.get("kind").and_then(Value::as_str) == Some("stretch") && !f.contains_key("soft") {
+                    ui.horizontal(|ui| {
+                        ui.weak("soft");
+                        value(ui, &with(&here, "soft"), "soft", &Value::Boolean(false), &mut out);
+                    });
+                }
+            });
+        }
+    }
+    egui::CollapsingHeader::new("Projection").show(ui, |ui| {
+        table(ui, &path!["picture", k], &spec, &["filters", "file", "name", "shows"], &mut out);
+    });
+    apply(s, out);
+}
+
+/// Something round to pull at. The place it was pulled to.
+fn handle(ui: &Ui, painter: &Painter, at: Pos2, color: Color32, what: &str) -> Option<Pos2> {
+    let r = ui.interact(Rect::from_center_size(at, vec2(16.0, 16.0)), ui.scope_id().with(("handle", what)), Sense::drag());
+    painter.circle_filled(at, if r.hovered() || r.dragged() { 7.0 } else { 5.0 }, color);
+    painter.circle_stroke(at, 5.0, Stroke::new(1.0, Color32::BLACK));
+    let r = r.on_hover_text(what);
+    r.dragged().then(|| r.interact_pointer_pos()).flatten()
+}
+
+/// The chosen filter, drawn on the picture. `screen` and `back`: from places in the picture to the screen, and the other way round.
+/// Whether the mouse has something in hand.
+pub fn handles(ui: &Ui, painter: &Painter, s: &mut State, screen: impl Fn(Vec2) -> Pos2, back: impl Fn(Pos2) -> Vec2) -> bool {
+    let Some(n) = s.filter else { return false };
+    let k = s.picture;
+    let Some(Value::Table(t)) = s.table.get("picture").and_then(|p| p.get(k)?.get("filters")?.get(n)).cloned() else { return false };
+    let Ok(FilterSpec { kind, .. }) = FilterSpec::try_from(t) else { return false };
+    let here = path!["picture", k, "filters", n];
+    // What one sees is the picture after all filters, but this one's places are those before the ones that follow it.
+    let all = s.table.get("picture").and_then(|p| p.get(k)?.get("filters")?.as_array()).into_iter().flatten().skip(n + 1);
+    let later: Vec<FilterSpec> = all.filter_map(|f| FilterSpec::try_from(f.as_table()?.clone()).ok()).collect();
+    let Ok(later) = Chain::new(&later, |_| Ok(Vec::new())) else { return false };
+    let Some(wide) = s.loaded.as_ref().and_then(|l| Some(l.model.pictures.get(k)?.image.w as f32)) else { return false };
+    let screen = |p: Vec2| {
+        let p = later.forth(None, glam::vec2(p.x, p.y), wide);
+        screen(vec2(p.x, p.y))
+    };
+    let back = |at: Pos2| {
+        let p = back(at);
+        let p = later.back(None, glam::vec2(p.x, p.y), wide);
+        vec2(p.x, p.y)
+    };
+    let round = |v: f32| f64::from((v * 10.0).round() / 10.0);
+    let point = |p: [f32; 2]| vec2(p[0], p[1]);
+    let mut set: Vec<(Vec<Step>, f64)> = Vec::new();
+    let mut place = |path: Vec<Step>, to: Vec2| {
+        set.push((with(&path, 0), round(to.x)));
+        set.push((with(&path, 1), round(to.y)));
+    };
+    match &kind {
+        Filter::Stretch(f) => {
+            let (along, right, long) = f.axes();
+            let (along, right) = (vec2(along.x, along.y), vec2(right.x, right.y));
+            let a = point(f.line[0]);
+            let beside = |d: f32| [a + right * d, a + along * long + right * d];
+            let line = |d: f32, stroke: Stroke| {
+                painter.line_segment(beside(d).map(&screen), stroke);
+            };
+            line(-f.reach[0], Stroke::new(1.0, REACH));
+            line(f.reach[1], Stroke::new(1.0, REACH));
+            line(0.0, Stroke::new(2.0, LINE));
+            line(f.by, Stroke::new(2.0, MOVED));
+            for (i, what) in ["The line's first end", "The line's second end"].into_iter().enumerate() {
+                if let Some(to) = handle(ui, painter, screen(point(f.line[i])), LINE, what) {
+                    place(with(&with(&here, "line"), i), back(to));
+                }
+            }
+            let mid = |part: f32, d: f32| a + along * (long * part) + right * d;
+            let pulled = |to: Pos2| (back(to) - a).dot(right);
+            let mut new = f.clone();
+            if let Some(to) = handle(ui, painter, screen(mid(0.5, f.by)), MOVED, "Where the line is moved to") {
+                new.by = round(pulled(to)) as f32;
+                new.reach = new.reach.map(|r| r.max((new.by.abs() / new.most()).ceil()));
+            }
+            let least = |f: &Stretch, side: usize| {
+                let towards = if side == 0 { -f.by } else { f.by };
+                (towards.max(0.0) / f.most()).max(1.0).ceil()
+            };
+            for (side, what) in ["How far it gives way on this side", "How far it gives way on that side"].into_iter().enumerate() {
+                let d = if side == 0 { -f.reach[0] } else { f.reach[1] };
+                if let Some(to) = handle(ui, painter, screen(mid(0.25, d)), REACH, what) {
+                    let far = if side == 0 { -pulled(to) } else { pulled(to) };
+                    new.reach[side] = (round(far) as f32).max(least(&new, side));
+                }
+            }
+            if new != *f {
+                set.push((with(&here, "by"), new.by.into()));
+                (0..2).for_each(|i| set.push((with(&with(&here, "reach"), i), new.reach[i].into())));
+            }
+        }
+        Filter::Crop { rect: [l, t, r, b] } | Filter::Cut { rect: [l, t, r, b] } => {
+            let of = Rect::from_two_pos(screen(vec2(*l, *t)), screen(vec2(*r, *b)));
+            painter.rect_stroke(of, 0.0, Stroke::new(1.5, LINE), egui::StrokeKind::Middle);
+            let path = with(&here, "rect");
+            for (first, at, what) in [(0, vec2(*l, *t), "Upper left corner"), (2, vec2(*r, *b), "Lower right corner")] {
+                if let Some(to) = handle(ui, painter, screen(at), LINE, what).map(&back) {
+                    // Whole pixels: a crop goes between them.
+                    set.push((with(&path, first), to.x.round().into()));
+                    set.push((with(&path, first + 1), to.y.round().into()));
+                }
+            }
+        }
+        Filter::Gradient { from, to, .. } => {
+            painter.line_segment([screen(point(*from)), screen(point(*to))], Stroke::new(1.5, LINE));
+            for (key, at, what) in [("from", from, "From here"), ("to", to, "To here")] {
+                if let Some(to) = handle(ui, painter, screen(point(*at)), LINE, what) {
+                    place(with(&here, key), back(to));
+                }
+            }
+        }
+        _ => {}
+    }
+    let busy = !set.is_empty();
+    if busy {
+        s.edit(&format!("handles {k} {n}"), |d| set.iter().try_for_each(|(path, to)| d.set_number(path, *to)));
+    }
+    busy
+}

@@ -59,7 +59,7 @@ The inside of an arch is drawn only in the view past it, and only its further ha
 
 - In the view past it the nearer post hides the back of the further lining. So that view says how thick the wall is at least; for more, ask the front view. What is hidden stays open or is filled.
 - If a drawn edge lies beside the model's although the sizes fit, suspect the projection within a step before the shape: by a factor or in true perspective makes a large difference close by.
-- Fit with the empty parts of the pictures counting as empty (`window`, not `piece`), or nothing says where the shape ends.
+- Fit with the empty parts of the pictures counting as empty (a `crop`, not `piece`), or nothing says where the shape ends.
 
 ## Metal frames
 

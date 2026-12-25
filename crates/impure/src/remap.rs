@@ -25,7 +25,7 @@ pub enum Source {
 pub struct Texel {
     pub color: Rgba,
     pub source: Source,
-    /// The pixel of the picture it is from.
+    /// The pixel of the picture's file it is from.
     pub pixel: [usize; 2],
     /// Pixels of that picture to a texel, in the worse direction; 0 without a picture.
     pub density: f32,
@@ -154,6 +154,7 @@ pub(crate) fn each<T: Sync, R: Send>(of: &[T], f: impl Fn(usize, &T) -> R + Sync
 struct Seen {
     density: f32,
     pixel: [usize; 2],
+    color: Rgba,
 }
 
 /// A texel as a picture has it, if it is to be used.
@@ -161,25 +162,33 @@ fn at(views: &[&[Option<Seen>]], k: usize, i: usize) -> Option<Seen> {
     views[k].get(i).copied().flatten()
 }
 
+/// Pixels of the file to a texel around `on`, in the direction with fewest and in that with most. `from`: where in the file a place is from.
+fn pixels(from: impl Fn(Vec2) -> Option<Vec2>, on: Vec2, step: Vec2) -> Option<[f32; 2]> {
+    let way = |d: Vec2| Some(from(on + d / 2.0)? - from(on - d / 2.0)?);
+    let (u, v) = (way(vec2(step.x, 0.0))?, way(vec2(0.0, step.y))?);
+    // A picture turned over is as dense as before.
+    density(u, v).or_else(|| density(v, u))
+}
+
 fn look(p: &Picture, hits: &Hits, faces: &[Face], n: usize, on: Vec2, step: Vec2) -> Option<Seen> {
     let place = |on: Vec2| p.place(faces, n, on);
     let at = place(on)?;
     let across = place(on + vec2(step.x / 2.0, 0.0))? - place(on - vec2(step.x / 2.0, 0.0))?;
     let down = place(on + vec2(0.0, step.y / 2.0))? - place(on - vec2(0.0, step.y / 2.0))?;
-    let [density, _] = density(across.xy(), down.xy())?;
-    let (x, y) = (at.x.floor() as i32, at.y.floor() as i32);
-    if p.at(x, y)?[3] == 0 {
-        return None;
-    }
+    // Whether it is seen from outside is a matter of the projection; how dense it is, of the file.
+    density(across.xy(), down.xy())?;
+    let from = |on: Vec2| Some(p.back(n, place(on)?.xy()));
+    let [density, _] = pixels(from, on, step)?;
+    let (pixel, color) = p.look(Some(n), at.xy()).filter(|l| l.1[3] > 0)?;
     let fine = at.xy() * FINE as f32;
     let hidden = hits.get(fine.x.floor() as i32, fine.y.floor() as i32).is_some_and(|h| {
         // Where faces meet, the other one may be there by a hair.
         let near = across.z.abs() + down.z.abs() + 1e-4;
         // What is bent may stand before itself.
-        let other = h.face != n || !faces[n].is_flat() && h.on.distance(p.drawn(n, on)) > 4.0 * step.max_element();
+        let other = h.face != n || !faces[n].is_flat() && h.on.distance(on) > 4.0 * step.max_element();
         other && h.away < at.z - near
     });
-    (!hidden).then_some(Seen { density, pixel: [x as usize, y as usize] })
+    (!hidden).then_some(Seen { density, pixel, color })
 }
 
 /// How fine the finest picture of a face is there: pixels to a unit of space, across, in the direction where it has most.
@@ -195,11 +204,8 @@ fn finest(m: &Model, n: usize, allowed: &[bool], seen: &[Option<Hits>]) -> Optio
         for i in 0..PLACES * PLACES {
             let on = vec2((i % PLACES) as f32 + 0.5, (i / PLACES) as f32 + 0.5) / PLACES as f32 * f.size;
             if f.has(on, Vec2::ZERO) && look(p, hits, &m.faces, n, on, step).is_some() {
-                let place = |on: Vec2| p.place(&m.faces, n, on);
-                let ways = |d: Vec2| Some((place(on + d / 2.0)? - place(on - d / 2.0)?).xy() / unit);
-                if let Some([_, most]) = ways(vec2(step.x, 0.0)).zip(ways(vec2(0.0, step.y))).and_then(|(u, v)| density(u, v)) {
-                    found.push(most);
-                }
+                let from = |on: Vec2| Some(p.back(n, p.place(&m.faces, n, on)?.xy()));
+                found.extend(pixels(from, on, step).map(|[_, most]| most / unit));
             }
         }
         found.sort_by(f32::total_cmp);
@@ -264,15 +270,14 @@ fn texture(m: &Model, n: usize, sight: &FaceSight, without: Option<usize>, warni
         if !on[i] {
             texel.source = Source::Outside;
         } else if let Some((k, s)) = from.0[i].and_then(|k| Some((k, at(&views, k, i)?))) {
-            let c = m.pictures[k].image.get(s.pixel[0], s.pixel[1]);
-            *texel = Texel { color: times(c, m.pictures[k].gain), source: Source::Picture(k), pixel: s.pixel, density: s.density };
+            *texel = Texel { color: s.color, source: Source::Picture(k), pixel: s.pixel, density: s.density };
             used[k] += 1;
         }
     }
     t.scores.iter_mut().zip(used).for_each(|(s, n)| s.used = n as f32 / all);
     if let Some(b) = t.base {
         for k in (0..m.pictures.len()).filter(|&k| k != b) {
-            t.scores[k].tone = tone(m, b, k, &views);
+            t.scores[k].tone = tone(b, k, &views);
         }
     }
 
@@ -295,44 +300,48 @@ fn texture(m: &Model, n: usize, sight: &FaceSight, without: Option<usize>, warni
     t
 }
 
+/// Which face lies beyond the edge of this one at a place not more than `far` outside it, if they are folded flat, and where on that face.
+pub fn neighbour(faces: &[Face], n: usize, p: Vec2, far: f32) -> Option<(usize, Vec2)> {
+    let edges = |f: &Face| (0..f.corners.len()).map(|i| (i, (i + 1) % f.corners.len())).collect::<Vec<_>>();
+    let f = &faces[n];
+    // The nearest place on an edge, and how far away it is.
+    let near = edges(f).into_iter().filter_map(|(i, j)| {
+        let (a, along) = (f.outline()[i], f.outline()[j] - f.outline()[i]);
+        let part = ((p - a).dot(along) / along.length_squared().max(1e-12)).clamp(0.0, 1.0);
+        let from = p - (a + along * part);
+        // Beyond a corner there is nothing, but where an edge is round one has to look around small ones.
+        let aslant = from.normalize_or_zero().dot(along.normalize_or_zero()).abs();
+        (aslant < 0.3).then(|| (from.length(), f.corners[i].lerp(f.corners[j], part)))
+    });
+    let (away, at) = near.min_by(|a, b| a.0.total_cmp(&b.0)).filter(|e| e.0 <= far)?;
+    faces.iter().enumerate().filter(|(k, _)| *k != n).find_map(|(k, g)| {
+        edges(g).into_iter().find_map(|(i, j)| {
+            let along = g.corners[j] - g.corners[i];
+            let part = ((at - g.corners[i]).dot(along) / along.length_squared().max(1e-12)).clamp(0.0, 1.0);
+            if at.distance(g.corners[i] + along * part) > 1e-3 * f.size.max_element() {
+                return None;
+            }
+            let (a, b) = (g.outline()[i], g.outline()[j]);
+            let on = a.lerp(b, part) + vec2(b.y - a.y, a.x - b.x).normalize_or_zero() * away;
+            g.has(on, Vec2::ZERO).then_some((k, on))
+        })
+    })
+}
+
 /// A face with what its neighbours have beyond its edges, folded flat: lines that should go on from one face to the next do so here, or
 /// they do not. `margin`: so many texels all around, and as many into what is cut out of it.
 pub fn with_neighbours(m: &Model, textures: &[Texture], n: usize, margin: usize) -> Image {
     let (f, t) = (&m.faces[n], &textures[n]);
     let step = f.size / vec2(t.w as f32, t.h as f32);
-    let far = margin as f32 * step.max_element();
-    let edges = |f: &Face| -> Vec<(usize, usize)> { (0..f.corners.len()).map(|i| (i, (i + 1) % f.corners.len())).collect() };
-    let own = edges(f);
-    let others: Vec<(usize, Vec<(usize, usize)>)> = (0..m.faces.len()).filter(|&k| k != n).map(|k| (k, edges(&m.faces[k]))).collect();
-    let beyond = |p: Vec2| -> Option<Rgba> {
-        // The nearest place on an edge, and how far away it is.
-        let near = own.iter().map(|&(i, j)| {
-            let (a, along) = (f.outline()[i], f.outline()[j] - f.outline()[i]);
-            let part = ((p - a).dot(along) / along.length_squared().max(1e-12)).clamp(0.0, 1.0);
-            (p.distance(a + along * part), f.corners[i].lerp(f.corners[j], part))
-        });
-        let (away, at) = near.min_by(|a, b| a.0.total_cmp(&b.0)).filter(|e| e.0 <= far)?;
-        others.iter().find_map(|(k, edges)| {
-            let (g, u) = (&m.faces[*k], &textures[*k]);
-            edges.iter().find_map(|&(i, j)| {
-                let along = g.corners[j] - g.corners[i];
-                let part = ((at - g.corners[i]).dot(along) / along.length_squared().max(1e-12)).clamp(0.0, 1.0);
-                if at.distance(g.corners[i] + along * part) > 1e-3 * f.size.max_element() {
-                    return None;
-                }
-                let (a, b) = (g.outline()[i], g.outline()[j]);
-                let inward = vec2(b.y - a.y, a.x - b.x).normalize_or_zero();
-                let on = a.lerp(b, part) + inward * away;
-                g.has(on, Vec2::ZERO).then(|| u.px[u.texel(g, on)].color)
-            })
-        })
-    };
     Image::from_fn(t.w + 2 * margin, t.h + 2 * margin, |x, y| {
-        let p = (vec2(x as f32, y as f32) - margin as f32 + 0.5) * step;
         let i = |v: usize, most: usize| v.checked_sub(margin).filter(|&v| v < most);
         match (i(x, t.w), i(y, t.h)) {
             (Some(x), Some(y)) if t.px[y * t.w + x].source != Source::Outside => t.px[y * t.w + x].color,
-            _ => beyond(p).unwrap_or([0; 4]),
+            _ => {
+                let p = (vec2(x as f32, y as f32) - margin as f32 + 0.5) * step;
+                let there = neighbour(&m.faces, n, p, margin as f32 * step.max_element());
+                there.map_or([0; 4], |(k, on)| textures[k].px[textures[k].texel(&m.faces[k], on)].color)
+            }
         }
     })
 }
@@ -415,21 +424,15 @@ fn neighbours(w: usize, h: usize, i: usize) -> impl Iterator<Item = usize> {
 }
 
 /// How many times brighter `a` is than `b` where both show the same.
-fn tone(m: &Model, a: usize, b: usize, views: &[&[Option<Seen>]]) -> Option<[f32; 3]> {
+fn tone(a: usize, b: usize, views: &[&[Option<Seen>]]) -> Option<[f32; 3]> {
     let (mut sums, mut n) = ([[0.0f32; 3]; 2], 0);
     for (p, q) in views[a].iter().zip(views[b]).filter_map(|(p, q)| Some((p.as_ref()?, q.as_ref()?))) {
-        for (sum, (k, s)) in sums.iter_mut().zip([(a, p), (b, q)]) {
-            let c = m.pictures[k].image.get(s.pixel[0], s.pixel[1]);
-            (0..3).for_each(|i| sum[i] += f32::from(c[i]) * m.pictures[k].gain[i]);
+        for (sum, s) in sums.iter_mut().zip([p, q]) {
+            (0..3).for_each(|i| sum[i] += f32::from(s.color[i]));
         }
         n += 1;
     }
     (n >= 16).then(|| [0, 1, 2].map(|i| sums[0][i].max(1.0) / sums[1][i].max(1.0)))
-}
-
-pub(crate) fn times(c: Rgba, gain: [f32; 3]) -> Rgba {
-    let one = |i: usize| (f32::from(c[i]) * gain[i]).round().clamp(0.0, 255.0) as u8;
-    [one(0), one(1), one(2), c[3]]
 }
 
 fn fill(t: &mut Texture, way: Fill) {

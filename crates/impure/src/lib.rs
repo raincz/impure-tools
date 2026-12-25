@@ -5,11 +5,16 @@
 //! and says for every texel where it is from and how dense it was there. [`check`] draws the result through a picture's own projection to
 //! compare the two. [`export`] writes it all down.
 //!
+//! [`filter`] is what can be done to a picture before that, and [`edit`] changes a model's file and leaves its comments alone.
+//!
 //! [`imposter`], [`relief`] and [`solid`] were made for one game and carried over, as examples of shapes still to come.
 //! Nothing here knows a game.
 
+pub mod align;
 pub mod check;
+pub mod edit;
 pub mod export;
+pub mod filter;
 pub mod geometry;
 pub mod image;
 pub mod imposter;

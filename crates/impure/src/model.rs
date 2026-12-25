@@ -1,6 +1,7 @@
 //! The file that describes a model, and all of it loaded. `docs/format.md` explains it to who writes one.
 
 use crate::Result;
+use crate::filter::{Chain, FilterSpec};
 use crate::geometry::{Face, Shape};
 use crate::image::{Image, Rgba};
 use crate::projection::{Projection, View};
@@ -78,91 +79,20 @@ pub struct PictureSpec {
     pub at: [f32; 3],
     #[serde(default)]
     pub turn: f32,
-    /// The picture is the mirror image of what it shows, and is turned back first.
+    /// What is done to it before it is used, one after the other.
     #[serde(default)]
-    pub mirror: bool,
-    /// Left, top, right, bottom of what there is of the picture. Beyond it nothing is known; within it see-through means that nothing is there.
-    pub window: Option<[usize; 4]>,
+    pub filters: Vec<FilterSpec>,
     /// A piece cut out by itself: where it is see-through it says nothing, instead of that nothing is there.
     #[serde(default)]
     pub piece: bool,
-    /// The same kind of rectangles where it must not be used.
-    #[serde(default)]
-    pub never: Vec<[usize; 4]>,
     /// Only these faces, though more would be in it. Names may end in `*`.
     pub shows: Option<Vec<String>>,
     /// Its density counts so many times.
     #[serde(default = "one")]
     pub weight: f32,
-    /// Its colours times this, to make it as bright as the others.
-    #[serde(default = "ones")]
-    pub gain: [f32; 3],
-    /// Where what is drawn does not lie where it belongs on a face.
-    #[serde(default)]
-    pub align: Vec<AlignSpec>,
     /// Not used at all.
     #[serde(default)]
     pub off: bool,
-}
-
-/// A stretch along one direction of a face's texture. Places go from 0 to 1, from left to right or from the top down.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AlignSpec {
-    pub face: String,
-    pub along: Along,
-    /// Each: where the projection puts something, and where it belongs. Between two of them it is stretched evenly. The ends stay where they
-    /// are, if nothing else is said.
-    pub pairs: Vec<[f32; 2]>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Along {
-    Right,
-    Down,
-}
-
-/// Ready to be used, in space instead of from 0 to 1.
-#[derive(Debug, Clone)]
-struct Stretch {
-    face: usize,
-    along: Along,
-    pairs: Vec<[f32; 2]>,
-}
-
-impl Stretch {
-    fn new(faces: &[Face], a: &AlignSpec) -> Result<Vec<Stretch>> {
-        let mut pairs = a.pairs.clone();
-        if pairs.first().is_none_or(|p| p[0] > 0.0 && p[1] > 0.0) {
-            pairs.insert(0, [0.0; 2]);
-        }
-        if pairs.last().is_none_or(|p| p[0] < 1.0 && p[1] < 1.0) {
-            pairs.push([1.0; 2]);
-        }
-        if pairs.len() < 2 || pairs.windows(2).any(|w| (0..2).any(|k| w[1][k] - w[0][k] < 1e-5 || !w[1][k].is_finite())) {
-            return Err(format!("align {}: both places have to grow from pair to pair", a.face).into());
-        }
-        let one = |face: usize| {
-            let long = if a.along == Along::Right { faces[face].size.x } else { faces[face].size.y };
-            Stretch { face, along: a.along, pairs: pairs.iter().map(|p| p.map(|v| v * long)).collect() }
-        };
-        Ok(named(faces, &a.face)?.into_iter().map(one).collect())
-    }
-
-    /// From the place `from` in each pair to the other one.
-    fn moved(&self, on: Vec2, from: usize) -> Vec2 {
-        let v = if self.along == Along::Right { on.x } else { on.y };
-        let last = self.pairs.len() - 2;
-        let k = self.pairs.iter().skip(1).position(|p| v < p[from]).unwrap_or(last).min(last);
-        let (a, b) = (self.pairs[k], self.pairs[k + 1]);
-        let to = a[1 - from] + (v - a[from]) / (b[from] - a[from]) * (b[1 - from] - a[1 - from]);
-        if self.along == Along::Right { Vec2::new(to, on.y) } else { Vec2::new(on.x, to) }
-    }
-}
-
-fn ones() -> [f32; 3] {
-    [1.0; 3]
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -203,40 +133,40 @@ pub struct Picture {
     pub file: PathBuf,
     pub image: Image,
     pub view: View,
-    pub window: [usize; 4],
+    pub filters: Chain,
     pub piece: bool,
-    pub never: Vec<[usize; 4]>,
     /// The numbers of the faces it is for, if not all.
     pub shows: Option<Vec<usize>>,
     pub weight: f32,
-    pub gain: [f32; 3],
-    align: Vec<Stretch>,
     pub off: bool,
 }
 
 impl Picture {
-    /// Where a point of a face is in the picture, and how far away. What was said of its alignment counts.
+    /// Where a point of a face is in the picture as its filters leave it, and how far away.
     pub fn place(&self, faces: &[Face], face: usize, on: Vec2) -> Option<Vec3> {
-        let on = self.drawn(face, on);
         self.view.place(faces[face].at(on), face, on)
     }
 
-    /// For a place on a face the one the projection has there.
-    pub fn drawn(&self, face: usize, on: Vec2) -> Vec2 {
-        self.align.iter().filter(|a| a.face == face).fold(on, |on, a| a.moved(on, 1))
+    /// The pixel of the file that ends up at a place of the filtered picture, and its colour there; see-through if nothing is there. None
+    /// where nothing is known. Some filters are for some faces only.
+    pub fn look(&self, face: Option<usize>, p: Vec2) -> Option<([usize; 2], Rgba)> {
+        self.filters.look(&self.image, face, p).filter(|(_, c)| c[3] > 0 || !self.piece)
     }
 
-    /// The other way round: for a place where the projection has something the one it belongs to.
-    pub fn belongs(&self, face: usize, on: Vec2) -> Vec2 {
-        self.align.iter().rev().filter(|a| a.face == face).fold(on, |on, a| a.moved(on, 0))
+    /// Where in the file a place of the filtered picture is from.
+    pub fn back(&self, face: usize, p: Vec2) -> Vec2 {
+        self.filters.back(Some(face), p, self.image.w as f32)
     }
 
-    /// The colour there. None beyond what there is of the picture, or where it must not be used.
-    pub fn at(&self, x: i32, y: i32) -> Option<Rgba> {
-        let (x, y) = (usize::try_from(x).ok()?, usize::try_from(y).ok()?);
-        let within = |r: &[usize; 4]| (r[0]..r[2]).contains(&x) && (r[1]..r[3]).contains(&y);
-        let color = (within(&self.window) && !self.never.iter().any(within)).then(|| self.image.get(x, y))?;
-        (color[3] > 0 || !self.piece).then_some(color)
+    /// Where a place of the file ends up in the filtered picture.
+    pub fn forth(&self, face: usize, p: Vec2) -> Vec2 {
+        self.filters.forth(Some(face), p, self.image.w as f32)
+    }
+
+    /// The picture as its filters leave it, as large as it was.
+    pub fn filtered(&self) -> Image {
+        let at = |x: usize, y: usize| self.look(None, Vec2::new(x as f32 + 0.5, y as f32 + 0.5));
+        Image::from_fn(self.image.w, self.image.h, |x, y| at(x, y).map_or([0; 4], |l| l.1))
     }
 }
 
@@ -271,16 +201,21 @@ impl Model {
     /// `art`: the folder the pictures and patches are in; that of the file itself if None.
     pub fn load(file: &Path, art: Option<&Path>) -> Result<Model> {
         let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
-        let spec: Spec = toml::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))?;
         let art = art.or(file.parent()).unwrap_or(Path::new("")).to_path_buf();
-        let mut model = Model::new(spec, |f| Image::load(&art.join(f)))?;
+        Model::parse(&text, file, |f| Image::load(&art.join(f)))
+    }
+
+    /// Out of the text of a file that may not be written yet. The model is called like the file, if the text does not say otherwise.
+    pub fn parse(text: &str, file: &Path, picture: impl FnMut(&Path) -> Result<Image>) -> Result<Model> {
+        let spec: Spec = toml::from_str(text).map_err(|e| format!("{}: {e}", file.display()))?;
+        let mut model = Model::new(spec, picture)?;
         if model.name.is_empty() {
             model.name = file.file_stem().unwrap_or_default().to_string_lossy().into();
         }
         Ok(model)
     }
 
-    pub fn new(spec: Spec, picture: impl Fn(&Path) -> Result<Image>) -> Result<Model> {
+    pub fn new(spec: Spec, mut picture: impl FnMut(&Path) -> Result<Image>) -> Result<Model> {
         let positive = |v: f32, what: &str| if v > 0.0 && v.is_finite() { Ok(()) } else { Err(format!("{what} must be more than 0")) };
         positive(spec.tall, "tall")?;
         let mut faces: Vec<Face> = Vec::new();
@@ -313,30 +248,10 @@ impl Model {
             };
             let view = View::new(&p.projection, p.turn, p.at, spec.tall, corners).map_err(|e| format!("picture {name}: {e}"))?;
             positive(p.weight, "weight")?;
-            p.gain.into_iter().try_for_each(|g| positive(g, "gain"))?;
-            let mut image = picture(&p.file)?;
-            if p.mirror {
-                image.px.chunks_mut(image.w).for_each(|row| row.reverse());
-            }
+            let image = picture(&p.file)?;
+            let filters = Chain::new(&p.filters, |n| named(&faces, n)).map_err(|e| format!("picture {name}: {e}"))?;
             let shows = p.shows.map(|of| of.iter().map(|n| named(&faces, n)).collect::<Result<Vec<_>>>()).transpose()?.map(|n| n.concat());
-            let align = p.align.iter().map(|a| Stretch::new(&faces, a)).collect::<Result<Vec<_>>>();
-            let align = align.map_err(|e| format!("picture {name}: {e}"))?.concat();
-            let window = p.window.unwrap_or([0, 0, image.w, image.h]);
-            let window = [window[0], window[1], window[2].min(image.w), window[3].min(image.h)];
-            pictures.push(Picture {
-                name,
-                file: p.file,
-                image,
-                view,
-                window,
-                piece: p.piece,
-                never: p.never,
-                shows,
-                weight: p.weight,
-                gain: p.gain,
-                align,
-                off: p.off,
-            });
+            pictures.push(Picture { name, file: p.file, image, view, filters, piece: p.piece, shows, weight: p.weight, off: p.off });
         }
         // Their numbers must fit into a byte, with some left for other things.
         if pictures.len() > 200 {

@@ -1,0 +1,355 @@
+//! Changing a model's file without touching what one did not mean to change: comments, order and spaces stay as they are.
+
+use crate::Result;
+use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, Value};
+
+/// One step down into a file: `picture`, 3, `filters`, 0, `by`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Step {
+    Key(String),
+    At(usize),
+}
+
+impl From<&str> for Step {
+    fn from(s: &str) -> Step {
+        Step::Key(s.into())
+    }
+}
+
+impl From<usize> for Step {
+    fn from(n: usize) -> Step {
+        Step::At(n)
+    }
+}
+
+/// `path!["picture", 3, "at"]`
+#[macro_export]
+macro_rules! path {
+    ($($step:expr),* $(,)?) => { [$($crate::edit::Step::from($step)),*] };
+}
+
+#[derive(Debug, Clone)]
+pub struct Document(DocumentMut);
+
+impl Document {
+    pub fn new(text: &str) -> Result<Document> {
+        Ok(Document(text.parse::<DocumentMut>()?))
+    }
+
+    pub fn text(&self) -> String {
+        self.0.to_string()
+    }
+
+    fn item(&mut self, path: &[Step]) -> Result<&mut Item> {
+        let mut at = self.0.as_item_mut();
+        for step in path {
+            let next = match step {
+                Step::Key(k) => at.get_mut(k.as_str()),
+                Step::At(n) => at.get_mut(*n),
+            };
+            at = next.ok_or_else(|| format!("nothing at {step:?}"))?;
+        }
+        Ok(at)
+    }
+
+    /// In place of what is there. Whole numbers are written as such.
+    pub fn set(&mut self, path: &[Step], to: impl Into<Value>) -> Result<()> {
+        let value = self.item(path)?.as_value_mut().ok_or("no value to set there")?;
+        let decor = value.decor().clone();
+        *value = to.into();
+        *value.decor_mut() = decor;
+        Ok(())
+    }
+
+    pub fn set_number(&mut self, path: &[Step], to: f64) -> Result<()> {
+        // Finer than one sees. And no 0.30000001.
+        let to = (to * 1e4).round() / 1e4;
+        if to == to.trunc() && to.abs() < 1e9 { self.set(path, to as i64) } else { self.set(path, to) }
+    }
+
+    /// In a table, whether the key is there already or not.
+    pub fn put(&mut self, table: &[Step], key: &str, to: impl Into<Value>) -> Result<()> {
+        let inside = self.item(table)?.as_table_like_mut().ok_or("no table")?;
+        if inside.contains_key(key) {
+            let path: Vec<Step> = table.iter().cloned().chain([key.into()]).collect();
+            return self.set(&path, to);
+        }
+        inside.insert(key, Item::Value(to.into()));
+        Ok(())
+    }
+
+    fn filters(&mut self, picture: usize) -> Result<&mut Array> {
+        let table = self.item(&path!["picture", picture])?.as_table_like_mut().ok_or("the picture is no table")?;
+        if table.get("filters").is_none() {
+            table.insert("filters", Item::Value(Value::Array(Array::new())));
+        }
+        table.get_mut("filters").and_then(|f| f.as_array_mut()).ok_or_else(|| "filters is no list".into())
+    }
+
+    /// `filter` as in the file: `{ kind = "mirror" }`. After all others.
+    pub fn add_filter(&mut self, picture: usize, filter: &str) -> Result<usize> {
+        let mut value: Value = filter.parse()?;
+        value.decor_mut().set_prefix("\n    ");
+        let all = self.filters(picture)?;
+        all.push_formatted(value);
+        all.set_trailing_comma(true);
+        all.set_trailing("\n");
+        Ok(all.len() - 1)
+    }
+
+    pub fn set_filter(&mut self, picture: usize, n: usize, filter: &str) -> Result<()> {
+        self.set(&path!["picture", picture, "filters", n], filter.parse::<Value>()?)
+    }
+
+    pub fn remove_filter(&mut self, picture: usize, n: usize) -> Result<()> {
+        let all = self.filters(picture)?;
+        if n >= all.len() {
+            return Err(format!("there is no filter {n}").into());
+        }
+        all.remove(n);
+        Ok(())
+    }
+
+    fn pictures(&mut self) -> Result<&mut ArrayOfTables> {
+        self.item(&path!["picture"])?.as_array_of_tables_mut().ok_or_else(|| "the pictures are not written as [[picture]]".into())
+    }
+
+    /// The same picture once more, right after it, with all that is said of it. Where a face lists the pictures it may be made from, the new
+    /// one stands beside the old one. `mirrored`: how wide the picture is, and all faces there are. Then a mirror is the last of its filters,
+    /// so that those before it go on working as they do, and it is attached from the other side of the model's middle, x = 0. That the
+    /// thing is even is for who asks for this to know. The number of the new one.
+    pub fn duplicate(&mut self, picture: usize, mirrored: Option<(f64, &[String])>) -> Result<usize> {
+        let tables = self.pictures()?;
+        let names: Vec<String> = tables.iter().map(name_of).collect();
+        let mut new = tables.get(picture).ok_or_else(|| format!("there is no picture {picture}"))?.clone();
+        let old = &names[picture];
+        let end = if mirrored.is_some() { "mirrored" } else { "copy" };
+        let numbered = (2..).map(|n| format!("{old}-{end}-{n}"));
+        let name = std::iter::once(format!("{old}-{end}")).chain(numbered).find(|n| !names.contains(n)).unwrap_or_default();
+        // A comment before it is about the old one.
+        new.decor_mut().set_prefix("\n");
+        anywhere(&mut new);
+        if new.contains_key("name") {
+            new["name"] = toml_edit::value(&name);
+        } else {
+            // First of all, where one looks for it.
+            let rest: Vec<(String, Item)> = new.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
+            let keys: Vec<_> = rest.iter().map(|(k, _)| new.key(k).cloned()).collect();
+            rest.iter().for_each(|(k, _)| drop(new.remove(k)));
+            new.insert("name", toml_edit::value(&name));
+            for ((k, v), key) in rest.into_iter().zip(keys) {
+                match key {
+                    Some(key) => new.insert_formatted(&key, v),
+                    None => new.insert(&k, v),
+                };
+            }
+        }
+        if let Some((wide, faces)) = mirrored {
+            other_side(&mut new, wide, faces)?;
+        }
+        tables.insert(picture + 1, new);
+        if mirrored.is_some() {
+            self.add_filter(picture + 1, "{ kind = \"mirror\" }")?;
+        }
+        self.listed(|list| {
+            let at = list.iter().position(|v| v.as_str() == Some(old));
+            if let Some(at) = at {
+                list.insert(at + 1, name.as_str());
+            }
+        });
+        Ok(picture + 1)
+    }
+
+    /// Also from the lists of faces.
+    pub fn remove_picture(&mut self, picture: usize) -> Result<()> {
+        let all = self.pictures()?;
+        let name = name_of(all.get(picture).ok_or_else(|| format!("there is no picture {picture}"))?);
+        all.remove(picture);
+        self.listed(|list| list.retain(|v| v.as_str() != Some(&name)));
+        Ok(())
+    }
+
+    /// For every list of pictures a face has.
+    fn listed(&mut self, change: impl Fn(&mut Array)) {
+        let faces = self.0.get_mut("face").and_then(|f| f.as_array_of_tables_mut());
+        for f in faces.into_iter().flat_map(|f| f.iter_mut()) {
+            if let Some(list) = f.get_mut("from").and_then(|l| l.as_array_mut()) {
+                change(list);
+            }
+        }
+    }
+
+    /// The one after it goes before it.
+    pub fn swap_filters(&mut self, picture: usize, n: usize) -> Result<()> {
+        let all = self.filters(picture)?;
+        if n + 1 >= all.len() {
+            return Err(format!("there is no filter after {n}").into());
+        }
+        let mut next = all.remove(n + 1);
+        // Spaces and comments belong to the place, not to what stands there.
+        let here = all.get(n).map(|v| v.decor().clone()).unwrap_or_default();
+        let there = std::mem::replace(next.decor_mut(), here);
+        all.insert_formatted(n, next);
+        if let Some(v) = all.get_mut(n + 1) {
+            *v.decor_mut() = there;
+        }
+        Ok(())
+    }
+}
+
+/// As a model calls the picture.
+fn name_of(t: &Table) -> String {
+    let text = |k: &str| t.get(k).and_then(|v| v.as_str());
+    let file = || std::path::Path::new(text("file").unwrap_or_default()).file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    text("name").map_or_else(file, String::from)
+}
+
+/// Forget where in the file it was, or its parts would be written among those of the one it is a copy of.
+fn anywhere(t: &mut Table) {
+    t.set_position(None);
+    t.iter_mut().filter_map(|(_, v)| v.as_table_mut()).for_each(anywhere);
+}
+
+/// A picture seen from the other side of the plane x = 0, and turned over, so that a point is drawn where its mirror image was.
+fn other_side(t: &mut Table, wide: f64, faces: &[String]) -> Result<()> {
+    fn change(v: Option<&mut Item>, to: impl Fn(f64) -> f64) {
+        let Some(v) = v.and_then(|v| v.as_value_mut()) else { return };
+        let Some(now) = v.as_float().or(v.as_integer().map(|n| n as f64)) else { return };
+        // No -0.
+        let new = (to(now) * 1e4).round() / 1e4 + 0.0;
+        let decor = v.decor().clone();
+        *v = if new == new.trunc() { (new as i64).into() } else { new.into() };
+        *v.decor_mut() = decor;
+    }
+    let (minus, over) = (|v: f64| -v, |v: f64| wide - v);
+    change(t.get_mut("turn"), minus);
+    change(t.get_mut("at").and_then(|a| a.get_mut(0)), minus);
+    // Left becomes right in the names of faces, if there are such.
+    let swapped = |n: &str| {
+        let to: String = n
+            .split_inclusive(['.', '-'])
+            .map(|w| match w.trim_end_matches(['.', '-']) {
+                "left" => w.replace("left", "right"),
+                "right" => w.replace("right", "left"),
+                _ => w.into(),
+            })
+            .collect();
+        let there = to.strip_suffix('*').map_or(faces.contains(&to), |begin| faces.iter().any(|f| f.starts_with(begin)));
+        if there { to } else { n.to_string() }
+    };
+    let rename = |list: Option<&mut Item>| {
+        for v in list.and_then(|l| l.as_array_mut()).into_iter().flat_map(|l| l.iter_mut()) {
+            if let Some(n) = v.as_str().map(&swapped) {
+                let decor = v.decor().clone();
+                *v = n.into();
+                *v.decor_mut() = decor;
+            }
+        }
+    };
+    rename(t.get_mut("shows"));
+    let filters = t.get_mut("filters").and_then(|f| f.as_array_mut());
+    for f in filters.into_iter().flat_map(|f| f.iter_mut()).filter_map(|f| f.as_inline_table_mut()) {
+        for v in f.get_mut("faces").and_then(|l| l.as_array_mut()).into_iter().flat_map(|l| l.iter_mut()) {
+            if let Some(n) = v.as_str().map(&swapped) {
+                *v = n.into();
+            }
+        }
+    }
+    let p = t.get_mut("projection").ok_or("the picture has no projection")?;
+    ["middle", "origin"].into_iter().for_each(|k| change(p.get_mut(k).and_then(|v| v.get_mut(0)), over));
+    match p.get("kind").and_then(|k| k.as_str()) {
+        Some("flat" | "steps") => {}
+        Some("camera") => ["eye", "to"].into_iter().for_each(|k| change(p.get_mut(k).and_then(|v| v.get_mut(0)), minus)),
+        // Of the ways along each axis: x itself is turned round, and so is what is to the right in the picture.
+        Some("linear") => {
+            for (k, n) in [("x", 1), ("y", 0), ("z", 0)] {
+                change(p.get_mut(k).and_then(|v| v.get_mut(n)), minus);
+            }
+        }
+        _ => return Err("by its corners a picture cannot be attached to the other side; make a plain copy and give its places".into()),
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TEXT: &str = "\
+# A model.
+name = \"m\"
+
+[[picture]]
+file = \"a.png\" # the best one
+at = [0, 0.5, -1]
+filters = [
+    # first of all
+    { kind = \"mirror\" },
+    { kind = \"gain\", color = [1, 1, 1] },
+]
+
+[[picture]]
+file = \"b.png\"
+";
+
+    #[test]
+    fn a_number_changes_and_nothing_else() {
+        let mut d = Document::new(TEXT).unwrap();
+        d.set_number(&path!["picture", 0, "at", 1], 0.300_000_01).unwrap();
+        assert_eq!(d.text(), TEXT.replace("0.5, -1", "0.3, -1"));
+        d.set_number(&path!["picture", 0, "filters", 1, "color", 2], 2.0).unwrap();
+        assert_eq!(d.text(), TEXT.replace("0.5, -1", "0.3, -1").replace("[1, 1, 1]", "[1, 1, 2]"));
+        assert!(d.set_number(&path!["picture", 7, "at", 1], 1.0).is_err());
+    }
+
+    #[test]
+    fn filters_come_go_and_change_places() {
+        let mut d = Document::new(TEXT).unwrap();
+        assert_eq!(d.add_filter(0, "{ kind = \"gamma\", value = 1.2 }").unwrap(), 2);
+        let longer = TEXT.replace("[1, 1, 1] },\n", "[1, 1, 1] },\n    { kind = \"gamma\", value = 1.2 },\n");
+        assert_eq!(d.text(), longer);
+        d.remove_filter(0, 2).unwrap();
+        assert_eq!(d.text(), TEXT);
+        d.swap_filters(0, 0).unwrap();
+        assert!(
+            d.text().contains("# first of all\n    { kind = \"gain\", color = [1, 1, 1] },\n    { kind = \"mirror\" },\n"),
+            "{}",
+            d.text()
+        );
+        d.swap_filters(0, 0).unwrap();
+        assert_eq!(d.text(), TEXT);
+        // The first one of a picture that had none.
+        d.add_filter(1, "{ kind = \"mirror\" }").unwrap();
+        assert!(d.text().ends_with("file = \"b.png\"\nfilters = [\n    { kind = \"mirror\" },\n]\n"), "{}", d.text());
+        assert!(d.swap_filters(1, 0).is_err() && d.remove_filter(1, 1).is_err());
+        d.put(&path!["picture", 1, "filters", 0], "off", true).unwrap();
+        assert!(d.text().contains("off = true"));
+    }
+
+    #[test]
+    fn a_picture_is_copied_with_all_that_is_said_of_it() {
+        let text = format!("{TEXT}\n[[face]]\nname = \"f\"\nfrom = [\"b\", \"a\"]\n");
+        let mut d = Document::new(&text).unwrap();
+        assert_eq!(d.duplicate(0, None).unwrap(), 1);
+        let copy =
+            "\n[[picture]]\nname = \"a-copy\"\nfile = \"a.png\" # the best one\nat = [0, 0.5, -1]\nfilters = [\n    # first of all\n";
+        assert!(d.text().contains(copy), "{}", d.text());
+        assert!(d.text().contains("from = [\"b\", \"a\", \"a-copy\"]"), "{}", d.text());
+        let order: Vec<usize> = ["file = \"a.png\"", "a-copy", "file = \"b.png\"", "[[face]]"].map(|t| d.text().find(t).unwrap()).into();
+        assert!(order.is_sorted(), "right after it: {}", d.text());
+        d.duplicate(0, None).unwrap();
+        assert!(d.text().contains("name = \"a-copy-2\""));
+        d.remove_picture(1).unwrap();
+        d.remove_picture(1).unwrap();
+        assert_eq!(d.text(), text);
+    }
+
+    #[test]
+    fn parts_of_a_copy_stay_with_it() {
+        // Written as tables of their own.
+        let mut d = Document::new("[[picture]]\nfile = \"a.png\"\n[picture.projection]\nkind = \"flat\"\npixels = 1\n").unwrap();
+        d.duplicate(0, None).unwrap();
+        let order: Vec<_> = d.text().lines().filter(|l| l.starts_with('[')).map(String::from).collect();
+        assert_eq!(order, ["[[picture]]", "[picture.projection]", "[[picture]]", "[picture.projection]"], "{}", d.text());
+    }
+}

@@ -1,6 +1,8 @@
 //! Pictures are drawn of a painted model, through known projections, and the paint won back from them.
 
+use impure::align::drag;
 use impure::check::{Check, Fit, misfit};
+use impure::edit::Document;
 use impure::glam::Vec2;
 use impure::image::{Image, Rgba};
 use impure::model::{Model, Spec};
@@ -133,7 +135,7 @@ fn a_cut_off_picture_is_completed_by_a_smaller_one() {
     // The finest shows a third, the next most of it, the third all.
     let picture = |name: &str, pixels: u32, top: f32| {
         format!(
-            "[[picture]]\nfile = \"{name}-200x200\"\nwindow = [0, {}, 200, 200]\nprojection = {{ kind = \"flat\", pixels = {pixels}, origin = [100, 190] }}\n",
+            "[[picture]]\nfile = \"{name}-200x200\"\nfilters = [{{ kind = \"crop\", rect = [0, {}, 200, 200] }}]\nprojection = {{ kind = \"flat\", pixels = {pixels}, origin = [100, 190] }}\n",
             190 - (pixels as f32 * top) as u32
         )
     };
@@ -173,7 +175,7 @@ fn texels_are_as_fine_as_the_finest_picture() {
 #[test]
 fn gaps_are_filled_as_asked() {
     // Only the left half of the front is known.
-    let half = FRONT.to_string() + "window = [0, 0, 40, 80]\n";
+    let half = FRONT.to_string() + "filters = [{ kind = \"crop\", rect = [0, 0, 40, 80] }]\n";
     let of = |fill: &str| {
         let m = model(&format!("{BLOCK}{half}[[face]]\nname = \"front\"\nfill = [{fill}]"), None);
         let t = remap(&m, None).textures.swap_remove(0);
@@ -223,7 +225,7 @@ fn a_wrong_shape_shows_when_a_picture_is_left_out() {
 
 #[test]
 fn colours_that_differ_in_tone_are_measured() {
-    let dark = FRONT.replace("front-80x80", "dark-80x80") + "gain = [0.5, 0.5, 0.5]\nweight = 0.5\n";
+    let dark = FRONT.replace("front-80x80", "dark-80x80") + "filters = [{ kind = \"gain\", color = [0.5, 0.5, 0.5] }]\nweight = 0.5\n";
     let m = model(&[BLOCK, FRONT, &dark].concat(), None);
     let tone = remap(&m, None).textures[0].scores[1].tone.unwrap();
     assert!(tone.iter().all(|t| (t - 2.0).abs() < 1e-3), "{tone:?}");
@@ -256,7 +258,7 @@ fn the_lining_of_an_arch_is_read_from_a_view_past_it() {
         [[picture]]
         name = "over"
         file = "past-300x300"
-        mirror = true
+        filters = [{ kind = "mirror" }]
         turn = -90
         at = [0.5, 0, 0.2]
         projection = { kind = "steps", sizes = [200, 130, 85], middle = [10, 120], eye = 0.6 }"#;
@@ -277,31 +279,29 @@ fn the_lining_of_an_arch_is_read_from_a_view_past_it() {
 
 #[test]
 fn what_is_drawn_in_the_wrong_place_can_be_moved_to_the_right_one() {
-    // The picture has the line between the first two fields at 0.35 instead of 0.25, and all else stretched along.
+    // The picture has the line between the first two fields 6 pixels too far to the right, and gives way 16 to its left and 32 to its right.
     let plain = model(&[BLOCK, FRONT].concat(), None);
-    let mut image = plain.pictures[0].image.clone();
-    let row = |on: f32| 8 + (on * 64.0) as usize;
     let source = plain.pictures[0].image.clone();
-    for i in 0..64 {
-        let at = (i as f32 + 0.5) / 64.0;
-        let from = if at < 0.35 { at / 0.35 * 0.25 } else { 0.25 + (at - 0.35) / 0.65 * 0.75 };
-        (0..80).for_each(|y| image.px[y * 80 + 8 + i] = source.get(row(from), y));
-    }
-    let with = |align: &str| {
-        let spec = toml::from_str::<Spec>(&[BLOCK, FRONT, align].concat());
-        Model::new(spec.unwrap(), |_| Ok(image.clone()))
+    let crooked = |x: f32| match x {
+        x if x > 8.0 && x < 30.0 => 8.0 + (x - 8.0) / 22.0 * 16.0,
+        x if (30.0..56.0).contains(&x) => 24.0 + (x - 30.0) / 26.0 * 32.0,
+        x => x,
     };
-    let crooked = with("").unwrap();
-    assert!(right(&crooked, &remap(&crooked, None).textures, "front") < 0.9);
-    let m = with("align = [{ face = \"front\", along = \"right\", pairs = [[0.35, 0.25]] }]").unwrap();
+    let image = Image::from_fn(80, 80, |x, y| source.get(crooked(x as f32 + 0.5) as usize, y));
+    let with =
+        |filters: &str| Model::new(toml::from_str::<Spec>(&[BLOCK, FRONT, filters].concat()).unwrap(), |_| Ok(image.clone())).unwrap();
+    let m = with("");
+    assert!(right(&m, &remap(&m, None).textures, "front") < 0.95);
+    // Going up the line, its right hand is to the right.
+    let m = with("filters = [{ kind = \"stretch\", line = [[30, 80], [30, 0]], by = -6, reach = [22, 26] }]");
     let r = remap(&m, None);
     assert!(right(&m, &r.textures, "front") > 0.98, "{}", right(&m, &r.textures, "front"));
-    // Drawn back it is as crooked as the picture is.
+    // It is compared with the picture as the filter leaves it.
     let apart = Check::new(&m, &r, &m.pictures[0]).sum();
     assert!(apart.compared == 64 * 64 && apart.apart < 0.01, "{apart:?}");
-    let on = Vec2::new(0.6, 0.3);
-    assert!(m.pictures[0].belongs(0, m.pictures[0].drawn(0, on)).distance(on) < 1e-5);
-    assert!(with("align = [{ face = \"front\", along = \"down\", pairs = [[0.5, 0.6], [0.6, 0.4]] }]").is_err(), "folded over");
+    // The pixel is that of the file.
+    let t = &r.textures[0];
+    assert_eq!(t.px[16].pixel[0], 30, "where the line is drawn");
 }
 
 #[test]
@@ -316,4 +316,66 @@ fn neighbours_go_on_beyond_the_edge() {
     assert_eq!(all.get(8 + t.w + 3, 8 + t.h / 2 + 4), paint(1, Vec2::new(0.05, 0.55)));
     assert_eq!(all.get(8 + t.w / 2 + 4, 4), paint(4, Vec2::new(0.55, 0.95)));
     assert_eq!(all.get(1, 1)[3], 0, "nothing beyond a corner");
+}
+
+#[test]
+fn a_drag_on_a_face_becomes_a_stretch_in_the_picture() {
+    let m = model(&[BLOCK, ASLANT].concat(), None);
+    let p = &m.pictures[0];
+    for (face, from, to) in [(0, [0.5, 0.4], [0.56, 0.4]), (1, [0.5, 0.4], [0.5, 0.47]), (4, [0.3, 0.6], [0.25, 0.6])] {
+        let (from, to) = (Vec2::from(from), Vec2::from(to));
+        let s = drag(p, &m.faces, face, from, to).unwrap();
+        let place = |on| p.place(&m.faces, face, on).unwrap().truncate();
+        // The line moves square to itself, so it comes to lie where the drag ended, though not each of its points.
+        let (_, right, _) = s.axes();
+        assert!((s.forth(place(from)) - place(to)).dot(right).abs() < 0.2, "{face}: {s:?}");
+        let text = format!("filters = [{}]", s.text());
+        assert!(toml::from_str::<Spec>(&[BLOCK, ASLANT, &text].concat()).is_ok(), "{text}");
+    }
+    // On a long and narrow face as well it is the way in space that counts.
+    let m = model(&[&BLOCK.replace("1.0, 1.0, 1.0", "4.0, 0.2, 1.0"), ASLANT].concat(), None);
+    let s = drag(&m.pictures[0], &m.faces, 0, Vec2::new(2.0, 0.1), Vec2::new(2.1, 0.12)).unwrap();
+    assert!(s.axes().0.y.abs() > 0.9, "a line that stands: {s:?}");
+    let (m, p) = (model(&[BLOCK, ASLANT].concat(), None), p);
+    assert!(drag(p, &m.faces, 0, Vec2::splat(0.5), Vec2::splat(0.5)).is_none());
+}
+
+#[test]
+fn a_mirrored_copy_shows_the_mirror_image_on_the_other_side() {
+    let projections = [
+        r#"{ kind = "steps", sizes = [100, 65, 43], middle = [120, 60], eye = 1.8 }"#,
+        r#"{ kind = "flat", pixels = 64, origin = [90, 150] }"#,
+        r#"{ kind = "linear", origin = [90, 150], x = [64, 32], y = [3, -80], z = [-60, 30] }"#,
+        r#"{ kind = "camera", eye = [2.5, 2.0, 2.5], to = [0.1, 0.5, 0], focal = 300, middle = [90, 100] }"#,
+    ];
+    for projection in projections {
+        let text = format!(
+            r#"{BLOCK}
+            [[picture]]
+            file = "a-200x200"
+            turn = 20
+            at = [-0.3, 0, -0.5]
+            shows = ["front", "right"]
+            projection = {projection}
+            filters = [{{ kind = "crop", rect = [5, 5, 190, 190] }}, {{ kind = "stretch", line = [[0, 90], [200, 95]], by = 6, reach = [30, 30] }}]"#
+        );
+        let before = model(&text, None);
+        let names: Vec<String> = before.faces.iter().map(|f| f.name.clone()).collect();
+        let mut d = Document::new(&text).unwrap();
+        assert_eq!(d.duplicate(0, Some((200.0, &names))).unwrap(), 1);
+        let m = Model::new(toml::from_str(&d.text()).unwrap(), |_| Ok(before.pictures[0].image.clone())).unwrap();
+        let number = |n: &str| names.iter().position(|m| m == n).unwrap();
+        assert_eq!(m.pictures[1].shows, Some(vec![number("front"), number("left")]), "{}", d.text());
+        for (face, other) in [("front", "front"), ("right", "left")] {
+            for on in [[0.2, 0.3], [0.7, 0.55], [0.9, 0.9]].map(Vec2::from) {
+                // The same pixel of the file, for a point and for its mirror image.
+                let from = |k: usize, face: &str, on: Vec2| {
+                    let n = number(face);
+                    m.pictures[k].back(n, m.pictures[k].place(&m.faces, n, on).unwrap().truncate())
+                };
+                let (a, b) = (from(0, face, on), from(1, other, Vec2::new(1.0 - on.x, on.y)));
+                assert!(a.distance(b) < 0.02, "{projection}, {face}: {a} {b}");
+            }
+        }
+    }
 }

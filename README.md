@@ -12,7 +12,7 @@ It knows no game. Any game's converter can use it, for faux 3D as well as for is
 
 Try the sample first: `cargo run --release -p impure-view -- samples/cottage.toml`
 
-    cargo run --release -p impure-view -- MODEL.toml --art FOLDER       # look at a model; shown anew when a file changes
+    cargo run --release -p impure-view -- MODEL.toml --art FOLDER       # look at a model and change it
     cargo run --release -p impure-cli -- show MODEL.toml --art FOLDER   # what each picture gives to each face
     cargo run --release -p impure-cli -- export MODEL.toml OUT --art FOLDER --mesh
 
@@ -25,7 +25,7 @@ Try the sample first: `cargo run --release -p impure-view -- samples/cottage.tom
 
 ## State
 
-Shapes with flat faces work, from the model file to textures, with a viewer that only looks. Impures do not exist yet as results; `relief`, `solid` and `imposter` are pieces from earlier work, to be built upon.
+Shapes with flat faces work, from the model file to textures, with a viewer in which values can be changed and what is drawn in the wrong place dragged to the right one. Impures do not exist yet as results; `relief`, `solid` and `imposter` are pieces from earlier work, to be built upon.
 
     cargo test
 

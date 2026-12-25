@@ -11,7 +11,7 @@ use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Key {
-    Texture { version: usize, colors: Colors, seams: bool, unfold: bool },
+    Texture { version: usize, colors: Colors, seams: bool, unfold: bool, face: usize },
     Side { version: usize, picture: usize, side: Side },
     Model { version: usize, colors: Colors, seams: bool, orbit: Orbit, size: [usize; 2] },
 }
@@ -19,6 +19,7 @@ pub enum Key {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Place {
     Texture(usize),
+    Large,
     Side,
     Model,
 }
@@ -105,12 +106,12 @@ fn image(w: usize, h: usize, px: Vec<Color32>) -> ColorImage {
     ColorImage::new([w, h], px)
 }
 
-/// The texture of a face.
-pub fn texture(ctx: &egui::Context, s: &mut State, face: usize) -> Option<egui::TextureId> {
+/// The texture of a face; `large` for the middle, always with its neighbours.
+pub fn texture(ctx: &egui::Context, s: &mut State, face: usize, large: bool) -> Option<egui::TextureId> {
     let l = s.loaded.as_ref()?;
     let t = &l.remap.textures[face];
-    let (colors, seams, unfold) = (s.colors, s.seams, s.unfold);
-    let key = Key::Texture { version: s.version, colors, seams, unfold };
+    let (colors, seams, unfold) = (s.colors, s.seams, s.unfold || large);
+    let key = Key::Texture { version: s.version, colors, seams, unfold, face };
     let draw = || {
         let own = |i: usize| texel(t, i, colors, seams);
         if !unfold {
@@ -124,7 +125,7 @@ pub fn texture(ctx: &egui::Context, s: &mut State, face: usize) -> Option<egui::
         };
         image(around.w, around.h, around.px.iter().enumerate().map(color).collect())
     };
-    Some(s.cache.get(ctx, Place::Texture(face), key, draw))
+    Some(s.cache.get(ctx, if large { Place::Large } else { Place::Texture(face) }, key, draw))
 }
 
 /// The chosen picture, or what belongs to it.
@@ -132,18 +133,20 @@ pub fn side(ctx: &egui::Context, s: &mut State) -> Option<egui::TextureId> {
     let (picture, side) = (s.picture, s.side);
     let l = s.loaded.as_mut()?;
     l.model.pictures.get(picture)?;
-    l.check(picture);
-    let checks = &l.checks.as_ref()?.1;
+    l.check(picture, matches!(side, Side::Others | Side::OthersDifference));
+    let (_, own, others) = l.checks.as_ref()?;
+    let others = others.as_ref().unwrap_or(own);
     let p = &l.model.pictures[picture];
     let key = Key::Side { version: s.version, picture, side };
     let draw = || {
         let rgba = |c: &Rgba| Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3]);
         let px = match side {
-            Side::Picture => p.image.px.iter().map(rgba).collect(),
-            Side::Model => checks[0].image.px.iter().map(rgba).collect(),
-            Side::Others => checks[1].image.px.iter().map(rgba).collect(),
-            Side::Difference => checks[0].fit.iter().map(fit_color).collect(),
-            Side::OthersDifference => checks[1].fit.iter().map(fit_color).collect(),
+            Side::File => p.image.px.iter().map(rgba).collect(),
+            Side::Picture => own.picture.px.iter().map(rgba).collect(),
+            Side::Model => own.image.px.iter().map(rgba).collect(),
+            Side::Others => others.image.px.iter().map(rgba).collect(),
+            Side::Difference => own.fit.iter().map(fit_color).collect(),
+            Side::OthersDifference => others.fit.iter().map(fit_color).collect(),
         };
         image(p.image.w, p.image.h, px)
     };

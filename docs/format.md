@@ -1,6 +1,6 @@
 # The model file
 
-One TOML file says everything about a model: its shape, its pictures, how each was projected, and what to do about gaps. The viewer, the command line and the library all read the same file. [samples/cottage.toml](../samples/cottage.toml) is a whole one.
+One TOML file says everything about a model: its shape, its pictures, how each was projected, and what to do about gaps. The viewer, the command line and the library all read the same file. The viewer also writes it, and leaves comments and everything it did not change as they were. [samples/cottage.toml](../samples/cottage.toml) is a whole one.
 
 Not settled yet; it will change as more is built with it.
 
@@ -38,13 +38,9 @@ Faces are flat, except linings, which are bent like a sheet of paper. They may h
 | `file`, `name` | the name is the file's without its ending if left out |
 | `projection` | below |
 | `turn`, `at` | where the model stands in this picture: first turned, then moved. One picture from each side is one projection with four values of `turn` |
-| `window` | `[left, top, right, bottom]`: what there is of it. Beyond, nothing is known |
+| `filters` | what is done to it before it is used: [below](#filters) |
 | `piece` | true: a piece cut out by itself. Where it is see-through it says nothing; otherwise, that nothing is there |
 | `shows` | only these faces, such as `["wall.*"]` |
-| `never` | rectangles that must not be used |
-| `mirror` | the picture is mirrored, and is turned back first |
-| `gain` | `[r, g, b]`: colours times this. `tone` in the viewer and in `impure show` says which values make it equal to the first picture |
-| `align` | where what is drawn does not lie where it belongs: see [below](#two-pictures-that-do-not-agree) |
 | `weight` | its density counts so many times |
 | `off` | as if it were not there |
 
@@ -57,6 +53,28 @@ Projections:
 | `linear` | place = `origin` + x * `x` + y * `y` + z * `z`. For isometric art |
 | `camera` | `eye`, `to`, `focal` (pixels to a unit at distance 1), `middle`. A true perspective |
 | `corners` | `face` and `places` = where its four corners are, in their order. For whatever follows no law |
+
+## Filters
+
+    filters = [
+        { kind = "crop", rect = [72, 33, 104, 143] },
+        { kind = "stretch", line = [[83, 70], [94, 70]], by = 1.7, reach = [10, 10] },
+    ]
+
+They work from the first to the last, each on what the one before made, and places are those of the picture at that point. The file is never changed. Moves are put together and pixels are taken from the file only once, so many of them do no harm. Any filter may have `off = true`, and `faces = ["wall.*"]` to be for some faces only.
+
+| `kind` | |
+|---|---|
+| `crop` | `rect = [left, top, right, bottom]`: what there is of it. Beyond, nothing is known |
+| `cut` | `rect`: a part that is not to be used |
+| `mirror` | turned over, left and right |
+| `stretch` | see below |
+| `gain` | `color = [r, g, b]`: colours times this. *Match* in the viewer adds one that makes the picture as bright as the first one of the chosen face |
+| `gamma` | `value`: above 1 brighter in the middle, below 1 darker |
+| `gradient` | `from`, `to`: two places; `gain = [a, b]`: brightness there, changing evenly between them |
+| `key` | `color`, `near`: see-through where it is of this colour, or so near to it |
+
+A **stretch** moves a `line` with two ends square to itself, `by` so many pixels: to the right hand of who goes along it, so down for a line from left to right. What is beside it gives way as far as `reach` says, on the side it comes from and on the side it goes to. A far reach stretches much a little, a near one little and much. It has to be longer than the move, or the picture would be folded over. Beyond its ends it comes to nothing within `fade` pixels (8). `soft = true`: most of it beside the line and hardly any at the end of its reach.
 
 ## `[[face]]`: wishes
 
@@ -73,17 +91,17 @@ To make one, export, paint in the texture, and let the tool take out what you ch
 
 ## Two common cases
 
-**Only one side of a lining is drawn**, as one sees when walking past an opening. If you know that the thing is even, give the same `file` a second time, with a `name` of its own, `mirror = true`, and `turn` and `at` for the opposite side. `middle` and `window` are then places in the picture as turned over. The tool never assumes that anything is even.
+**Only one side of a lining is drawn**, as one sees when walking past an opening. If you know that the thing is even, set up the picture for that side, and then choose *Duplicate mirrored* in the viewer. That gives the same `file` a second time, with a `name` of its own, all the same filters and `{ kind = "mirror" }` after them, so that they go on working as they do. It is attached from the other side of the model's middle, x = 0: `turn` and the first number of `at` change their sign, the projection is turned over, and `left` and `right` in the names of faces change places. Where a face lists the pictures it may be made `from`, the new one is added. From then on it is a picture like any other, to be changed by itself. The tool never assumes that anything is even.
+
+*Duplicate* makes a plain copy. The original is not looked at again by either of them.
 
 ### Two pictures that do not agree
 
-Two pictures of one thing may have the same stones in different sizes. Where faces from both meet, the joints then do not go on around the corner. Say where they belong, for the picture that is to give way:
+Two pictures of one thing may have the same stones in different sizes. Where faces from both meet, the joints then do not go on around the corner. In the viewer choose one of the faces and turn from *Model* to *Face*: it is shown large, with its neighbours folded flat around it. Drag a joint to where it belongs, on the face or on a neighbour. That adds a `stretch` to the picture it is from, whose line lies across the drag. Its handles are then drawn in the picture on the left: the ends of the line, where it goes, and how far the picture gives way.
 
-    align = [{ face = "lining", along = "right", pairs = [[0.37, 0.35], [0.42, 0.38]] }]
+`impure unfold MODEL FACE OUT.png` gives the same view as a picture.
 
-Each pair: where this picture has something on the face, and where it belongs, from 0 to 1, along `right` or `down`. Between two pairs it is stretched evenly; the ends stay in place unless said otherwise. To find the numbers, turn on *Neighbours* in the viewer: around each texture it shows what lies beyond its edges, folded flat. Point at a joint on one side of the edge and at the same one on the other; the place is in the line at the foot of the window. `impure unfold MODEL FACE OUT.png` gives the same as a picture.
-
-**A front folded around its edge**, so that the side shows the same stones. For a side that looks to the right (+x), with the front at `x = X`: the same picture again, with `mirror = true`, `shows` for that side only, and a sheared projection: `{ kind = "linear", origin = [W - ox, oy], x = [-p, 0], y = [0, -p / tall], z = [-k, 0] }`, where W is how wide the picture is, `ox`, `oy` and `p` are the front's origin and pixels, and `k` how many pixels of the front go to a unit of depth. It has to be mirrored, as a fold turns the picture over. This should become simpler.
+**A front folded around its edge**, so that the side shows the same stones. For a side that looks to the right (+x), with the front at `x = X`: the same picture again, with `{ kind = "mirror" }` as a filter, `shows` for that side only, and a sheared projection: `{ kind = "linear", origin = [W - ox, oy], x = [-p, 0], y = [0, -p / tall], z = [-k, 0] }`, where W is how wide the picture is, `ox`, `oy` and `p` are the front's origin and pixels, and `k` how many pixels of the front go to a unit of depth. It has to be mirrored, as a fold turns the picture over. This should become simpler.
 
 ## What comes out
 

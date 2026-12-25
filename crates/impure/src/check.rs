@@ -6,7 +6,8 @@
 use crate::image::{Image, Rgba};
 use crate::model::{Model, Picture};
 use crate::raster::{Hits, hits};
-use crate::remap::{Remap, Sight, Source, each, times};
+use crate::remap::{Remap, Sight, Source, each};
+use glam::vec2;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Fit {
@@ -23,8 +24,10 @@ pub enum Fit {
 }
 
 pub struct Check {
-    /// The model as the picture would show it, in the picture's own tone.
+    /// The model as the picture would show it.
     pub image: Image,
+    /// The picture as its filters leave it, which is what the model is compared with.
+    pub picture: Image,
     pub fit: Vec<Fit>,
     pub hits: Hits,
 }
@@ -33,15 +36,18 @@ impl Check {
     pub fn new(m: &Model, r: &Remap, p: &Picture) -> Check {
         let hits = hits(&m.faces, &p.view, p.image.w, p.image.h, 1);
         let mut image = Image::new(p.image.w, p.image.h, [0; 4]);
+        let mut picture = image.clone();
         let mut fit = Vec::with_capacity(image.px.len());
         for (i, hit) in hits.px.iter().enumerate() {
-            let drawn = p.at((i % image.w) as i32, (i / image.w) as i32);
+            let at = vec2((i % image.w) as f32 + 0.5, (i / image.w) as f32 + 0.5);
+            let drawn = p.look(hit.map(|h| h.face), at).map(|l| l.1);
+            picture.px[i] = drawn.unwrap_or_default();
             let texel = hit.map(|h| {
                 let t = &r.textures[h.face];
-                t.px[t.texel(&m.faces[h.face], p.belongs(h.face, h.on))]
+                t.px[t.texel(&m.faces[h.face], h.on)]
             });
             if let Some(t) = texel {
-                image.px[i] = times(t.color, p.gain.map(|g| 1.0 / g));
+                image.px[i] = t.color;
             }
             fit.push(match (drawn, texel) {
                 (None, _) | (Some([.., 0]), None) => Fit::Nothing,
@@ -51,7 +57,7 @@ impl Check {
                 (Some(d), Some(_)) => Fit::Apart(apart(d, image.px[i])),
             });
         }
-        Check { image, fit, hits }
+        Check { image, picture, fit, hits }
     }
 
     /// As if only the other pictures were there.

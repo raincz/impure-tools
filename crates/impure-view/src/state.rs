@@ -1,10 +1,13 @@
 //! What is looked at, and how.
 
 use impure::check::Check;
+use impure::edit::Document;
 use impure::glam::{Vec2, Vec3, vec3};
+use impure::image::Image;
 use impure::model::Model;
 use impure::projection::{Projection, View};
 use impure::remap::{Remap, Sight};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
 
@@ -20,6 +23,9 @@ pub enum Colors {
 /// What is shown of a picture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
+    /// As it is in the file.
+    File,
+    /// As its filters leave it.
     Picture,
     /// The model, drawn as this picture was.
     Model,
@@ -29,12 +35,31 @@ pub enum Side {
     OthersDifference,
 }
 
+/// What is large in the middle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Large {
+    Model,
+    /// The chosen face with its neighbours, to drag what is drawn in the wrong place.
+    Face,
+}
+
+/// Something is being dragged on a face.
+pub struct Drag {
+    pub picture: usize,
+    /// Which may be a neighbour of the one that is shown.
+    pub face: usize,
+    pub from: Vec2,
+    pub to: Vec2,
+    /// The file before it began.
+    pub before: String,
+}
+
 pub struct Loaded {
     pub model: Model,
     pub sight: Sight,
     pub remap: Remap,
-    /// Of the chosen picture: with all pictures, and without itself.
-    pub checks: Option<(usize, [Check; 2])>,
+    /// Of the chosen picture: with all pictures, and without itself, if somebody wants to know.
+    pub checks: Option<(usize, Check, Option<Check>)>,
 }
 
 /// Turns around a point.
@@ -82,23 +107,46 @@ pub struct State {
     pub file: PathBuf,
     art: Option<PathBuf>,
     pub loaded: Option<Loaded>,
-    /// Why the file as it is now cannot be shown. What was there before stays.
+    /// The file as it is here, perhaps not saved yet, and the same to read values from.
+    pub text: String,
+    pub table: toml::Table,
+    /// As it was when last read or saved.
+    saved: String,
+    undo: Vec<String>,
+    redo: Vec<String>,
+    /// What is being changed. All changes to one thing until the mouse is let go are undone at once.
+    editing: Option<String>,
+    /// Somebody else changed the file while there are changes here.
+    pub conflict: bool,
+    /// Wants to close, but there are changes.
+    pub closing: bool,
+    /// Why the model as it is now cannot be shown. What was there before stays.
     pub error: Option<String>,
+    /// Something to say once.
+    pub note: Option<String>,
     /// Counts up with every new model, so that pictures made of an old one are known as such.
     pub version: usize,
     pub picture: usize,
     pub face: usize,
+    /// The chosen filter of the chosen picture.
+    pub filter: Option<usize>,
     pub colors: Colors,
     pub seams: bool,
     pub edges: bool,
     /// Textures with their neighbours folded flat around them.
     pub unfold: bool,
     pub side: Side,
+    pub large: Large,
     pub orbit: Orbit,
+    /// Of the large face: how many times as large as fits, and how far moved.
+    pub zoom: f32,
+    pub shift: [f32; 2],
+    pub drag: Option<Drag>,
     /// What the mouse was on in the last frame, and what it is on in this one: a face, and the place on it.
     pub pointed: Option<(usize, Vec2)>,
     pub pointing: Option<(usize, Vec2)>,
     pub cache: crate::paint::Cache,
+    images: HashMap<PathBuf, Image>,
     looked: Instant,
     stamps: Vec<Option<SystemTime>>,
 }
@@ -109,30 +157,74 @@ impl State {
             file,
             art,
             loaded: None,
+            text: String::new(),
+            table: toml::Table::new(),
+            saved: String::new(),
+            undo: Vec::new(),
+            redo: Vec::new(),
+            editing: None,
+            conflict: false,
+            closing: false,
             error: None,
+            note: None,
             version: 0,
             picture: 0,
             face: 0,
+            filter: None,
             colors: Colors::Texture,
             seams: false,
             edges: true,
             unfold: false,
             side: Side::Picture,
+            large: Large::Model,
             orbit: Orbit { yaw: 0.0, pitch: 0.0, away: 1.0, to: Vec3::ZERO },
+            zoom: 1.0,
+            shift: [0.0; 2],
+            drag: None,
             pointed: None,
             pointing: None,
             cache: Default::default(),
+            images: HashMap::new(),
             looked: Instant::now(),
             stamps: Vec::new(),
         };
-        s.load();
+        s.read();
         s
     }
 
-    fn load(&mut self) {
+    /// The file and its pictures, from the disk.
+    fn read(&mut self) {
         // Before reading: what changes meanwhile is read again.
         self.stamps = self.now();
-        match Model::load(&self.file, self.art.as_deref()) {
+        self.images.clear();
+        match std::fs::read_to_string(&self.file) {
+            Ok(text) => {
+                if text != self.text {
+                    (self.undo, self.redo, self.editing, self.filter, self.drag) = (Vec::new(), Vec::new(), None, None, None);
+                }
+                (self.saved, self.text, self.conflict) = (text.clone(), text, false);
+                self.build();
+                // Now it is known which pictures belong to it.
+                self.stamps = self.now();
+            }
+            Err(e) => self.error = Some(format!("{}: {e}", self.file.display())),
+        }
+    }
+
+    /// The model out of the text.
+    fn build(&mut self) {
+        if let Ok(t) = toml::from_str(&self.text) {
+            self.table = t;
+        }
+        let art = self.art.as_deref().or(self.file.parent()).unwrap_or(Path::new("")).to_path_buf();
+        let images = &mut self.images;
+        let mut load = |f: &Path| -> impure::Result<Image> {
+            if !images.contains_key(f) {
+                images.insert(f.into(), Image::load(&art.join(f))?);
+            }
+            Ok(images[f].clone())
+        };
+        match Model::parse(&self.text, &self.file, &mut load) {
             Ok(model) => {
                 let sight = Sight::new(&model);
                 let remap = sight.remap(&model, None);
@@ -144,12 +236,13 @@ impl State {
                     let (p, f) = (old.model.pictures.get(self.picture), &old.model.faces[self.face]);
                     self.picture = p.and_then(|p| model.pictures.iter().position(|q| q.name == p.name)).unwrap_or(0);
                     self.face = model.faces.iter().position(|g| g.name == f.name).unwrap_or(0);
+                    if model.faces.len() != old.model.faces.len() {
+                        self.pointed = None;
+                    }
                 }
                 self.loaded = Some(Loaded { model, sight, remap, checks: None });
-                (self.error, self.pointed) = (None, None);
+                self.error = None;
                 self.version += 1;
-                // Now it is known which pictures belong to it.
-                self.stamps = self.now();
             }
             Err(e) => self.error = Some(e.to_string()),
         }
@@ -168,26 +261,132 @@ impl State {
             return;
         }
         self.looked = Instant::now();
-        // A picture may have been read half written, or not be there yet: while something is wrong, try again.
-        if self.error.is_some() || self.now() != self.stamps {
-            self.load();
+        let changed = self.now() != self.stamps;
+        if !self.changed() {
+            // A picture may have been read half written, or not be there yet: while something is wrong, try again.
+            if changed || self.error.is_some() {
+                self.read();
+            }
+        } else if changed {
+            self.stamps = self.now();
+            if std::fs::read_to_string(&self.file).is_ok_and(|t| t == self.saved) {
+                // Only pictures.
+                self.images.clear();
+                self.build();
+            } else {
+                self.conflict = true;
+            }
         }
+    }
+
+    /// There is something to save.
+    pub fn changed(&self) -> bool {
+        self.text != self.saved
+    }
+
+    /// Change the text. `what` stands for the thing that is changed.
+    pub fn edit(&mut self, what: &str, change: impl FnOnce(&mut Document) -> impure::Result<()>) {
+        let made = Document::new(&self.text).and_then(|mut d| change(&mut d).map(|()| d.text()));
+        match made {
+            Ok(text) => self.put(what, text),
+            Err(e) => self.note = Some(e.to_string()),
+        }
+    }
+
+    /// The same with the whole text.
+    pub fn put(&mut self, what: &str, text: String) {
+        if text == self.text {
+            return;
+        }
+        let before = std::mem::replace(&mut self.text, text);
+        if self.editing.as_deref() != Some(what) {
+            self.undo.push(before);
+        }
+        self.editing = Some(what.into());
+        self.redo.clear();
+        self.note = None;
+        self.build();
+    }
+
+    /// The chosen picture once more, which is then the chosen one. As [`Document::duplicate`] does it.
+    pub fn duplicate(&mut self, mirrored: Option<(f64, &[String])>) {
+        let before = self.text.clone();
+        let k = self.picture;
+        self.done();
+        self.edit("duplicate", |d| d.duplicate(k, mirrored).map(|_| ()));
+        if self.text != before {
+            (self.picture, self.filter) = (k + 1, None);
+        }
+    }
+
+    /// The mouse was let go: the next change is one of its own.
+    pub fn done(&mut self) {
+        self.editing = None;
+    }
+
+    pub fn can_undo(&self) -> [bool; 2] {
+        [!self.undo.is_empty(), !self.redo.is_empty()]
+    }
+
+    /// Or `again`: take back what was undone.
+    pub fn undo(&mut self, again: bool) {
+        let (from, to) = if again { (&mut self.redo, &mut self.undo) } else { (&mut self.undo, &mut self.redo) };
+        let Some(text) = from.pop() else { return };
+        to.push(std::mem::replace(&mut self.text, text));
+        (self.editing, self.drag) = (None, None);
+        self.build();
+        let filters = self.filters(self.picture);
+        self.filter = self.filter.filter(|&f| f < filters);
+    }
+
+    /// `over`: also if somebody else changed the file.
+    pub fn save(&mut self, over: bool) {
+        if self.error.is_some() {
+            self.note = Some("Not saved: the model as it is now cannot be loaded.".into());
+            return;
+        }
+        if !over && std::fs::read_to_string(&self.file).is_ok_and(|t| t != self.saved) {
+            self.conflict = true;
+            return;
+        }
+        match std::fs::write(&self.file, &self.text) {
+            Ok(()) => {
+                (self.saved, self.conflict) = (self.text.clone(), false);
+                self.stamps = self.now();
+                self.note = Some("Saved.".into());
+            }
+            Err(e) => self.note = Some(format!("Not saved: {}: {e}", self.file.display())),
+        }
+    }
+
+    /// Forget what was changed here.
+    pub fn take_file(&mut self) {
+        self.read();
+    }
+
+    pub fn filters(&self, picture: usize) -> usize {
+        self.table.get("picture").and_then(|p| p.get(picture)?.get("filters")?.as_array().map(Vec::len)).unwrap_or(0)
     }
 
     pub fn reset_view(&mut self) {
         if let Some(l) = &self.loaded {
             self.orbit = Orbit::of(&l.model);
         }
+        (self.zoom, self.shift) = (1.0, [0.0; 2]);
     }
 }
 
 impl Loaded {
-    pub fn check(&mut self, picture: usize) -> &[Check; 2] {
+    /// `others`: also what the others make of it.
+    pub fn check(&mut self, picture: usize, others: bool) {
         if self.checks.as_ref().is_none_or(|c| c.0 != picture) {
             self.checks = None;
         }
         let (m, s, r) = (&self.model, &self.sight, &self.remap);
-        &self.checks.get_or_insert_with(|| (picture, [Check::new(m, r, &m.pictures[picture]), Check::by_the_others(m, s, picture)])).1
+        let c = self.checks.get_or_insert_with(|| (picture, Check::new(m, r, &m.pictures[picture]), None));
+        if others && c.2.is_none() {
+            c.2 = Some(Check::by_the_others(m, s, picture));
+        }
     }
 }
 
@@ -241,6 +440,52 @@ mod tests {
         s.looked = Instant::now().checked_sub(Duration::from_secs(1)).unwrap();
         s.look_for_changes();
         assert_eq!(s.version, 4, "nothing changed, nothing done");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn changes_are_undone_saved_and_never_lost_to_somebody_elses() {
+        let dir = std::env::temp_dir().join(format!("impure-edit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("m.toml");
+        let text = "# mine\n[[part]]\nshape = { kind = \"plane\", size = [1, 1], facing = \"front\" } # wide\n";
+        std::fs::write(&file, text).unwrap();
+        let mut s = State::new(file.clone(), None);
+        let on_disk = || std::fs::read_to_string(&file).unwrap();
+        let wide = |s: &mut State, to: f64| s.edit("width", |d| d.set_number(&impure::path!["part", 0, "shape", "size", 0], to));
+
+        // One drag of the mouse, one step back.
+        wide(&mut s, 2.0);
+        wide(&mut s, 3.0);
+        s.done();
+        wide(&mut s, 4.0);
+        assert_eq!(s.loaded.as_ref().unwrap().model.faces[0].size.x, 4.0);
+        assert!(s.changed() && on_disk() == text);
+        s.undo(false);
+        assert_eq!(s.text, text.replace("[1, 1]", "[3, 1]"));
+        s.undo(false);
+        assert!(!s.changed() && s.can_undo() == [false, true]);
+        s.undo(true);
+
+        s.save(false);
+        assert_eq!(on_disk(), text.replace("[1, 1]", "[3, 1]"), "with its comments");
+        assert!(!s.changed());
+
+        // Somebody else writes the file while there are changes here.
+        s.done();
+        wide(&mut s, 5.0);
+        std::fs::write(&file, text.replace("[1, 1]", "[9, 1]")).unwrap();
+        s.save(false);
+        assert!(s.conflict && on_disk().contains("[9, 1]") && s.text.contains("[5, 1]"), "neither is lost");
+        s.save(true);
+        assert!(!s.conflict && on_disk().contains("[5, 1]"));
+
+        // What cannot be loaded is not saved.
+        s.done();
+        wide(&mut s, 0.0);
+        assert!(s.error.is_some());
+        s.save(false);
+        assert!(s.changed() && on_disk().contains("[5, 1]"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

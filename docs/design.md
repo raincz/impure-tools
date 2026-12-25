@@ -64,9 +64,13 @@ How fine the texture is decides much: with texels as large as the pixels of a mi
 
 Still to come: seams that run along what is dark in both, as such lines hide a change: joints, outlines, shadows (the cheapest way through a cost, as `imposter::cut` does).
 
-## Aligning
+## Filters
 
-The densest picture wins on each face by itself, so neighbouring faces often come from different pictures. Those need not agree: the same number of stones, but not of the same size. No measure we have sees it, neither density nor the outline, so it is a matter for the eye: textures can be shown with their neighbours folded flat around them, and a picture can be stretched along a face from joint to joint (built, see [format.md](format.md#two-pictures-that-do-not-agree)). When the model is drawn back through a picture its stretch is taken out again, so that the comparison stays fair.
+Most of what a person has to set right belongs to the picture, not to the face: how bright it is, what of it counts, where a line lies. So each picture has a list of filters ([format.md](format.md#filters)), and what is said there holds for all faces it gives to, and also when the shape is changed. The projection meets the picture as its filters leave it, and so does the comparison when the model is drawn back.
+
+Only what does not exist before pictures are put together belongs to the face: which picture to prefer, how gaps are filled, patches.
+
+**Two pictures may not agree.** The densest one wins on each face by itself, so neighbouring faces often come from different ones: the same number of stones, but not of the same size. No measure we have sees it, neither density nor the outline. It is a matter for the eye and the hand: the face with its neighbours folded flat, and a joint dragged to where it belongs. What a drag does is a line moved square to itself, with a reach on both sides. That is simple, can be turned round exactly, and says what it does. Something cleverer may come when this turns out to be too little.
 
 Perhaps later: a proposal by the tool, from the dark lines on both sides of an edge.
 
@@ -74,7 +78,7 @@ Perhaps later: a proposal by the tool, from the dark lines on both sides of an e
 
 Old art is shaded in the picture. To put two pictures on one shape that has to come out first.
 
-- **Correction gradients**, a few per picture: linear along a direction, by depth, or by distance from a point. The main tool, by hand.
+- **Corrections by hand**, as filters: gain, gamma, a gradient along a direction (built). By depth, or by distance from a point: when needed.
 - **A first proposal by the tool** (built, as one factor for each colour, called tone): where two pictures show the same texels, their ratio is the difference in shading. Fit a smooth gradient through it, not the ratio itself, or the detail of the art goes with it.
 - **Joining tiles**: often a tile is shaded so that its near edge, one step darker by the game's palette, meets the far edge of the one before. Such a tile needs the gradient that makes both edges equal.
 - **Palettes**: a game may darken by a table instead of a factor. Then the table is the exact way back, as far as it can be undone; several colours may have become one. Keep colour numbers next to RGB as long as possible.
@@ -125,7 +129,7 @@ For a person to explore a model. Three views side by side, of the same thing:
 
 Point at a place in one and it lights up in the other two. That alone answers most questions of "where does this come from". Shown over them: which picture won, seams, density, gaps.
 
-It changes nothing yet. Tools can come one by one, as they turn out to be missed: drag a corner of the shape in a picture; paint never or always; lay a gradient; pick how a gap is filled. All of them would only write the model file.
+Every number of a picture, a filter or a shape can be changed beside it, and places also by handles in the picture. The model follows at once. All can be undone; the file is written only when asked, and not over somebody else's changes. Still missing: painting never and always, a patch by hand, more than one line at a time.
 
 The library does all of it without the viewer as well, so that a model can be worked on by someone, or something, that only has a command line.
 
@@ -143,8 +147,8 @@ Foliage, as a wall of trees, is a case between real geometry and an impure: slic
 2. *Done:* drawing back, comparing, varying a number. Test: the ridge of the sample's roof.
 3. *Done:* the viewer, only to look at.
 4. *Done:* faces with corners that go inwards; bent faces with one texture; an arch, fitted to a front view and a view past it.
-5. More models, and what they turn out to need: shading by gradients, seams along dark lines, other shapes. A chest with four pictures.
-6. Tools in the viewer.
+5. *Done:* filters; values changed in the viewer, joints dragged, all saved.
+6. More models, and what they turn out to need: seams along dark lines, other shapes. A chest with four pictures.
 7. Slices.
 
 ## Open

@@ -20,15 +20,19 @@ shape = { kind = "plane", size = [1, 1], facing = "up" }
 [[picture]]
 file = "cottage-near.png"
 at = [0, 0, -0.5]
-window = [0, 18, 160, 120]
 projection = { kind = "steps", sizes = [80, 52, 34], middle = [80, 50], eye = 0.5 }
+filters = [
+    { kind = "crop", rect = [0, 18, 160, 120] },
+]
 
 # One step back: all of it, but smaller and darker.
 [[picture]]
 file = "cottage-far.png"
 at = [0, 0, -1.5]
-gain = [1.4, 1.4, 1.4]
 projection = { kind = "steps", sizes = [80, 52, 34], middle = [80, 50], eye = 0.5 }
+filters = [
+    { kind = "gain", color = [1.4, 1.4, 1.4] },
+]
 
 # In passing, on the left.
 [[picture]]

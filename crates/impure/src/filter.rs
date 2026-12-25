@@ -1,0 +1,351 @@
+//! What is done to a picture before it is used. Filters work one after the other, each on what the one before made. The file is never
+//! changed, and nothing is drawn anew in between: for a place in the finished picture the chain says which pixel of the file it is, so
+//! pixels are taken only once, however many filters there are.
+
+use crate::Result;
+use crate::image::{Image, Rgba};
+use glam::{Vec2, vec2};
+use serde::Deserialize;
+
+/// As it is written in a model.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(try_from = "toml::Table")]
+pub struct FilterSpec {
+    pub kind: Filter,
+    pub off: bool,
+    /// Only for these faces; names may end in `*`.
+    pub faces: Option<Vec<String>>,
+}
+
+impl TryFrom<toml::Table> for FilterSpec {
+    type Error = String;
+
+    fn try_from(mut t: toml::Table) -> std::result::Result<FilterSpec, String> {
+        let off = t.remove("off").map(|v| v.as_bool().ok_or("off: true or false")).transpose()?.unwrap_or(false);
+        let faces = t.remove("faces").map(|v| v.try_into()).transpose().map_err(|e| format!("faces: {e}"))?;
+        let kind = t.try_into::<Filter>().map_err(|e| e.message().to_string())?;
+        kind.check()?;
+        Ok(FilterSpec { kind, off, faces })
+    }
+}
+
+/// Places are in pixels of the picture as it is at this point of the chain.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum Filter {
+    /// Left, top, right, bottom of what there is of it. Beyond, nothing is known.
+    Crop {
+        rect: [f32; 4],
+    },
+    /// The same the other way round: this part is not to be used.
+    Cut {
+        rect: [f32; 4],
+    },
+    /// Turned over, left and right.
+    Mirror {},
+    Stretch(Stretch),
+    /// Red, green and blue times this.
+    Gain {
+        color: [f32; 3],
+    },
+    /// Above 1 brighter in the middle, below 1 darker; black and white stay.
+    Gamma {
+        value: f32,
+    },
+    /// Brightness times something that changes evenly from one place to another, and stays as it is there beyond them.
+    Gradient {
+        from: [f32; 2],
+        to: [f32; 2],
+        gain: [f32; 2],
+    },
+    /// See-through where it is of this colour, or at most so far from it in each of red, green and blue.
+    Key {
+        color: [f32; 3],
+        #[serde(default)]
+        near: f32,
+    },
+}
+
+/// A line with two ends is moved square to itself, and what is beside it gives way.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Stretch {
+    pub line: [[f32; 2]; 2],
+    /// So many pixels, to the right hand of who goes along the line: down, if it goes from left to right.
+    pub by: f32,
+    /// How far the picture gives way, against that direction and along it. Far: much is stretched a little. Near: little, and much.
+    pub reach: [f32; 2],
+    /// Beyond its ends it comes to nothing within so many pixels.
+    #[serde(default = "fade")]
+    pub fade: f32,
+    /// Most beside the line and hardly any at the end of its reach, instead of evenly.
+    #[serde(default)]
+    pub soft: bool,
+}
+
+fn fade() -> f32 {
+    8.0
+}
+
+impl Stretch {
+    /// How much of its reach a line may be moved at most, or the picture would be folded over.
+    pub fn most(&self) -> f32 {
+        if self.soft { 0.6 } else { 0.9 }
+    }
+
+    /// Along the line, and to its right hand; and how long it is.
+    pub fn axes(&self) -> (Vec2, Vec2, f32) {
+        let [a, b] = self.line.map(Vec2::from);
+        let along = (b - a).normalize_or(Vec2::X);
+        (along, along.perp(), a.distance(b))
+    }
+
+    /// Of a place: along the line, beside it, and how much the line is moved there.
+    fn seen(&self, p: Vec2) -> (f32, f32, f32) {
+        let (along, right, long) = self.axes();
+        let from = p - Vec2::from(self.line[0]);
+        let t = from.dot(along);
+        let beyond = (-t).max(t - long).max(0.0);
+        let left = if beyond == 0.0 { 1.0 } else { (1.0 - beyond / self.fade.max(1e-6)).max(0.0) };
+        (t, from.dot(right), self.by * left)
+    }
+
+    /// How much of the move there is so far beside the line.
+    fn part(&self, d: f32) -> f32 {
+        let far = (1.0 - d.abs() / if d < 0.0 { self.reach[0] } else { self.reach[1] }).max(0.0);
+        if self.soft { far * far * (3.0 - 2.0 * far) } else { far }
+    }
+
+    pub fn forth(&self, p: Vec2) -> Vec2 {
+        let (_, d, by) = self.seen(p);
+        p + self.axes().1 * (by * self.part(d))
+    }
+
+    /// Exactly the other way round: a move beside the line does not change where along it one is.
+    pub fn back(&self, p: Vec2) -> Vec2 {
+        let (_, to, by) = self.seen(p);
+        let [before, after] = self.reach;
+        if by == 0.0 || to <= -before || to >= after {
+            return p;
+        }
+        let d = if self.soft {
+            let (mut low, mut high) = (-before, after);
+            for _ in 0..40 {
+                let middle = (low + high) / 2.0;
+                if middle + by * self.part(middle) < to { low = middle } else { high = middle }
+            }
+            (low + high) / 2.0
+        } else if to < by {
+            (to - by) / (1.0 + by / before)
+        } else {
+            (to - by) / (1.0 - by / after)
+        };
+        p + self.axes().1 * (d - to)
+    }
+}
+
+impl Filter {
+    fn check(&self) -> std::result::Result<(), String> {
+        let positive = |v: &[f32], what: &str| {
+            if v.iter().all(|v| *v > 0.0 && v.is_finite()) { Ok(()) } else { Err(format!("{what} must be more than 0")) }
+        };
+        match self {
+            Filter::Stretch(s) => {
+                positive(&s.reach, "reach")?;
+                let [a, b] = s.line.map(Vec2::from);
+                if a.distance(b) < 1e-3 {
+                    return Err("the line of a stretch has no length".into());
+                }
+                let room = if s.by < 0.0 { s.reach[0] } else { s.reach[1] };
+                if s.by.abs() > s.most() * room + 1e-3 || !s.by.is_finite() {
+                    return Err(format!("a stretch by {} needs a reach of {:.1} or more there", s.by, s.by.abs() / s.most()));
+                }
+                if s.fade < 0.0 {
+                    return Err("fade cannot be less than 0".into());
+                }
+                Ok(())
+            }
+            Filter::Gain { color } => positive(color, "gain"),
+            Filter::Gamma { value } => positive(&[*value], "gamma"),
+            Filter::Gradient { gain, .. } => positive(gain, "gain"),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Ready to be used on one picture.
+#[derive(Debug, Clone, Default)]
+pub struct Chain {
+    /// With the numbers of the faces it is for, if not for all.
+    pub(crate) filters: Vec<(Filter, Option<Vec<usize>>)>,
+}
+
+impl Chain {
+    pub fn new(specs: &[FilterSpec], named: impl Fn(&str) -> Result<Vec<usize>>) -> Result<Chain> {
+        let one = |f: &FilterSpec| -> Result<_> {
+            let faces = f.faces.as_ref().map(|of| of.iter().map(|n| named(n)).collect::<Result<Vec<_>>>()).transpose()?;
+            Ok((f.kind.clone(), faces.map(|f| f.concat())))
+        };
+        Ok(Chain { filters: specs.iter().filter(|f| !f.off).map(one).collect::<Result<_>>()? })
+    }
+
+    /// Those for a face, or for what is no face at all.
+    fn of(&self, face: Option<usize>) -> impl DoubleEndedIterator<Item = &Filter> {
+        let is = move |of: &Option<Vec<usize>>| of.as_ref().is_none_or(|of| face.is_some_and(|f| of.contains(&f)));
+        self.filters.iter().filter(move |f| is(&f.1)).map(|f| &f.0)
+    }
+
+    /// Where in the file a place of the finished picture is from. `wide`: how wide the picture is.
+    pub fn back(&self, face: Option<usize>, p: Vec2, wide: f32) -> Vec2 {
+        self.of(face).rev().fold(p, |p, f| step_back(f, p, wide))
+    }
+
+    /// Where a place of the file ends up.
+    pub fn forth(&self, face: Option<usize>, p: Vec2, wide: f32) -> Vec2 {
+        self.of(face).fold(p, |p, f| match f {
+            Filter::Mirror {} => vec2(wide - p.x, p.y),
+            Filter::Stretch(s) => s.forth(p),
+            _ => p,
+        })
+    }
+
+    /// The pixel of the file for a place of the finished picture, and its colour there. None where nothing is known.
+    pub fn look(&self, image: &Image, face: Option<usize>, p: Vec2) -> Option<([usize; 2], Rgba)> {
+        let wide = image.w as f32;
+        let mut at = p;
+        for f in self.of(face).rev() {
+            at = step_back(f, at, wide);
+            let within = |r: &[f32; 4]| at.x >= r[0] && at.x < r[2] && at.y >= r[1] && at.y < r[3];
+            match f {
+                Filter::Crop { rect } if !within(rect) => return None,
+                Filter::Cut { rect } if within(rect) => return None,
+                _ => {}
+            }
+        }
+        if at.x < 0.0 || at.y < 0.0 || at.x >= wide || at.y >= image.h as f32 {
+            return None;
+        }
+        let pixel = [at.x as usize, at.y as usize];
+        let mut c = image.get(pixel[0], pixel[1]);
+        if c[3] == 0 {
+            return Some((pixel, c));
+        }
+        // And forth again, as light may depend on the place.
+        for f in self.of(face) {
+            let times = |c: Rgba, by: [f32; 3]| {
+                let one = |i: usize| (f32::from(c[i]) * by[i]).round().clamp(0.0, 255.0) as u8;
+                [one(0), one(1), one(2), c[3]]
+            };
+            match f {
+                Filter::Mirror {} => at.x = wide - at.x,
+                Filter::Stretch(s) => at = s.forth(at),
+                Filter::Gain { color } => c = times(c, *color),
+                Filter::Gamma { value } => {
+                    let one = |v: u8| ((f32::from(v) / 255.0).powf(1.0 / value) * 255.0).round() as u8;
+                    c = [one(c[0]), one(c[1]), one(c[2]), c[3]];
+                }
+                Filter::Gradient { from, to, gain } => {
+                    let (a, way) = (Vec2::from(*from), Vec2::from(*to) - Vec2::from(*from));
+                    let t = ((at - a).dot(way) / way.length_squared().max(1e-9)).clamp(0.0, 1.0);
+                    c = times(c, [gain[0] + (gain[1] - gain[0]) * t; 3]);
+                }
+                Filter::Key { color, near } => {
+                    if (0..3).all(|i| (f32::from(c[i]) - color[i]).abs() <= *near) {
+                        return Some((pixel, [0; 4]));
+                    }
+                }
+                Filter::Crop { .. } | Filter::Cut { .. } => {}
+            }
+        }
+        Some((pixel, c))
+    }
+}
+
+fn step_back(f: &Filter, p: Vec2, wide: f32) -> Vec2 {
+    match f {
+        Filter::Mirror {} => vec2(wide - p.x, p.y),
+        Filter::Stretch(s) => s.back(p),
+        _ => p,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn filters(text: &str) -> std::result::Result<Vec<FilterSpec>, toml::de::Error> {
+        #[derive(Deserialize)]
+        struct All {
+            filters: Vec<FilterSpec>,
+        }
+        toml::from_str::<All>(&format!("filters = [{text}]")).map(|a| a.filters)
+    }
+
+    fn chain(text: &str) -> Chain {
+        Chain::new(&filters(text).unwrap(), |n| Ok(vec![n.parse()?])).unwrap()
+    }
+
+    #[test]
+    fn a_stretch_moves_its_line_and_leaves_what_is_beyond_its_reach() {
+        for soft in [false, true] {
+            // From left to right, so by 4 is down.
+            let c = chain(&format!(r#"{{ kind = "stretch", line = [[10, 50], [90, 50]], by = 4, reach = [20, 10], soft = {soft} }}"#));
+            let to = |x: f32, y: f32| c.forth(None, vec2(x, y), 100.0);
+            assert_eq!(to(40.0, 50.0), vec2(40.0, 54.0));
+            assert_eq!((to(40.0, 30.0), to(40.0, 60.0)), (vec2(40.0, 30.0), vec2(40.0, 60.0)));
+            assert!((to(40.0, 40.0).y - 42.0).abs() < 1e-4, "half way, half as much");
+            assert!((to(94.0, 50.0).y - 52.0).abs() < 1e-4, "it fades beyond its ends");
+            assert_eq!(to(99.0, 50.0), vec2(99.0, 50.0));
+            for (x, y) in (0..100).step_by(7).flat_map(|x| (20..70).map(move |y| (x as f32, y as f32))) {
+                let p = vec2(x, y);
+                assert!(c.back(None, c.forth(None, p, 100.0), 100.0).distance(p) < 1e-3, "{p}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_slanted_line_moves_square_to_itself() {
+        let c = chain(r#"{ kind = "stretch", line = [[0, 0], [30, 40]], by = -5, reach = [20, 20] }"#);
+        assert!(c.forth(None, vec2(15.0, 20.0), 100.0).distance(vec2(19.0, 17.0)) < 1e-4);
+    }
+
+    #[test]
+    fn filters_work_one_after_the_other() {
+        let image = Image::from_fn(10, 4, |x, y| [x as u8 * 10, y as u8 * 10, 100, 255]);
+        let look = |c: &Chain, x: f32, y: f32| c.look(&image, None, vec2(x, y));
+        // Cropped before it is turned over, and after.
+        let before = chain(r#"{ kind = "crop", rect = [0, 0, 3, 4] }, { kind = "mirror" }"#);
+        assert_eq!(look(&before, 9.5, 1.5), Some(([0, 1], [0, 10, 100, 255])));
+        assert_eq!(look(&before, 0.5, 1.5), None);
+        let after = chain(r#"{ kind = "mirror" }, { kind = "crop", rect = [0, 0, 3, 4] }"#);
+        assert_eq!(look(&after, 0.5, 1.5), Some(([9, 1], [90, 10, 100, 255])));
+        let light = chain(r#"{ kind = "gain", color = [1, 1, 2] }, { kind = "gradient", from = [0, 0], to = [0, 4], gain = [1, 0.5] }"#);
+        assert_eq!(look(&light, 0.5, 2.0).unwrap().1, [0, 15, 150, 255]);
+        let key = chain(r#"{ kind = "key", color = [50, 10, 100], near = 5 }"#);
+        assert_eq!((look(&key, 5.5, 1.5).unwrap().1[3], look(&key, 6.5, 1.5).unwrap().1[3]), (0, 255));
+        let gamma = chain(r#"{ kind = "gamma", value = 2 }"#);
+        assert_eq!(look(&gamma, 0.5, 0.5).unwrap().1, [0, 0, 160, 255]);
+    }
+
+    #[test]
+    fn a_filter_may_be_off_or_for_some_faces_only() {
+        let c = chain(r#"{ kind = "mirror", off = true }, { kind = "mirror", faces = ["2"] }"#);
+        assert_eq!(c.forth(Some(1), vec2(1.0, 0.0), 10.0).x, 1.0);
+        assert_eq!(c.forth(Some(2), vec2(1.0, 0.0), 10.0).x, 9.0);
+        assert_eq!(c.forth(None, vec2(1.0, 0.0), 10.0).x, 1.0);
+    }
+
+    #[test]
+    fn what_makes_no_sense_is_refused() {
+        for wrong in [
+            r#"{ kind = "stretch", line = [[0, 0], [9, 0]], by = 9.5, reach = [20, 10] }"#,
+            r#"{ kind = "stretch", line = [[0, 0], [0, 0]], by = 1, reach = [20, 10] }"#,
+            r#"{ kind = "gain", color = [1, 0, 1] }"#,
+            r#"{ kind = "mirror", size = 2 }"#,
+            r#"{ kind = "blur" }"#,
+        ] {
+            assert!(filters(wrong).is_err(), "{wrong}");
+        }
+        assert!(filters(r#"{ kind = "stretch", line = [[0, 0], [9, 0]], by = -9.5, reach = [20, 10] }"#).is_ok());
+    }
+}

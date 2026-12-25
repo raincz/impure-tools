@@ -3,6 +3,7 @@
 //! After a change to a sample or to this file: `UPDATE_SAMPLES=1 cargo test -p impure --test samples`
 
 use impure::check::misfit;
+use impure::filter::Filter;
 use impure::glam::Vec2;
 use impure::image::{Image, Rgba};
 use impure::model::{Model, Spec};
@@ -55,15 +56,23 @@ fn drawn(name: &str) -> (Spec, Vec<(PathBuf, Image)>) {
     let text = std::fs::read_to_string(root().join(format!("samples/{name}.toml"))).unwrap();
     let spec: Spec = toml::from_str(&text).unwrap();
     let m = Model::new(spec.clone(), |_| Ok(Image::new(SIZE.0, SIZE.1, [0; 4]))).unwrap();
+    // As dark as its filters will make it bright again.
+    let gain = |p: &impure::model::Picture| {
+        let of = spec.pictures.iter().find(|s| s.file == p.file).into_iter().flat_map(|s| &s.filters);
+        let gains = of.filter_map(|f| if let Filter::Gain { color } = &f.kind { Some(*color) } else { None });
+        gains.fold([1.0; 3], |a, b| [a[0] * b[0], a[1] * b[1], a[2] * b[2]])
+    };
     let draw = |p: &impure::model::Picture| {
         let seen = hits(&m.faces, &p.view, SIZE.0, SIZE.1, 1);
-        let image = Image::from_fn(SIZE.0, SIZE.1, |x, y| match (p.at(x as i32, y as i32), seen.get(x as i32, y as i32)) {
-            (Some(_), Some(h)) => {
-                let [r, g, b, a] = paint(&m.faces[h.face].name, h.on);
-                let dark = |c: u8, k: usize| (f32::from(c) / p.gain[k]).round() as u8;
-                [dark(r, 0), dark(g, 1), dark(b, 2), a]
+        let image = Image::from_fn(SIZE.0, SIZE.1, |x, y| {
+            match (p.look(None, Vec2::new(x as f32 + 0.5, y as f32 + 0.5)), seen.get(x as i32, y as i32)) {
+                (Some(_), Some(h)) => {
+                    let [r, g, b, a] = paint(&m.faces[h.face].name, h.on);
+                    let dark = |c: u8, k: usize| (f32::from(c) / gain(p)[k]).round() as u8;
+                    [dark(r, 0), dark(g, 1), dark(b, 2), a]
+                }
+                _ => [0; 4],
             }
-            _ => [0; 4],
         });
         (p.file.clone(), image)
     };
