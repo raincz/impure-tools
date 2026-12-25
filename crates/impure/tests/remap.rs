@@ -820,6 +820,21 @@ fn the_kind_of_projection_is_told_by_the_links() {
     let level = best("kind = \"camera\", eye = [0.9, 1.5, 3], to = [0.9, 1.5, -1000], focal = 300, middle = [190, -20]");
     assert!(error(&level, "level camera") < 0.1 && error(&level, "plane") > 1.0, "{}", error(&level, "plane"));
     assert!(level[0].projection.contains("camera"));
+    // It is taken by itself only if it is clearly better, and never from one flat side.
+    let table = |drawn: &str, places: &[(&str, [f32; 2])]| -> toml::Table {
+        toml::from_str(&(begin.clone() + &clicked(&model(&look(drawn), None), places))).unwrap()
+    };
+    let drawn = "kind = \"camera\", eye = [0.9, 1.5, 3], to = [0.9, 1.5, -1000], focal = 300, middle = [190, -20]";
+    let all = table(drawn, &CORNERS);
+    let found = fit::another_kind(&all, 0, [200, 200], error(&level, "plane")).unwrap();
+    assert!(found.name == "level camera" && fit::another_kind(&all, 0, [200, 200], found.after).is_none());
+    assert!(fit::another_kind(&table(drawn, &CORNERS[..4]), 0, [200, 200], 5.0).is_none());
+    // Fitted again it goes on looking level.
+    let mut t: toml::Table = all.clone();
+    let new: toml::Table = toml::from_str(&format!("p = {}", found.projection)).unwrap();
+    t["picture"][0].as_table_mut().unwrap().insert("projection".into(), new["p"].clone());
+    let usual: Vec<String> = groups(&t, 0).into_iter().filter(|g| g.usual).map(|g| g.name).collect();
+    assert!(usual.contains(&"middle".to_string()) && !usual.contains(&"to".to_string()), "{usual:?}");
     let plane = best("kind = \"plane\", at = [1.2, 1.7, 1.6], pixels = 100, turn = 25, tilt = 20, roll = 0");
     assert!(error(&plane, "plane") < 0.1 && error(&plane, "level camera") > 1.0);
 }

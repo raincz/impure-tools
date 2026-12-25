@@ -6,7 +6,7 @@ use crate::state::State;
 use crate::ui::{Shown, model, outline};
 use eframe::egui::{self, Align2, Color32, FontId, Painter, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 use impure::edit::Step;
-use impure::fit::{fit, groups};
+use impure::fit::{another_kind, fit, groups};
 use impure::geometry::Face;
 use impure::glam::Vec2;
 use impure::look::looks_here;
@@ -107,6 +107,13 @@ fn tools(ui: &mut Ui, s: &mut State) {
                 s.matching.knobs = Some(chosen.clone());
             }
         }
+        ui.separator();
+        let mut kind = !s.matching.same_kind;
+        let what =
+            "Whether it floats flat or is drawn in perspective: changed only if another kind is clearly better, and the points can tell";
+        if ui.checkbox(&mut kind, "kind of projection").on_hover_text(what).changed() {
+            s.matching.same_kind = !kind;
+        }
     });
     let Some(p) = s.loaded.as_ref().and_then(|l| l.model.pictures.get(k)) else { return };
     let (links, size) = (p.links.len(), [p.image.w, p.image.h]);
@@ -115,6 +122,16 @@ fn tools(ui: &mut Ui, s: &mut State) {
     if ui.add_enabled(links > 0 && !chosen.is_empty(), button).on_hover_text(what).clicked() {
         let knobs: Vec<Vec<Step>> = all.iter().filter(|g| chosen.contains(&g.name)).flat_map(|g| g.knobs.iter().cloned()).collect();
         match fit(&s.table, k, &knobs, size) {
+            Ok(f) if let Some(other) = (!s.matching.same_kind).then(|| another_kind(&s.table, k, size, f.after)).flatten() => {
+                s.done();
+                s.edit("kind", |d| d.set(&path!["picture", k, "projection"], other.projection.parse::<impure::edit::Value>()?));
+                // Other numbers now.
+                s.matching.knobs = None;
+                if s.note.is_none() {
+                    let (name, now) = (other.name, other.after);
+                    s.note = Some(format!("Now a {name}: {now:.1} pixels apart. As it was drawn before, {:.1} at best", f.after));
+                }
+            }
             Ok(f) => {
                 s.done();
                 s.edit("fit", |d| d.put_fit(k, &knobs, &f.values));

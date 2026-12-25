@@ -4,7 +4,7 @@ use impure::Result;
 use impure::check::{Check, Fit, misfit};
 use impure::edit::{Document, Step};
 use impure::export;
-use impure::fit::{Group, fit, groups, kinds};
+use impure::fit::{Group, deep, fit, groups, kinds};
 use impure::glam::Vec2;
 use impure::image::Image;
 use impure::look::{self, Look, shown, taken};
@@ -130,6 +130,9 @@ fn run() -> Result<()> {
                     "{:13} {:.2} pixels apart, {} numbers from {}{few}\n    projection = {}",
                     k.name, k.after, k.knobs, k.measured, k.projection
                 );
+            }
+            if !deep(&toml::from_str(&std::fs::read_to_string(file)?)?, n) {
+                println!("\nAll links lie in one plane, so this cannot be told from them: tie places on another face as well");
             }
             if write {
                 let mut d = Document::new(&std::fs::read_to_string(file)?)?;

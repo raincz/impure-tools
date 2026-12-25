@@ -46,6 +46,8 @@ pub struct Matching {
     pub picture: usize,
     /// Which numbers a fit may change, by their names; the usual ones if None.
     pub knobs: Option<Vec<String>>,
+    /// It may not try other kinds of projection.
+    pub same_kind: bool,
     /// Of the picture: how many times as large as fits, and how far moved.
     pub zoom: f32,
     pub shift: [f32; 2],

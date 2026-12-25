@@ -6,6 +6,7 @@ use crate::filter::Chain;
 use crate::geometry::Face;
 use crate::model::{Link, PictureSpec, Spec, apart, faces_of, view_of};
 use crate::projection::{Projection, axes};
+use crate::remap::each;
 use glam::{Quat, Vec2, Vec3};
 use toml::{Table, Value};
 
@@ -54,6 +55,8 @@ pub fn groups(table: &Table, picture: usize) -> Vec<Group> {
             "plane" if deep(&table, picture) => &["at", "pixels", "turn", "tilt", "roll"],
             "plane" => &["at", "pixels"],
             "linear" => &["origin", "x", "y", "z"],
+            // One that looks level goes on doing so: what it looks at is so far away that it stands for a direction.
+            "camera" if level(p) => &["eye", "focal", "middle"],
             "camera" => &["eye", "to", "focal"],
             _ => &[],
         };
@@ -76,9 +79,14 @@ pub fn groups(table: &Table, picture: usize) -> Vec<Group> {
     out
 }
 
+fn level(picture: &Value) -> bool {
+    let place = |k: &str| picture.get("projection")?.get(k)?.clone().try_into::<[f32; 3]>().ok().map(Vec3::from);
+    place("eye").zip(place("to")).is_some_and(|(eye, to)| eye.distance(to) > 1e3)
+}
+
 /// Whether the links of a picture are on places that do not all lie in one plane. Only then do they tell from which side it was drawn: on a
 /// flat thing, turned to the left and turned to the right look the same.
-fn deep(table: &Table, picture: usize) -> bool {
+pub fn deep(table: &Table, picture: usize) -> bool {
     let places = || -> Option<Vec<Vec3>> {
         let faces = faces_of(&table.get("part")?.clone().try_into::<Vec<crate::model::Part>>().ok()?).ok()?;
         let links: Vec<crate::model::LinkSpec> = table.get("picture")?.get(picture)?.get("links")?.clone().try_into().ok()?;
@@ -275,8 +283,7 @@ pub fn kinds(table: &Table, picture: usize, size: [usize; 2]) -> Result<Vec<Kind
         ("level camera", &["eye", "focal", "middle"], vec![level(2.0), level(4.0), level(8.0)]),
         ("camera", &["eye", "to", "focal"], [2.0, 4.0, 8.0].map(|a| camera(a, back, a * long)).into()),
     ];
-    let mut out: Vec<Kind> = Vec::new();
-    for (name, keys, begins) in tries {
+    let one = |_: usize, (name, keys, begins): &(&'static str, &[&str], Vec<String>)| -> Result<Option<Kind>> {
         let mut best: Option<Kind> = None;
         for begin in begins {
             let mut t = whole.clone();
@@ -287,7 +294,7 @@ pub fn kinds(table: &Table, picture: usize, size: [usize; 2]) -> Result<Vec<Kind
                 .ok_or("no picture")?
                 .insert("projection".into(), new.clone());
             let mut knobs = Vec::new();
-            for &k in keys {
+            for &k in *keys {
                 leaves(new.get(k).ok_or("no such number")?, &crate::path!["picture", picture, "projection", k], &mut knobs);
             }
             // From some beginnings there is no way.
@@ -302,10 +309,21 @@ pub fn kinds(table: &Table, picture: usize, size: [usize; 2]) -> Result<Vec<Kind
             let made = at(&mut all, &crate::path!["picture", picture, "projection"])?.clone();
             best = Some(Kind { name, projection: made.to_string(), after: found.after, knobs: knobs.len(), measured: found.measured });
         }
-        out.extend(best);
-    }
+        Ok(best)
+    };
+    let mut out: Vec<Kind> = each(&tries, one).into_iter().collect::<Result<Vec<_>>>()?.into_iter().flatten().collect();
     out.sort_by(|a, b| a.after.total_cmp(&b.after));
     if out.is_empty() { Err("no kind of projection fits: are there links?".into()) } else { Ok(out) }
+}
+
+/// Another kind of projection than the one it has, if that is clearly better than `after`, and the links can tell.
+pub fn another_kind(table: &Table, picture: usize, size: [usize; 2], after: f32) -> Option<Kind> {
+    if !deep(table, picture) {
+        return None;
+    }
+    // The first that has enough to go by.
+    let found = kinds(table, picture, size).ok()?.into_iter().find(|k| k.measured >= 2 * k.knobs)?;
+    (found.after < 0.75 * after && after - found.after > 0.2).then_some(found)
 }
 
 /// How far a floating plane is before the foremost corner of the model, less than 0 if it stands within it, and which way it is from there.
