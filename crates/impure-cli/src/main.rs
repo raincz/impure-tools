@@ -2,7 +2,9 @@
 
 use impure::Result;
 use impure::check::{Check, Fit, misfit};
+use impure::edit::Step;
 use impure::export;
+use impure::fit::{Group, fit, groups};
 use impure::image::Image;
 use impure::model::{Model, Spec};
 use impure::remap::{Remap, Sight, Source, lost, patch, remap, with_neighbours};
@@ -17,6 +19,8 @@ usage: impure COMMAND MODEL.toml ... [--art FOLDER]
   unfold MODEL FACE OUT.png           a face with its neighbours folded flat around it: do lines go on across the edge?
   redraw MODEL FOLDER                 the model as each picture would show it, beside the picture and what differs
   vary MODEL WHAT FROM TO STEP        try values for a number of the model, such as part.0.shape.ridge, and say which fits best
+  fit MODEL PICTURE [WHAT ...]        find where a picture was drawn from by its links; WHAT: other numbers than the usual ones, such as
+                                      at, eye, sizes or size of a shape; writes nothing
   cut MODEL PICTURE PART [--turned]   where to cut a picture for the sheets of a part, and how far back each stands: a proposal, to be
                                       put into the model by hand; --turned: the near end is on the right
   patch MODEL FACE EDITED.png OUT.png what was changed by hand in an exported texture, as a patch
@@ -76,6 +80,33 @@ fn run() -> Result<()> {
         }
         ["redraw", file, to] => redraw(&load(file)?, Path::new(to))?,
         ["vary", file, what, from, to, step] => vary(file, art, what, [from.parse()?, to.parse()?, step.parse()?])?,
+        ["fit", file, picture, ref what @ ..] => {
+            let m = load(file)?;
+            let n = m.pictures.iter().position(|p| p.name == picture).ok_or_else(|| format!("there is no picture {picture}"))?;
+            let table: toml::Table = toml::from_str(&std::fs::read_to_string(file)?)?;
+            let all = groups(&table, n);
+            if let Some(w) = what.iter().find(|w| !all.iter().any(|g| g.name == **w)) {
+                let names: Vec<&str> = all.iter().map(|g| g.name.as_str()).collect();
+                return Err(format!("{w} cannot be found for {picture}; there is {}", names.join(", ")).into());
+            }
+            let wanted: Vec<&Group> =
+                all.iter().filter(|g| if what.is_empty() { g.usual } else { what.contains(&g.name.as_str()) }).collect();
+            let knobs: Vec<Vec<Step>> = wanted.iter().flat_map(|g| g.knobs.iter().cloned()).collect();
+            let found = fit(&table, n, &knobs, [m.pictures[n].image.w, m.pictures[n].image.h])?;
+            let mut values = found.values.iter();
+            for g in wanted {
+                let of: Vec<String> = values.by_ref().take(g.knobs.len()).map(|v| format!("{v:.4}")).collect();
+                println!("{} = {}", g.name, of.join(", "));
+            }
+            println!("\n{:.2} pixels apart before, {:.2} now", found.before, found.after);
+            for (l, off) in m.pictures[n].links.iter().zip(&found.links) {
+                let on: Vec<String> = l.on.iter().map(|p| *p / m.faces[l.face].size).map(|p| format!("{:.3}, {:.3}", p.x, p.y)).collect();
+                println!("  {:20} {off:.2}", format!("{} {}", m.faces[l.face].name, on.join(" - ")));
+            }
+            if found.measured < knobs.len() {
+                println!("{} numbers from {} measurements: not all of them are determined, tie more places", knobs.len(), found.measured);
+            }
+        }
         ["cut", file, picture, part] => {
             let m = load(file)?;
             let p = m.pictures.iter().find(|p| p.name == picture).ok_or_else(|| format!("there is no picture {picture}"))?;

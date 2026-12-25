@@ -22,10 +22,19 @@ pub fn show(ui: &mut Ui, s: &mut State) {
     egui::Panel::bottom("bottom").exact_size(24.0).show(ui, |ui| bottom(ui, s));
     if s.loaded.is_some() {
         let width = ui.available_width();
-        egui::Panel::left("pictures").default_size(width * 0.32).show(ui, |ui| pictures(ui, s));
-        egui::Panel::right("textures").default_size(width * 0.27).show(ui, |ui| textures(ui, s));
+        if s.large == Large::Match {
+            // The picture is in the middle then, and both need all the room there is.
+            egui::Panel::left("matching").default_size(width * 0.2).show(ui, |ui| pictures(ui, s));
+        } else {
+            egui::Panel::left("pictures").default_size(width * 0.32).show(ui, |ui| pictures(ui, s));
+            egui::Panel::right("textures").default_size(width * 0.27).show(ui, |ui| textures(ui, s));
+        }
     }
-    egui::CentralPanel::default().show(ui, |ui| if s.large == Large::Face { face(ui, s) } else { model(ui, s) });
+    egui::CentralPanel::default().show(ui, |ui| match s.large {
+        Large::Face => face(ui, s),
+        Large::Match => crate::matching::show(ui, s),
+        Large::Model => drop(model(ui, s)),
+    });
     if s.pointed != s.pointing {
         ui.ctx().request_repaint();
     }
@@ -69,6 +78,9 @@ fn top(ui: &mut Ui, s: &mut State) {
         }
         ui.separator();
         ui.selectable_value(&mut s.large, Large::Model, "Model");
+        ui.selectable_value(&mut s.large, Large::Match, "Match").on_hover_text(
+            "The chosen picture beside the model: tie places of the two together, to find where it was drawn from, or to stretch it",
+        );
         ui.selectable_value(&mut s.large, Large::Face, "Face")
             .on_hover_text("The chosen face with its neighbours, to drag what does not fit");
         ui.separator();
@@ -130,7 +142,9 @@ fn top(ui: &mut Ui, s: &mut State) {
 /// What the mouse is on.
 fn bottom(ui: &mut Ui, s: &State) {
     let Some((l, (face, on))) = s.loaded.as_ref().zip(s.pointed) else {
-        ui.weak(if s.large == Large::Face {
+        ui.weak(if s.large == Large::Match {
+            "Click a place in the picture and the same one on the model. Drag either end; the right button takes a link away. Corners catch the mouse."
+        } else if s.large == Large::Face {
             "Drag a joint, or whatever is drawn in the wrong place, to where it belongs. Right button to move, wheel to come nearer."
         } else {
             "Point at a place to see where it is from. Model: drag to turn, right button to move, wheel to come nearer."
@@ -168,6 +182,14 @@ fn pictures(ui: &mut Ui, s: &mut State) {
     });
     if l.model.pictures.is_empty() {
         ui.weak("The model has no picture yet.");
+        return;
+    }
+    if s.large == Large::Match {
+        if s.picture != before {
+            s.filter = None;
+        }
+        ui.separator();
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| knobs::picture(ui, s));
         return;
     }
     ui.separator();
@@ -262,7 +284,7 @@ fn pictures(ui: &mut Ui, s: &mut State) {
 }
 
 /// The edges of a face as a view sees them, which need not be straight.
-fn outline(painter: &egui::Painter, s: &State, view: &View, face: usize, screen: impl Fn(Vec2) -> Pos2, color: Color32) {
+pub fn outline(painter: &egui::Painter, s: &State, view: &View, face: usize, screen: impl Fn(Vec2) -> Pos2, color: Color32) {
     let Some(l) = &s.loaded else { return };
     let (f, o) = (&l.model.faces[face], l.model.faces[face].outline());
     const PARTS: usize = 12;
@@ -484,10 +506,17 @@ fn face(ui: &mut Ui, s: &mut State) {
     }
 }
 
-fn model(ui: &mut Ui, s: &mut State) {
+/// What one needs to draw over it: its place, how many of its pixels there are to one of the screen's points, and their number.
+pub struct Shown {
+    pub r: egui::Response,
+    pub fine: f32,
+    pub size: [usize; 2],
+}
+
+pub fn model(ui: &mut Ui, s: &mut State) -> Option<Shown> {
     if s.loaded.is_none() {
         ui.centered_and_justified(|ui| ui.label("Nothing to show yet. The file is read again as soon as it changes."));
-        return;
+        return None;
     }
     let (rect, r) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
     if r.double_clicked() {
@@ -499,7 +528,7 @@ fn model(ui: &mut Ui, s: &mut State) {
         o.pitch = (o.pitch + moved.y * 0.4).clamp(-89.0, 89.0);
     } else if r.dragged() {
         let [right, up, _] = o.axes();
-        let far = o.away / o.focal(rect.height() as usize).max(1.0);
+        let far = o.away / o.focal(rect.height().min(rect.width()) as usize).max(1.0);
         o.to += (up * moved.y - right * moved.x) * far;
     }
     if r.hovered() {
@@ -508,9 +537,9 @@ fn model(ui: &mut Ui, s: &mut State) {
     // One place to a pixel of the screen, unless there are very many of those.
     let fine = ui.ctx().pixels_per_point().min(1600.0 / rect.width().max(1.0));
     let size = [(rect.width() * fine) as usize, (rect.height() * fine) as usize].map(|v| v.max(1));
-    let Some(id) = paint::model(ui.ctx(), s, size) else { return };
+    let id = paint::model(ui.ctx(), s, size)?;
     ui.painter().image(id, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-    let Some(hits) = &s.cache.hits else { return };
+    let hits = s.cache.hits.as_ref()?;
     if let Some(at) = r.hover_pos().filter(|_| !r.dragged()) {
         let q = (at - rect.min) * fine;
         if let Some(h) = hits.get(q.x as i32, q.y as i32) {
@@ -520,13 +549,14 @@ fn model(ui: &mut Ui, s: &mut State) {
             }
         }
     }
-    let (Ok(view), Some(l)) = (s.orbit.view(size[0], size[1]), &s.loaded) else { return };
+    let (Ok(view), Some(l)) = (s.orbit.view(size[0], size[1]), &s.loaded) else { return None };
     let screen = |at: Vec2| rect.min + vec2(at.x, at.y) / fine;
     let painter = ui.painter_at(rect);
     if s.edges {
         outline(&painter, s, &view, s.face, screen, Color32::from_rgba_unmultiplied(0, 255, 255, 160));
     }
-    if let Some((face, on)) = s.pointed
+    if s.large != Large::Match
+        && let Some((face, on)) = s.pointed
         && let Some(at) = view.place(l.model.faces[face].at(on), face, on)
     {
         cross(&painter, screen(at.xy()));
@@ -534,6 +564,7 @@ fn model(ui: &mut Ui, s: &mut State) {
     if s.colors == Colors::Density {
         legend(&painter, rect);
     }
+    Some(Shown { r, fine, size })
 }
 
 fn legend(painter: &egui::Painter, rect: Rect) {

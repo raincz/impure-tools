@@ -81,18 +81,41 @@ impl Document {
     }
 
     fn filters(&mut self, picture: usize) -> Result<&mut Array> {
+        self.list(picture, "filters")
+    }
+
+    /// `filters` or `links` of a picture, which may not be there yet.
+    fn list(&mut self, picture: usize, key: &str) -> Result<&mut Array> {
         let table = self.item(&path!["picture", picture])?.as_table_like_mut().ok_or("the picture is no table")?;
-        if table.get("filters").is_none() {
-            table.insert("filters", Item::Value(Value::Array(Array::new())));
+        if table.get(key).is_none() {
+            table.insert(key, Item::Value(Value::Array(Array::new())));
         }
-        table.get_mut("filters").and_then(|f| f.as_array_mut()).ok_or_else(|| "filters is no list".into())
+        table.get_mut(key).and_then(|f| f.as_array_mut()).ok_or_else(|| format!("{key} is no list").into())
     }
 
     /// `filter` as in the file: `{ kind = "mirror" }`. After all others.
     pub fn add_filter(&mut self, picture: usize, filter: &str) -> Result<usize> {
-        let mut value: Value = filter.parse()?;
+        self.add_to(picture, "filters", filter)
+    }
+
+    /// The same for a link: `{ face = "front", on = [0, 1], at = [20, 60] }`.
+    pub fn add_link(&mut self, picture: usize, link: &str) -> Result<usize> {
+        self.add_to(picture, "links", link)
+    }
+
+    pub fn remove_link(&mut self, picture: usize, n: usize) -> Result<()> {
+        let all = self.list(picture, "links")?;
+        if n >= all.len() {
+            return Err(format!("there is no link {n}").into());
+        }
+        all.remove(n);
+        Ok(())
+    }
+
+    fn add_to(&mut self, picture: usize, key: &str, entry: &str) -> Result<usize> {
+        let mut value: Value = entry.parse()?;
         value.decor_mut().set_prefix("\n    ");
-        let all = self.filters(picture)?;
+        let all = self.list(picture, key)?;
         all.push_formatted(value);
         all.set_trailing_comma(true);
         all.set_trailing("\n");
@@ -160,6 +183,18 @@ impl Document {
             }
         });
         Ok(picture + 1)
+    }
+
+    /// What a [fit](crate::fit) found for a picture. `at` and `turn` may not have been there.
+    pub fn put_fit(&mut self, picture: usize, knobs: &[Vec<Step>], values: &[f64]) -> Result<()> {
+        for (key, new) in [("at", "[0, 0, 0]"), ("turn", "0")] {
+            let asked = knobs.iter().any(|k| k.get(2) == Some(&key.into()) && k[0] == "picture".into());
+            let there = self.item(&path!["picture", picture])?.as_table_like().is_some_and(|t| t.contains_key(key));
+            if asked && !there {
+                self.put(&path!["picture", picture], key, new.parse::<Value>()?)?;
+            }
+        }
+        knobs.iter().zip(values).try_for_each(|(k, v)| self.set_number(k, *v))
     }
 
     /// Another picture, after all others. `text`: what is said of it, line by line as in a model, without its heading.
@@ -301,6 +336,24 @@ fn other_side(t: &mut Table, wide: f64, faces: &[String]) -> Result<()> {
             if let Some(n) = v.as_str().map(&swapped) {
                 *v = n.into();
             }
+        }
+    }
+    // On the other face everything is as in a mirror. In the file it is where it was.
+    let links = t.get_mut("links").and_then(|f| f.as_array_mut());
+    for l in links.into_iter().flat_map(|f| f.iter_mut()).filter_map(|f| f.as_inline_table_mut()) {
+        if let Some(n) = l.get("face").and_then(|n| n.as_str()).map(&swapped) {
+            l.insert("face", n.into());
+        }
+        let over = |v: &mut Value| {
+            if let Some(x) = v.as_float().or(v.as_integer().map(|n| n as f64)) {
+                *v = ((1.0 - x) * 1e4).round().mul_add(1e-4, 0.0).into();
+            }
+        };
+        let Some(on) = l.get_mut("on").and_then(|o| o.as_array_mut()) else { continue };
+        if on.iter().all(|v| v.is_array()) {
+            on.iter_mut().filter_map(|p| p.as_array_mut()?.get_mut(0)).for_each(over);
+        } else if let Some(x) = on.get_mut(0) {
+            over(x);
         }
     }
     let p = t.get_mut("projection").ok_or("the picture has no projection")?;

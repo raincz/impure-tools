@@ -49,6 +49,14 @@ pub enum Filter {
     /// Turned over, left and right.
     Mirror {},
     Stretch(Stretch),
+    /// Brings what the picture's links tie together to the same place, all at once. `reach`: so far beside a link its pull is half as strong.
+    Links {
+        #[serde(default = "reach")]
+        reach: f32,
+        /// Known when the model is put together.
+        #[serde(skip)]
+        pulls: Vec<Pull>,
+    },
     /// Red, green and blue times this.
     Gain {
         color: [f32; 3],
@@ -89,6 +97,40 @@ pub struct Stretch {
     /// Most beside the line and hardly any at the end of its reach, instead of evenly.
     #[serde(default)]
     pub soft: bool,
+}
+
+/// A point, or a line by its two ends: where it is in the picture before the filter, and where it is to be after it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pull {
+    pub from: Vec<Vec2>,
+    pub to: Vec<Vec2>,
+}
+
+impl Pull {
+    /// For a place after the filter: how far it is from this one, and the way back that holds there.
+    fn at(&self, p: Vec2) -> (f32, Vec2) {
+        let (Some(&a), Some(&b)) = (self.to.first(), self.to.last()) else { return (f32::MAX, Vec2::ZERO) };
+        let along = b - a;
+        let t = if along == Vec2::ZERO { 0.0 } else { ((p - a).dot(along) / along.length_squared()).clamp(0.0, 1.0) };
+        let near = a + along * t;
+        let from = self.from[0].lerp(self.from[self.from.len() - 1], t);
+        (p.distance_squared(near), from - near)
+    }
+}
+
+/// Where a place after the filter was before it. On a link exactly what that says, between them something in between, and far off nothing.
+fn pulled(pulls: &[Pull], reach: f32, p: Vec2) -> Vec2 {
+    let (mut way, mut all) = (Vec2::ZERO, 1.0 / (reach * reach));
+    for (far, back) in pulls.iter().map(|l| l.at(p)) {
+        let weight = 1.0 / (far + 1e-6);
+        way += back * weight;
+        all += weight;
+    }
+    p + way / all
+}
+
+fn reach() -> f32 {
+    20.0
 }
 
 fn even() -> f32 {
@@ -178,6 +220,7 @@ impl Filter {
                 Ok(())
             }
             Filter::Trim { line } if line.len() < 2 || line.first() == line.last() => Err("the line of a trim needs two ends".into()),
+            Filter::Links { reach, .. } => positive(&[*reach], "reach"),
             Filter::Gain { color } => positive(color, "gain"),
             Filter::Gamma { value } => positive(&[*value], "gamma"),
             Filter::Gradient { gain, curve, .. } => positive(gain, "gain").and(positive(&[*curve], "curve")),
@@ -215,18 +258,41 @@ impl Chain {
 
     /// Where a place of the file ends up.
     pub fn forth(&self, face: Option<usize>, p: Vec2, wide: f32) -> Vec2 {
-        self.of(face).fold(p, |p, f| match f {
-            Filter::Mirror {} => vec2(wide - p.x, p.y),
-            Filter::Stretch(s) => s.forth(p),
-            _ => p,
-        })
+        self.of(face).fold(p, |p, f| step_forth(f, p, wide))
+    }
+
+    /// Without what the links do: to see how well they fit without help.
+    pub fn without_links(&self) -> Chain {
+        Chain { filters: self.filters.iter().filter(|f| !matches!(f.0, Filter::Links { .. })).cloned().collect() }
+    }
+
+    /// Say what the links tie together: places in the file, and where they are to be in the finished picture.
+    pub(crate) fn link(&mut self, links: &[(Vec<Vec2>, Vec<Vec2>)], wide: f32) {
+        for n in 0..self.filters.len() {
+            if !matches!(self.filters[n].0, Filter::Links { .. }) {
+                continue;
+            }
+            let of = |r: std::ops::Range<usize>| Chain { filters: self.filters[r].to_vec() };
+            let (before, after) = (of(0..n), of(n + 1..self.filters.len()));
+            let new = links.iter().map(|(from, to)| Pull {
+                from: from.iter().map(|&p| before.forth(None, p, wide)).collect(),
+                to: to.iter().map(|&p| after.back(None, p, wide)).collect(),
+            });
+            let new = new.collect();
+            if let Filter::Links { pulls, .. } = &mut self.filters[n].0 {
+                *pulls = new;
+            }
+        }
     }
 
     /// The pixel of the file for a place of the finished picture, and its colour there. None where nothing is known.
     pub fn look(&self, image: &Image, face: Option<usize>, p: Vec2) -> Option<([usize; 2], Rgba)> {
         let wide = image.w as f32;
         let mut at = p;
+        // Where it was after each filter, for those whose light depends on the place.
+        let mut places = Vec::new();
         for f in self.of(face).rev() {
+            places.push(at);
             at = step_back(f, at, wide);
             let within = |r: &[f32; 4]| at.x >= r[0] && at.x < r[2] && at.y >= r[1] && at.y < r[3];
             match f {
@@ -245,14 +311,12 @@ impl Chain {
             return Some((pixel, c));
         }
         // And forth again, as light may depend on the place.
-        for f in self.of(face) {
+        for (f, at) in self.of(face).zip(places.into_iter().rev()) {
             let times = |c: Rgba, by: [f32; 3]| {
                 let one = |i: usize| (f32::from(c[i]) * by[i]).round().clamp(0.0, 255.0) as u8;
                 [one(0), one(1), one(2), c[3]]
             };
             match f {
-                Filter::Mirror {} => at.x = wide - at.x,
-                Filter::Stretch(s) => at = s.forth(at),
                 Filter::Gain { color } => c = times(c, *color),
                 Filter::Gamma { value } => {
                     let one = |v: u8| ((f32::from(v) / 255.0).powf(1.0 / value) * 255.0).round() as u8;
@@ -263,12 +327,10 @@ impl Chain {
                     let t = ((at - a).dot(way) / way.length_squared().max(1e-9)).clamp(0.0, 1.0).powf(*curve);
                     c = times(c, [gain[0] + (gain[1] - gain[0]) * t; 3]);
                 }
-                Filter::Key { color, near } => {
-                    if (0..3).all(|i| (f32::from(c[i]) - color[i]).abs() <= *near) {
-                        return Some((pixel, [0; 4]));
-                    }
+                Filter::Key { color, near } if (0..3).all(|i| (f32::from(c[i]) - color[i]).abs() <= *near) => {
+                    return Some((pixel, [0; 4]));
                 }
-                Filter::Crop { .. } | Filter::Cut { .. } | Filter::Trim { .. } => {}
+                _ => {}
             }
         }
         Some((pixel, c))
@@ -294,6 +356,27 @@ fn step_back(f: &Filter, p: Vec2, wide: f32) -> Vec2 {
     match f {
         Filter::Mirror {} => vec2(wide - p.x, p.y),
         Filter::Stretch(s) => s.back(p),
+        Filter::Links { reach, pulls } => pulled(pulls, *reach, p),
+        _ => p,
+    }
+}
+
+fn step_forth(f: &Filter, p: Vec2, wide: f32) -> Vec2 {
+    match f {
+        Filter::Mirror {} => vec2(wide - p.x, p.y),
+        Filter::Stretch(s) => s.forth(p),
+        // There is no formula for this way round: look for the place that comes from here.
+        Filter::Links { reach, pulls } => {
+            let mut to = p;
+            for _ in 0..60 {
+                let off = p - pulled(pulls, *reach, to);
+                to += off * 0.7;
+                if off.length_squared() < 1e-8 {
+                    break;
+                }
+            }
+            to
+        }
         _ => p,
     }
 }
@@ -368,6 +451,27 @@ mod tests {
         // The other way round it takes the other side.
         let c = chain(r#"{ kind = "trim", line = [[4, 2], [4, 8]] }"#);
         assert!(c.look(&image, None, vec2(3.5, 5.0)).is_none() && c.look(&image, None, vec2(4.5, 5.0)).is_some());
+    }
+
+    #[test]
+    fn links_meet_exactly_and_let_go_far_away() {
+        let mut c = chain(r#"{ kind = "links", reach = 15 }, { kind = "mirror" }"#);
+        // Two level lines that move by different ways, and a point; as they are to be after the mirror.
+        let links = [
+            (vec![vec2(20.0, 30.0), vec2(60.0, 30.0)], vec![vec2(80.0, 34.0), vec2(40.0, 34.0)]),
+            (vec![vec2(20.0, 50.0), vec2(60.0, 50.0)], vec![vec2(80.0, 49.0), vec2(40.0, 49.0)]),
+            (vec![vec2(70.0, 90.0)], vec![vec2(27.0, 88.0)]),
+        ];
+        c.link(&links, 100.0);
+        for (from, to) in &links {
+            for (f, t) in from.iter().zip(to) {
+                assert!(c.back(None, *t, 100.0).distance(*f) < 0.01 && c.forth(None, *f, 100.0).distance(*t) < 0.05, "{f} {t}");
+            }
+        }
+        let middle = c.back(None, vec2(60.0, 34.0), 100.0);
+        assert!(middle.distance(vec2(40.0, 30.0)) < 0.01, "along the line as well: {middle}");
+        let far = c.back(None, vec2(1000.0, 1000.0), 100.0);
+        assert!(far.distance(vec2(-900.0, 1000.0)) < 0.1, "{far}");
     }
 
     #[test]

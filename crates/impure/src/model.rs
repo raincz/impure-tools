@@ -124,9 +124,47 @@ pub struct PictureSpec {
     /// other picture shows anything.
     #[serde(default = "one")]
     pub weight: f32,
+    /// Places on the model tied to places in the picture.
+    #[serde(default)]
+    pub links: Vec<LinkSpec>,
     /// Not used at all.
     #[serde(default)]
     pub off: bool,
+}
+
+/// A point, or a line by its two ends.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum Spot {
+    Point([f32; 2]),
+    Line([[f32; 2]; 2]),
+}
+
+impl Spot {
+    fn points(&self) -> Vec<Vec2> {
+        match self {
+            Spot::Point(p) => vec![(*p).into()],
+            Spot::Line(l) => l.iter().map(|&p| p.into()).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LinkSpec {
+    pub face: String,
+    /// On its texture, from 0 to 1, from the upper left corner.
+    pub on: Spot,
+    /// In the picture's file, in pixels.
+    pub at: Spot,
+}
+
+/// Ready to be used: `on` is measured in space.
+#[derive(Debug, Clone)]
+pub struct Link {
+    pub face: usize,
+    pub on: Vec<Vec2>,
+    pub at: Vec<Vec2>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -173,10 +211,18 @@ pub struct Picture {
     /// The numbers of the faces it is for, if not all.
     pub shows: Option<Vec<usize>>,
     pub weight: f32,
+    pub links: Vec<Link>,
     pub off: bool,
 }
 
 impl Picture {
+    /// Where each link ends in the picture without the help of the [links filter](crate::filter::Filter::Links): the ends in the picture,
+    /// and those on the model. None if one of these cannot be in it.
+    pub fn ends(&self, faces: &[Face]) -> Vec<Option<(Vec<Vec2>, Vec<Vec2>)>> {
+        let plain = self.filters.without_links();
+        self.links.iter().map(|l| l.ends(&plain, &self.view, faces, self.image.w as f32)).collect()
+    }
+
     /// Where a point of a face is in the picture as its filters leave it, and how far away.
     pub fn place(&self, faces: &[Face], face: usize, on: Vec2) -> Option<Vec3> {
         self.view.place(faces[face].at(on), face, on)
@@ -202,6 +248,68 @@ impl Picture {
     pub fn filtered(&self) -> Image {
         let at = |x: usize, y: usize| self.look(None, Vec2::new(x as f32 + 0.5, y as f32 + 0.5));
         Image::from_fn(self.image.w, self.image.h, |x, y| at(x, y).map_or([0; 4], |l| l.1))
+    }
+}
+
+impl Link {
+    pub(crate) fn new(faces: &[Face], l: &LinkSpec) -> Result<Link> {
+        let [face] = named(faces, &l.face)?[..] else { return Err(format!("a link to {}, which are several", l.face).into()) };
+        let (on, at) = (l.on.points(), l.at.points());
+        if on.len() != at.len() {
+            return Err(format!("a link on {} ties a point to a line", l.face).into());
+        }
+        if at.len() == 2 && at[0].distance(at[1]) < 1e-3 || on.len() == 2 && on[0].distance(on[1]) < 1e-6 {
+            return Err(format!("a link on {}: a line without a length", l.face).into());
+        }
+        Ok(Link { face, on: on.into_iter().map(|p| p * faces[face].size).collect(), at })
+    }
+
+    pub(crate) fn ends(&self, filters: &Chain, view: &View, faces: &[Face], wide: f32) -> Option<(Vec<Vec2>, Vec<Vec2>)> {
+        let drawn = self.at.iter().map(|&p| filters.forth(None, p, wide)).collect();
+        let model = self.on.iter().map(|&on| view.place(faces[self.face].at(on), self.face, on).map(|p| p.truncate()));
+        Some((drawn, model.collect::<Option<Vec<_>>>()?))
+    }
+}
+
+/// How far the ends of a link are apart. Of a line only how far the model's lies beside the drawn one: how long that was drawn says nothing.
+pub fn apart(drawn: &[Vec2], model: &[Vec2]) -> Vec<Vec2> {
+    match (drawn, model) {
+        ([a, b], [_, _]) => {
+            let across = (*b - *a).normalize_or_zero().perp();
+            model.iter().map(|p| across * (*p - *a).dot(across)).collect()
+        }
+        _ => drawn.iter().zip(model).map(|(d, m)| *m - *d).collect(),
+    }
+}
+
+/// The faces of all parts.
+pub(crate) fn faces_of(parts: &[Part]) -> Result<Vec<Face>> {
+    let mut faces: Vec<Face> = Vec::new();
+    for p in parts {
+        let turn = Quat::from_rotation_y(p.turn.to_radians());
+        for (name, form) in p.shape.faces() {
+            let name = if p.name.is_empty() { name } else { format!("{}.{name}", p.name) };
+            if faces.iter().any(|f| f.name == name) {
+                return Err(format!("two faces are called {name}; give the parts names").into());
+            }
+            if name.contains(['/', '\\']) || name.starts_with('.') {
+                return Err(format!("{name}: faces become files, so there can be no / in a name, nor a dot at its beginning").into());
+            }
+            faces.push(Face::new(name, form.turned(turn, p.at.into()))?);
+        }
+    }
+    if faces.is_empty() { Err("the model has no part".into()) } else { Ok(faces) }
+}
+
+/// How a picture of that size sees the model.
+pub(crate) fn view_of(p: &PictureSpec, faces: &[Face], tall: f32, [w, h]: [usize; 2]) -> Result<View> {
+    let corners = |n: &str| -> Option<(usize, Vec<Vec2>)> {
+        let k = faces.iter().position(|f| f.name == n)?;
+        Some((k, faces[k].outline().to_vec()))
+    };
+    match p.projection {
+        Projection::Face {} => View::on_faces(faces, w, h, p.turn),
+        _ => View::new(&p.projection, p.turn, p.at, tall, corners),
     }
 }
 
@@ -253,28 +361,11 @@ impl Model {
     pub fn new(spec: Spec, mut picture: impl FnMut(&Path) -> Result<Image>) -> Result<Model> {
         let positive = |v: f32, what: &str| if v > 0.0 && v.is_finite() { Ok(()) } else { Err(format!("{what} must be more than 0")) };
         positive(spec.tall, "tall")?;
-        let mut faces: Vec<Face> = Vec::new();
-        for p in &spec.parts {
-            let turn = Quat::from_rotation_y(p.turn.to_radians());
-            for (name, form) in p.shape.faces() {
-                let name = if p.name.is_empty() { name } else { format!("{}.{name}", p.name) };
-                if faces.iter().any(|f| f.name == name) {
-                    return Err(format!("two faces are called {name}; give the parts names").into());
-                }
-                if name.contains(['/', '\\']) || name.starts_with('.') {
-                    return Err(format!("{name}: faces become files, so there can be no / in a name, nor a dot at its beginning").into());
-                }
-                faces.push(Face::new(name, form.turned(turn, p.at.into()))?);
-            }
-        }
-        if faces.is_empty() {
-            return Err("the model has no part".into());
-        }
-
+        let faces = faces_of(&spec.parts)?;
         let mut pictures: Vec<Picture> = Vec::new();
         for p in spec.pictures {
             let stem = p.file.as_deref().and_then(Path::file_stem).map(|f| f.to_string_lossy().into_owned());
-            let name = p.name.or(stem).ok_or("a picture that is made here needs a name")?;
+            let name = p.name.clone().or(stem).ok_or("a picture that is made here needs a name")?;
             if pictures.iter().any(|q| q.name == name) {
                 return Err(format!("two pictures are called {name}").into());
             }
@@ -283,21 +374,21 @@ impl Model {
                 (None, Some(m)) => m.image().map_err(|e| format!("picture {name}: {e}"))?,
                 _ => return Err(format!("picture {name}: either a file, or make").into()),
             };
-            let corners = |n: &str| -> Option<(usize, Vec<Vec2>)> {
-                let k = faces.iter().position(|f| f.name == n)?;
-                Some((k, faces[k].outline().to_vec()))
-            };
-            let view = if let Projection::Face {} = p.projection {
-                View::on_faces(&faces, image.w, image.h, p.turn).map_err(|e| format!("picture {name}: {e}"))?
-            } else {
-                View::new(&p.projection, p.turn, p.at, spec.tall, corners).map_err(|e| format!("picture {name}: {e}"))?
-            };
+            let view = view_of(&p, &faces, spec.tall, [image.w, image.h]).map_err(|e| format!("picture {name}: {e}"))?;
             if !(p.weight >= 0.0 && p.weight.is_finite()) {
                 return Err(format!("picture {name}: weight must be 0 or more").into());
             }
-            let filters = Chain::new(&p.filters, |n| named(&faces, n)).map_err(|e| format!("picture {name}: {e}"))?;
+            let mut filters = Chain::new(&p.filters, |n| named(&faces, n)).map_err(|e| format!("picture {name}: {e}"))?;
             let shows = p.shows.map(|of| of.iter().map(|n| named(&faces, n)).collect::<Result<Vec<_>>>()).transpose()?.map(|n| n.concat());
-            pictures.push(Picture { name, file: p.file, image, view, filters, piece: p.piece, shows, weight: p.weight, off: p.off });
+            let links =
+                p.links.iter().map(|l| Link::new(&faces, l)).collect::<Result<Vec<_>>>().map_err(|e| format!("picture {name}: {e}"))?;
+            // What the model says goes, so the picture has to come there.
+            let to = |l: &Link| {
+                l.on.iter().map(|&on| Some(view.place(faces[l.face].at(on), l.face, on)?.truncate())).collect::<Option<Vec<_>>>()
+            };
+            let pulls: Vec<_> = links.iter().filter_map(|l| Some((l.at.clone(), to(l)?))).collect();
+            filters.link(&pulls, image.w as f32);
+            pictures.push(Picture { name, file: p.file, image, view, filters, piece: p.piece, shows, weight: p.weight, links, off: p.off });
         }
         // Their numbers must fit into a byte, with some left for other things.
         if pictures.len() > 200 {

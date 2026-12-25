@@ -20,6 +20,7 @@ pub enum Key {
 pub enum Place {
     Texture(usize),
     Large,
+    Match,
     Side,
     Model,
 }
@@ -130,7 +131,16 @@ pub fn texture(ctx: &egui::Context, s: &mut State, face: usize, large: bool) -> 
 
 /// The chosen picture, or what belongs to it.
 pub fn side(ctx: &egui::Context, s: &mut State) -> Option<egui::TextureId> {
-    let (picture, side) = (s.picture, s.side);
+    of_picture(ctx, s, s.side, Place::Side)
+}
+
+/// The chosen picture as its filters leave it, once more for the middle.
+pub fn matched(ctx: &egui::Context, s: &mut State) -> Option<egui::TextureId> {
+    of_picture(ctx, s, Side::Picture, Place::Match)
+}
+
+fn of_picture(ctx: &egui::Context, s: &mut State, side: Side, place: Place) -> Option<egui::TextureId> {
+    let picture = s.picture;
     let l = s.loaded.as_mut()?;
     l.model.pictures.get(picture)?;
     l.check(picture, matches!(side, Side::Others | Side::OthersDifference));
@@ -150,7 +160,7 @@ pub fn side(ctx: &egui::Context, s: &mut State) -> Option<egui::TextureId> {
         };
         image(p.image.w, p.image.h, px)
     };
-    Some(s.cache.get(ctx, Place::Side, key, draw))
+    Some(s.cache.get(ctx, place, key, draw))
 }
 
 pub const BARE: Color32 = Color32::from_rgb(140, 80, 230);

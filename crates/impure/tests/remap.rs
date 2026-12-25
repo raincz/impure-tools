@@ -4,9 +4,10 @@ use impure::align::drag;
 use impure::check::{Check, Fit, misfit};
 use impure::edit::Document;
 use impure::export::{export, part, whole};
+use impure::fit::{fit, groups};
 use impure::glam::Vec2;
 use impure::image::{Image, Rgba};
-use impure::model::{Model, Spec};
+use impure::model::{Model, Spec, apart};
 use impure::raster::hits;
 use impure::remap::{Source, Texture, lost, patch, remap, with_neighbours};
 use impure::slice::propose;
@@ -583,4 +584,98 @@ fn a_gradient_may_change_unevenly() {
         m.pictures[0].look(None, Vec2::new(5.0, 40.0)).unwrap().1[0]
     };
     assert_eq!((gray("1"), gray("2"), gray("0.5")), (150, 125, 171));
+}
+
+/// The links of a picture, as somebody would click them: places on faces, and to a tenth of a pixel where they are drawn.
+fn clicked(m: &Model, places: &[(&str, [f32; 2])]) -> String {
+    let one = |(face, on): &(&str, [f32; 2])| {
+        let n = m.faces.iter().position(|f| f.name == *face).unwrap();
+        let at = m.pictures[0].place(&m.faces, n, Vec2::from(*on) * m.faces[n].size).unwrap();
+        format!("{{ face = {face:?}, on = [{}, {}], at = [{:.1}, {:.1}] }}", on[0], on[1], at.x, at.y)
+    };
+    format!("links = [{}]", places.iter().map(one).collect::<Vec<_>>().join(", "))
+}
+
+const CORNERS: [(&str, [f32; 2]); 7] = [
+    ("front", [0.0, 0.0]),
+    ("front", [1.0, 0.0]),
+    ("front", [0.0, 1.0]),
+    ("front", [1.0, 1.0]),
+    ("right", [1.0, 0.0]),
+    ("right", [1.0, 1.0]),
+    ("top", [0.0, 0.0]),
+];
+
+#[test]
+fn links_tell_where_a_picture_was_drawn_from() {
+    let look = |at: &str| {
+        format!(
+            "{BLOCK}[[picture]]\nfile = \"p-300x300\"\n{at}
+            projection = {{ kind = \"steps\", sizes = [100, 65, 43], middle = [240, 60], eye = 1.8 }}\n"
+        )
+    };
+    let links = clicked(&model(&look("at = [-1.5, 0, -0.5]"), None), &CORNERS);
+    // Nobody has said where it stands.
+    let table: toml::Table = toml::from_str(&(look("") + &links)).unwrap();
+    let knobs: Vec<_> = groups(&table, 0).into_iter().filter(|g| g.usual).flat_map(|g| g.knobs).collect();
+    assert_eq!(knobs.len(), 3, "only where it stands: the law is known");
+    let found = fit(&table, 0, &knobs, [300, 300]).unwrap();
+    assert!(found.before > 20.0 && found.after < 0.1, "{} {}", found.before, found.after);
+    for (v, right) in found.values.iter().zip([-1.5, 0.0, -0.5]) {
+        assert!((v - right).abs() < 3e-3, "{:?}", found.values);
+    }
+    let mut d = Document::new(&(look("") + &links)).unwrap();
+    d.put_fit(0, &knobs, &found.values).unwrap();
+    let m = Model::new(toml::from_str(&d.text()).unwrap(), |_| Ok(Image::new(300, 300, [0; 4]))).unwrap();
+    assert!(m.pictures[0].ends(&m.faces).into_iter().flatten().all(|(a, b)| a[0].distance(b[0]) < 0.2));
+}
+
+#[test]
+fn links_find_a_camera_and_the_height_of_a_shape() {
+    let look = |high: &str, camera: &str| {
+        let block = BLOCK.replace("1.0, 1.0, 1.0", &format!("1.0, {high}, 1.0"));
+        format!("{block}[[picture]]\nfile = \"p-300x300\"\nprojection = {{ kind = \"camera\", middle = [150, 150], {camera} }}\n")
+    };
+    let links = clicked(&model(&look("1.0", "eye = [2.4, 1.9, 2.6], to = [0.1, 0.4, 0], focal = 400"), None), &CORNERS);
+    let run = |high: &str, camera: &str, more: &[&str]| {
+        let table: toml::Table = toml::from_str(&(look(high, camera) + &links)).unwrap();
+        let knobs: Vec<_> = groups(&table, 0).into_iter().filter(|g| more.contains(&g.name.as_str())).flat_map(|g| g.knobs).collect();
+        fit(&table, 0, &knobs, [300, 300]).unwrap()
+    };
+    // From a place somewhere to the right, above and in front.
+    let camera = run("1.0", "eye = [2, 2, 3], to = [0, 0.5, 0], focal = 300", &["eye", "to", "focal"]);
+    assert!(camera.after < 0.15, "{:?} {}", camera.values, camera.after);
+    let shape = run("0.6", "eye = [2.4, 1.9, 2.6], to = [0.1, 0.4, 0], focal = 400", &["size"]);
+    assert!((shape.values[1] - 1.0).abs() < 5e-3 && shape.after < 0.1, "{:?}", shape.values);
+}
+
+#[test]
+fn what_is_linked_is_brought_together() {
+    // One line of the front lies 5 pixels too low in the picture, one point 4 too far to the right.
+    let text = FRONT.to_string()
+        + r#"links = [
+            { face = "front", on = [[0, 0.5], [1, 0.5]], at = [[8, 45], [72, 45]] },
+            { face = "front", on = [0.25, 0.9], at = [28, 65.6] },
+            { face = "front", on = [0.9, 0.1], at = [65.6, 14.4] },
+        ]
+        filters = [{ kind = "links", reach = 12 }]"#;
+    let image = Image::from_fn(80, 80, |x, y| [x as u8, y as u8, 50, 255]);
+    let m = Model::new(toml::from_str(&[BLOCK, &text].concat()).unwrap(), |_| Ok(image.clone())).unwrap();
+    let t = &remap(&m, None).textures[0];
+    let from = |x: f32, y: f32| t.px[t.texel(&m.faces[0], Vec2::new(x, y))].pixel;
+    let near = |a: [usize; 2], b: [f32; 2]| (a[0] as f32 + 0.5 - b[0]).abs() <= 1.0 && (a[1] as f32 + 0.5 - b[1]).abs() <= 1.0;
+    assert!(near(from(0.3, 0.5), [27.2, 45.0]) && near(from(0.8, 0.5), [59.2, 45.0]), "all along the line: {:?}", from(0.3, 0.5));
+    assert!(near(from(0.25, 0.9), [28.0, 65.6]) && near(from(0.9, 0.1), [65.6, 14.4]));
+    // How far they are apart is said without that help.
+    let ends = m.pictures[0].ends(&m.faces);
+    let (drawn, model) = ends[1].clone().unwrap();
+    assert!((apart(&drawn, &model)[0] - Vec2::new(-4.0, 0.0)).length() < 0.01);
+
+    // A mirrored copy brings the same places of the file to the other side.
+    let mut d = Document::new(&[BLOCK, &text].concat()).unwrap();
+    let names: Vec<String> = m.faces.iter().map(|f| f.name.clone()).collect();
+    d.duplicate(0, Some((80.0, &names))).unwrap();
+    let both = Model::new(toml::from_str(&d.text()).unwrap(), |_| Ok(image.clone())).unwrap();
+    let back = |k: usize, x: f32| both.pictures[k].back(0, both.pictures[k].place(&both.faces, 0, Vec2::new(x, 0.5)).unwrap().truncate());
+    assert!(back(0, 0.3).distance(back(1, 0.7)) < 0.05, "{} {}", back(0, 0.3), back(1, 0.7));
 }

@@ -80,6 +80,8 @@ Only what does not exist before pictures are put together belongs to the face: w
 
 **Two pictures may not agree.** The densest one wins on each face by itself, so neighbouring faces often come from different ones: the same number of stones, but not of the same size. No measure we have sees it, neither density nor the outline. It is a matter for the eye and the hand: the face with its neighbours folded flat, and a joint dragged to where it belongs. What a drag does is a line moved square to itself, with a reach on both sides. That is simple, can be turned round exactly, and says what it does. Something cleverer may come when this turns out to be too little.
 
+**Links** do the same for many places at once, and more: a place on the model tied to one in the picture first tells where the picture was drawn from, and what then still does not meet is what the picture has in the wrong place. Which of the two it is, the tool cannot know: a wrong click and a wrong shape leave a distance as well. So it says how far off each link is, and bends only when asked.
+
 Perhaps later: a proposal by the tool, from the dark lines on both sides of an edge.
 
 ## Shading
@@ -161,6 +163,7 @@ Still open: trees. What stands behind the first ones may have to come from elsew
 
 ## Open
 
+- Which numbers can be found together: how high the eye is, the vanishing point and how high the model stands in a picture can stand in for each other. A fit then ends somewhere, and looks right.
 - Two pictures drawn from different art, not only from different places: can the tool tell, by the difference left after shading?
 - Pixels are taken by the nearest. Where one asks for a texture coarser than its picture, some are lost.
 - Colour numbers of the game's palette are not kept, only RGB.

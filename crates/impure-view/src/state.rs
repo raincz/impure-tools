@@ -41,6 +41,24 @@ pub enum Large {
     Model,
     /// The chosen face with its neighbours, to drag what is drawn in the wrong place.
     Face,
+    /// The chosen picture beside the model, to tie places of the two together.
+    Match,
+}
+
+/// What goes on while places are tied together.
+#[derive(Default)]
+pub struct Matching {
+    /// Lines instead of points.
+    pub lines: bool,
+    /// Clicked so far for the next link: on the model, a face and the place on it, and in the file of this picture.
+    pub on: Vec<(usize, Vec2)>,
+    pub at: Vec<Vec2>,
+    pub picture: usize,
+    /// Which numbers a fit may change, by their names; the usual ones if None.
+    pub knobs: Option<Vec<String>>,
+    /// Of the picture: how many times as large as fits, and how far moved.
+    pub zoom: f32,
+    pub shift: [f32; 2],
 }
 
 /// Something is being dragged on a face.
@@ -94,14 +112,15 @@ impl Orbit {
         let camera = Projection::Camera {
             eye: (self.to + self.axes()[2] * self.away).to_array(),
             to: self.to.to_array(),
-            focal: self.focal(h),
+            focal: self.focal(w.min(h)),
             middle: [w as f32 / 2.0, h as f32 / 2.0],
         };
         View::new(&camera, 0.0, [0.0; 3], 1.0, |_| None)
     }
 
-    pub fn focal(&self, h: usize) -> f32 {
-        h as f32 * 1.4
+    /// `least`: how wide or high it is, whichever is less.
+    pub fn focal(&self, least: usize) -> f32 {
+        least as f32 * 1.4
     }
 }
 
@@ -144,6 +163,7 @@ pub struct State {
     pub zoom: f32,
     pub shift: [f32; 2],
     pub drag: Option<Drag>,
+    pub matching: Matching,
     /// What the mouse was on in the last frame, and what it is on in this one: a face, and the place on it.
     pub pointed: Option<(usize, Vec2)>,
     pub pointing: Option<(usize, Vec2)>,
@@ -183,6 +203,7 @@ impl State {
             zoom: 1.0,
             shift: [0.0; 2],
             drag: None,
+            matching: Matching { zoom: 1.0, ..Matching::default() },
             pointed: None,
             pointing: None,
             cache: Default::default(),
@@ -376,6 +397,7 @@ impl State {
             self.orbit = Orbit::of(&l.model);
         }
         (self.zoom, self.shift) = (1.0, [0.0; 2]);
+        (self.matching.zoom, self.matching.shift) = (1.0, [0.0; 2]);
     }
 }
 

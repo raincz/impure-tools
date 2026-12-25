@@ -1,0 +1,224 @@
+//! Finding numbers of a model from links: where a picture was drawn from, or how large a shape is, so that the places tied together meet.
+
+use crate::Result;
+use crate::edit::Step;
+use crate::filter::Chain;
+use crate::model::{Link, PictureSpec, Spec, apart, faces_of, view_of};
+use glam::Vec2;
+use toml::{Table, Value};
+
+pub struct Fit {
+    /// The new numbers, in the order they were asked for.
+    pub values: Vec<f64>,
+    /// How far the links were apart, and are now, in pixels: the root of the mean square.
+    pub before: f32,
+    pub after: f32,
+    /// How far each link is apart now, by its worse end: to find the wrong click, or the wrong shape.
+    pub links: Vec<f32>,
+    /// How many things were measured. With fewer than there are numbers to find they are not all determined.
+    pub measured: usize,
+}
+
+/// Numbers that belong together, such as the three of `at`.
+pub struct Group {
+    pub name: String,
+    pub knobs: Vec<Vec<Step>>,
+    /// To be found unless one says otherwise: what tells where the picture was drawn from, when the game's law of perspective is known.
+    pub usual: bool,
+}
+
+/// What may be found for a picture: the numbers of its projection, and those of the shapes its links are on.
+pub fn groups(table: &Table, picture: usize) -> Vec<Group> {
+    let mut table = table.clone();
+    complete(&mut table, picture);
+    let Some(p) = table.get("picture").and_then(|p| p.get(picture)) else { return Vec::new() };
+    let mut out = Vec::new();
+    let mut add = |name: String, path: Vec<Step>, v: &Value, usual: bool| {
+        let mut knobs = Vec::new();
+        leaves(v, &path, &mut knobs);
+        if !knobs.is_empty() {
+            out.push(Group { name, knobs, usual });
+        }
+    };
+    let kind = p.get("projection").and_then(|p| p.get("kind")).and_then(Value::as_str).unwrap_or_default();
+    let here = |k: &str| crate::path!["picture", picture, k].to_vec();
+    if !matches!(kind, "face" | "corners") {
+        for k in ["at", "turn"] {
+            p.get(k).into_iter().for_each(|v| add(k.into(), here(k), v, kind == "steps" && k == "at"));
+        }
+        let usual: &[&str] = match kind {
+            "flat" => &["origin", "pixels"],
+            "linear" => &["origin", "x", "y", "z"],
+            "camera" => &["eye", "to", "focal"],
+            _ => &[],
+        };
+        for (k, v) in p.get("projection").and_then(Value::as_table).into_iter().flatten() {
+            add(k.clone(), crate::path!["picture", picture, "projection", k.as_str()].to_vec(), v, usual.contains(&k.as_str()));
+        }
+    }
+    let links = p.get("links").and_then(Value::as_array).cloned().unwrap_or_default();
+    let faces: Vec<&str> = links.iter().filter_map(|l| l.get("face")?.as_str()).collect();
+    for (n, part) in table.get("part").and_then(Value::as_array).into_iter().flatten().enumerate() {
+        let name = part.get("name").and_then(Value::as_str).unwrap_or_default();
+        let of = |f: &&str| if name.is_empty() { !f.contains('.') } else { f.strip_prefix(name).is_some_and(|r| r.starts_with('.')) };
+        // Of what is given corner by corner nobody wants all numbers to move.
+        let shape = part.get("shape").and_then(Value::as_table).filter(|s| s.get("kind").and_then(Value::as_str) != Some("faces"));
+        for (k, v) in shape.into_iter().flatten().filter(|(k, _)| *k != "steps" && faces.iter().any(of)) {
+            let title = if name.is_empty() { k.clone() } else { format!("{name} {k}") };
+            add(title, crate::path!["part", n, "shape", k.as_str()].to_vec(), v, false);
+        }
+    }
+    out
+}
+
+fn leaves(v: &Value, path: &[Step], out: &mut Vec<Vec<Step>>) {
+    match v {
+        Value::Integer(_) | Value::Float(_) => out.push(path.to_vec()),
+        Value::Array(all) => {
+            all.iter().enumerate().for_each(|(i, v)| leaves(v, &path.iter().cloned().chain([i.into()]).collect::<Vec<_>>(), out));
+        }
+        _ => {}
+    }
+}
+
+/// Where the model stands in a picture may be left out in a file.
+fn complete(table: &mut Table, picture: usize) {
+    if let Some(p) = table.get_mut("picture").and_then(|p| p.get_mut(picture)).and_then(Value::as_table_mut) {
+        p.entry("at").or_insert_with(|| Value::Array(vec![Value::Float(0.0); 3]));
+        p.entry("turn").or_insert(Value::Float(0.0));
+    }
+}
+
+/// `table`: a whole model. `knobs`: the numbers that may change, each by its path in it. They have to begin somewhere near.
+/// `size`: of the picture.
+pub fn fit(table: &Table, picture: usize, knobs: &[Vec<Step>], size: [usize; 2]) -> Result<Fit> {
+    let mut table = table.clone();
+    complete(&mut table, picture);
+    let mut whole = Value::Table(table);
+    // Only this one matters, and it stays at its place.
+    let mut values = Vec::new();
+    for k in knobs {
+        let v = at(&mut whole, k)?;
+        values.push(v.as_float().or(v.as_integer().map(|n| n as f64)).ok_or("one of these is no number")?);
+    }
+    if knobs.is_empty() {
+        return Err("nothing may change".into());
+    }
+    let spec = |x: &[f64]| -> Result<(Vec<crate::model::Part>, f32, PictureSpec)> {
+        let mut t = whole.clone();
+        for (k, x) in knobs.iter().zip(x) {
+            *at(&mut t, k)? = Value::Float(*x);
+        }
+        // Read without the others, whose files do not matter here.
+        let only = t.get("picture").and_then(|p| p.get(picture)).cloned().ok_or("there is no such picture")?;
+        let parts = t.get("part").cloned().unwrap_or(Value::Array(Vec::new()));
+        let mut small = Table::new();
+        small.extend([("part".to_string(), parts), ("picture".to_string(), Value::Array(vec![only]))]);
+        small.extend(t.get("tall").cloned().map(|v| ("tall".to_string(), v)));
+        let mut s: Spec = Value::Table(small).try_into()?;
+        Ok((std::mem::take(&mut s.parts), s.tall, s.pictures.remove(0)))
+    };
+    // None if a point cannot be in the picture with these numbers.
+    let off = |x: &[f64]| -> Result<Option<Vec<f64>>> {
+        let Ok((parts, tall, p)) = spec(x) else { return Ok(None) };
+        let Ok(faces) = faces_of(&parts) else { return Ok(None) };
+        let view = view_of(&p, &faces, tall, size)?;
+        let filters = Chain::new(&p.filters, |_| Ok(Vec::new()))?.without_links();
+        let mut out = Vec::new();
+        for l in &p.links {
+            let l = Link::new(&faces, l)?;
+            let Some((drawn, model)) = l.ends(&filters, &view, &faces, size[0] as f32) else { return Ok(None) };
+            let of = apart(&drawn, &model);
+            if drawn.len() == 2 {
+                let across = (drawn[1] - drawn[0]).normalize_or_zero().perp();
+                out.extend(of.iter().map(|d| f64::from(d.dot(across))));
+            } else {
+                out.extend(of.iter().flat_map(|d: &Vec2| [f64::from(d.x), f64::from(d.y)]));
+            }
+        }
+        Ok(Some(out))
+    };
+    let sum = |r: &[f64]| r.iter().map(|v| v * v).sum::<f64>();
+    let mut now = off(&values)?.ok_or("with the numbers as they are a link cannot be in the picture")?;
+    if now.is_empty() {
+        return Err("the picture has no links".into());
+    }
+    let mean = |r: &[f64]| (sum(r) / r.len() as f64).sqrt() as f32;
+    let before = mean(&now);
+    // Levenberg and Marquardt: as far as the slopes say, and more careful whenever that was too far.
+    let mut care = 1e-3;
+    for _ in 0..200 {
+        let mut slopes = Vec::new();
+        for k in 0..values.len() {
+            // Places are only known to a hundred thousandth, so the step must not be too small.
+            let step = 2e-3 * values[k].abs().max(1.0);
+            let side = |d: f64| {
+                let mut x = values.clone();
+                x[k] += d;
+                off(&x)
+            };
+            slopes.push(match (side(step)?, side(-step)?) {
+                (Some(a), Some(b)) => a.iter().zip(&b).map(|(a, b)| (a - b) / (2.0 * step)).collect::<Vec<f64>>(),
+                (Some(a), None) => a.iter().zip(&now).map(|(a, b)| (a - b) / step).collect(),
+                (None, Some(b)) => now.iter().zip(&b).map(|(a, b)| (a - b) / step).collect(),
+                (None, None) => vec![0.0; now.len()],
+            });
+        }
+        let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
+        let mut better = false;
+        while care < 1e9 {
+            let n = values.len();
+            let mut m: Vec<Vec<f64>> = (0..n).map(|i| (0..n).map(|j| dot(&slopes[i], &slopes[j])).collect()).collect();
+            let most = (0..n).map(|i| m[i][i]).fold(1e-12, f64::max);
+            (0..n).for_each(|i| m[i][i] += care * m[i][i].max(1e-9 * most));
+            let way = solve(m, slopes.iter().map(|s| -dot(s, &now)).collect());
+            let new: Vec<f64> = values.iter().zip(&way).map(|(v, w)| v + w).collect();
+            if let Some(r) = off(&new)?.filter(|r| sum(r) < sum(&now)) {
+                better = sum(&now) - sum(&r) > 1e-9 * (1.0 + sum(&now));
+                (values, now, care) = (new, r, (care * 0.3).max(1e-9));
+                break;
+            }
+            care *= 4.0;
+        }
+        if !better {
+            break;
+        }
+    }
+    // Two numbers for each point, and for a line one at each of its ends.
+    let kinds = whole.get("picture").and_then(|p| p.get(picture)?.get("links")?.as_array()).into_iter().flatten();
+    let line = kinds.map(|l| l.get("at").and_then(|a| a.get(0)).is_some_and(Value::is_array));
+    let links = line.zip(now.chunks(2)).map(|(line, r)| if line { r[0].abs().max(r[1].abs()) } else { r[0].hypot(r[1]) } as f32).collect();
+    Ok(Fit { values, before, after: mean(&now), links, measured: now.len() })
+}
+
+fn at<'a>(v: &'a mut Value, path: &[Step]) -> Result<&'a mut Value> {
+    path.iter().try_fold(v, |v, step| {
+        let next = match step {
+            Step::Key(k) => v.get_mut(k.as_str()),
+            Step::At(n) => v.get_mut(*n),
+        };
+        next.ok_or_else(|| format!("nothing at {step:?}").into())
+    })
+}
+
+/// As many equations as unknowns. What nothing determines stays 0.
+fn solve(mut m: Vec<Vec<f64>>, mut v: Vec<f64>) -> Vec<f64> {
+    let n = v.len();
+    for k in 0..n {
+        let Some(best) = (k..n).max_by(|&a, &b| m[a][k].abs().total_cmp(&m[b][k].abs())) else { break };
+        m.swap(k, best);
+        v.swap(k, best);
+        if m[k][k].abs() < 1e-300 {
+            continue;
+        }
+        for r in 0..n {
+            if r != k {
+                let f = m[r][k] / m[k][k];
+                let row = m[k].clone();
+                m[r].iter_mut().zip(&row).for_each(|(a, b)| *a -= f * b);
+                v[r] -= f * v[k];
+            }
+        }
+    }
+    (0..n).map(|k| if m[k][k].abs() < 1e-300 { 0.0 } else { v[k] / m[k][k] }).collect()
+}

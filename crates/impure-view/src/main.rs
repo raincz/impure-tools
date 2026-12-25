@@ -2,6 +2,7 @@
 //! Values can be changed, places dragged, and all of it saved into the model's file, which may be edited as text as well.
 
 mod knobs;
+mod matching;
 mod paint;
 mod state;
 mod ui;

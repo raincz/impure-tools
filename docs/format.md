@@ -43,6 +43,7 @@ Faces are flat, except linings and those with a `line`, which are bent like a sh
 | `filters` | what is done to it before it is used: [below](#filters) |
 | `piece` | true: a piece cut out by itself. Where it is see-through it says nothing; otherwise, that nothing is there |
 | `shows` | only these faces, such as `["wall.*"]` |
+| `links` | places on the model tied to places in the picture: [below](#links) |
 | `weight` | its density counts so many times before it is compared with that of the others: a slider between them. 1 for all, if nothing is said; 9999 takes all it shows; 0 is only used where no other picture shows anything |
 | `off` | as if it were not there |
 
@@ -56,6 +57,20 @@ Projections:
 | `camera` | `eye`, `to`, `focal` (pixels to a unit at distance 1), `middle`. A true perspective |
 | `face` | straight onto each face it is for: the whole picture on the whole texture. `turn` turns it by quarters, against the clock; `at` has no meaning |
 | `corners` | `face` and `places` = where its four corners are, in their order. For whatever follows no law |
+
+### Links
+
+    links = [
+        { face = "front", on = [0, 1], at = [48, 37] },
+        { face = "lining", on = [[0.93, 0], [0.93, 1]], at = [[93.7, 115.1], [83.1, 115.1]] },
+    ]
+
+"This place on the model is that one in the picture", as a point or as a line with two ends. `on` is on the face's texture, from 0 to 1 from the upper left corner, `at` in the picture's file in pixels, whatever its filters do. By themselves links change nothing. They are for two things, best in this order:
+
+1. **To find where the picture was drawn from.** *Fit* in the viewer, or `impure fit MODEL PICTURE`, changes numbers until the links are as near to each other as can be. When the game's law is known (`steps`) that is only `at`, and two or three points will do. For a `camera` it takes four or more, not all on one flat face. Other numbers can be asked for, among them the sizes of a shape. Of a line only how far the model's lies beside the drawn one counts, not where on it its ends are. What remains is said for each link: one that is far off is a wrong click, or the shape is wrong.
+2. **To bend the picture** where it is not drawn as the shape is. The filter `links` brings each to where the model has it, all at once.
+
+In the viewer choose a picture and turn to *Match*: it stands beside the model. Click a place in one and the same in the other. Corners of the model catch the mouse.
 
 ### Pictures that are made
 
@@ -86,6 +101,7 @@ They work from the first to the last, each on what the one before made, and plac
 | `trim` | `line = [[x, y], ...]`, with as many corners as one likes, going on straight beyond its ends. What is to the right hand of who goes along it is taken away: what is right of it, if it goes up |
 | `mirror` | turned over, left and right |
 | `stretch` | see below |
+| `links` | brings what the picture's [links](#links) tie together to the same place. `reach`: so many pixels beside a link its pull is half as strong (20). Links that are close and pull in different ways can fold the picture over; nothing prevents that yet |
 | `gain` | `color = [r, g, b]`: colours times this. *Match* in the viewer adds one that makes the picture as bright as the first one of the chosen face |
 | `gamma` | `value`: above 1 brighter in the middle, below 1 darker |
 | `gradient` | `from`, `to`: two places; `gain = [a, b]`: brightness there, changing between them; `curve`: 1 evenly, above 1 most of it near the second place, below 1 near the first |
