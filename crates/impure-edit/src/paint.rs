@@ -95,7 +95,7 @@ fn texel(t: &Texture, i: usize, colors: Colors, seams: bool) -> Color32 {
         )
     };
     match (x.source, colors) {
-        (Source::Outside, _) => Color32::TRANSPARENT,
+        (Source::Outside | Source::Empty, _) => Color32::TRANSPARENT,
         (Source::Open, _) => open,
         // Only other frames have something there.
         (Source::Picture(_) | Source::Filled, Colors::Texture) if x.color[3] == 0 => open,

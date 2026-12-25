@@ -8,7 +8,7 @@ use impure::fit::{Group, ODD, deep, fit, groups, kinds, unparallel};
 use impure::glam::Vec2;
 use impure::image::Image;
 use impure::look::{self, Look, shown, taken};
-use impure::model::{Model, Spec};
+use impure::model::{Glance, Model, Spec};
 use impure::object::{FORMAT, Impure, VERSION, models};
 use impure::remap::{Remap, Sight, Source, lost, patch, remap, with_neighbours};
 use impure::slice::propose;
@@ -349,6 +349,7 @@ fn judge(m: &Model) {
             println!("  others    {} apart from what other pictures make of the same {} pixels", percent(v.others.0), v.others.1);
         }
     }
+    unseen(m, &r);
     for h in impure::judge::holes(m, &r) {
         println!("open: {} texels of {}, {}, most around [{:.2}, {:.2}]", h.count, m.faces[h.face].name, percent(h.share), h.at.x, h.at.y);
     }
@@ -435,7 +436,9 @@ fn show(m: &Model, r: &Remap) {
             continue;
         }
         let mut line = format!("{}: {} x {}", f.name, t.w, t.h);
-        for (what, is) in [("open", Source::Open), ("filled", Source::Filled), ("patched", Source::Patch)] {
+        for (what, is) in
+            [("open", Source::Open), ("empty as meant", Source::Empty), ("filled", Source::Filled), ("patched", Source::Patch)]
+        {
             let share = t.share(|t| t.source == is);
             if share > 0.0 {
                 line += &format!(", {what} {}", percent(share));
@@ -458,7 +461,21 @@ fn show(m: &Model, r: &Remap) {
             );
         }
     }
+    unseen(m, r);
     r.warnings.iter().for_each(|w| println!("{w}"));
+}
+
+/// Pictures that have nothing for a face they are meant for, and why.
+fn unseen(m: &Model, r: &Remap) {
+    for (k, n, why) in impure::judge::unseen(m, r) {
+        let why = match why {
+            Glance::Behind => "its projection sees that from behind: a sign is wrong, or it has to be mirrored",
+            Glance::Beyond => "that is not in the picture, or a filter takes it away",
+            Glance::Empty => "the picture is see-through there",
+            Glance::There => "something else hides that, or it is seen from its edge",
+        };
+        println!("nothing: {} is meant for {}, but {why}", m.pictures[k].name, m.faces[n].name);
+    }
 }
 
 /// Beside each other: the picture, the model, what differs; then the model without this picture, and what differs then.
@@ -467,7 +484,7 @@ fn redraw(m: &Model, to: &Path) -> Result<()> {
     let sight = Sight::new(m);
     let r = sight.remap(m, None);
     println!("{:20} {:>8} {:>8} {:>8} {:>8}   by the others: {:>6} {:>8}", "", "apart", "bare", "missing", "extra", "apart", "bare");
-    for (n, p) in m.pictures.iter().enumerate().filter(|(_, p)| !p.off && p.file.is_some()) {
+    for (n, p) in m.pictures.iter().enumerate().filter(|(_, p)| p.tells()) {
         let (own, others) = (Check::new(m, &r, p), Check::by_the_others(m, &sight, n));
         let [a, b] = [own.sum(), others.sum()];
         println!(

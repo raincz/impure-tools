@@ -25,6 +25,16 @@ pub enum Between {
     Perspective,
 }
 
+/// An edge of a face's texture, as one sees it from outside.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Edge {
+    Top,
+    Right,
+    Bottom,
+    Left,
+}
+
 /// As it is written in a model. Places in a picture are in its pixels, from its upper left corner; the middle of the first pixel is at 0.5.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
@@ -79,6 +89,9 @@ pub enum Projection {
     Face {},
     /// One face only, by the places of its four corners, in the order of the face's own.
     Corners { face: String, places: [[f32; 2]; 4] },
+    /// A picture that lies on the face `of` once more, folded around an edge of that onto what meets it there: beside the edge both have the
+    /// same, and further away what is further in on that face, as in a mirror.
+    Fold { of: String, edge: Edge },
 }
 
 /// Ready to be used.
@@ -127,6 +140,24 @@ enum Kind {
     },
     /// From a place on each face to its pixel.
     Faces(Vec<Mat3>),
+    Fold(Box<Fold>),
+}
+
+#[derive(Debug, Clone)]
+struct Fold {
+    /// How the picture lies on the face it is folded from, and which one that is.
+    base: View,
+    face: Face,
+    number: usize,
+    /// One end of the edge and the way along it, in space and on the texture, and there the way into the face.
+    end: Vec3,
+    along: Vec3,
+    on: Vec2,
+    beside: Vec2,
+    inward: Vec2,
+    onto: Vec<usize>,
+    /// How wide the picture is: a fold turns it over.
+    wide: f32,
 }
 
 impl View {
@@ -168,7 +199,7 @@ impl View {
                 Kind::Camera { eye: (*eye).into(), axes, focal: positive(*focal, "focal")?, middle: (*middle).into() }
             }
             Projection::Plane { .. } => return Err("needs to know how large the picture is".into()),
-            Projection::Face {} => return Err("needs to know the faces".into()),
+            Projection::Face {} | Projection::Fold { .. } => return Err("needs to know the faces".into()),
             Projection::Corners { face, places } => {
                 let (n, corners) = corners(face).ok_or_else(|| format!("there is no face {face}"))?;
                 let corners: [Vec2; 4] = corners.try_into().map_err(|_| format!("{face} has not four corners"))?;
@@ -210,6 +241,54 @@ impl View {
         Ok(View { kind, turn: Quat::IDENTITY, at: Vec3::ZERO, tall: 1.0 })
     }
 
+    /// For [`Projection::Fold`]: from the face `of`, on which `base` has a picture `wide` pixels wide, onto all others that meet it at that edge.
+    /// These are given back too. The picture comes out turned over, so a mirror has to be the last of its filters.
+    pub fn folded(base: &View, faces: &[Face], of: usize, edge: Edge, wide: f32) -> Result<(View, Vec<usize>)> {
+        let f = &faces[of];
+        if !f.is_flat() {
+            return Err(format!("{} is bent, and only what is flat can be folded from", f.name).into());
+        }
+        let (inward, beside) = match edge {
+            Edge::Top => (Vec2::Y, Vec2::X),
+            Edge::Bottom => (-Vec2::Y, Vec2::X),
+            Edge::Left => (Vec2::X, Vec2::Y),
+            Edge::Right => (-Vec2::X, Vec2::Y),
+        };
+        let near = 1e-3 * f.size.max_element();
+        let first = f.outline().iter().map(|p| p.dot(inward)).fold(f32::MAX, f32::min);
+        let mut ends: Vec<usize> = (0..f.corners.len()).filter(|&i| f.outline()[i].dot(inward) < first + near).collect();
+        ends.sort_by(|&a, &b| f.outline()[a].dot(beside).total_cmp(&f.outline()[b].dot(beside)));
+        let (a, b) = (ends[0], ends[ends.len() - 1]);
+        let (end, long) = (f.corners[a], f.corners[a].distance(f.corners[b]));
+        if long <= near {
+            return Err(format!("{} has only a corner there and no edge", f.name).into());
+        }
+        let along = (f.corners[b] - end) / long;
+        // Something of the edge has to be an edge of the other one as well.
+        let meets = |g: &Face| {
+            let there = g.corners.iter().map(|&c| (c - end, (c - end).dot(along))).filter(|(d, t)| (*d - along * *t).length() < near);
+            let (from, to) = there.fold((f32::MAX, f32::MIN), |(a, b), (_, t)| (a.min(t), b.max(t)));
+            to.min(long) - from.max(0.0) > near
+        };
+        let onto: Vec<usize> = (0..faces.len()).filter(|&n| n != of && faces[n].is_flat() && meets(&faces[n])).collect();
+        if onto.is_empty() {
+            return Err(format!("no other flat face meets {} at that edge", f.name).into());
+        }
+        let fold = Fold {
+            base: base.clone(),
+            face: f.clone(),
+            number: of,
+            end,
+            along,
+            on: f.outline()[a],
+            beside,
+            inward,
+            onto: onto.clone(),
+            wide,
+        };
+        Ok((View { kind: Kind::Fold(Box::new(fold)), turn: Quat::IDENTITY, at: Vec3::ZERO, tall: 1.0 }, onto))
+    }
+
     /// Place in the picture, and how far away: a number to compare, not a measure. `face` and `on`: the number of the face the point is on,
     /// and where on its texture. None if it cannot be in the picture at all.
     pub fn place(&self, p: Vec3, face: usize, on: Vec2) -> Option<Vec3> {
@@ -246,6 +325,13 @@ impl View {
                 (v.z > 1e-3).then(|| vec3(middle.x + v.x / v.z * focal, middle.y + v.y / v.z * focal / tall, v.z))
             }
             Kind::Faces(rates) => rates.get(face).map(|to| to.transform_point2(on).extend(0.0)),
+            Kind::Fold(f) => {
+                let d = p - f.end;
+                let t = d.dot(f.along);
+                let from = f.on + f.beside * t + f.inward * (d - f.along * t).length();
+                let there = f.onto.contains(&face).then(|| f.base.place(f.face.at(from), f.number, from)).flatten()?;
+                Some(vec3(f.wide - there.x, there.y, 0.0))
+            }
             Kind::Corners { face: only, to } => {
                 let v = *to * on.extend(1.0);
                 (face == *only && v.z.abs() > 1e-6).then(|| vec3(v.x / v.z, v.y / v.z, 0.0))

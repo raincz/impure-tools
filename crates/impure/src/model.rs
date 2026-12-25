@@ -77,7 +77,7 @@ pub struct Pick {
     pub margin: f32,
     /// In one piece of at least such a part of the face. It then takes all around that where it is denser at all.
     pub patch: f32,
-    /// Less dense than this is as good as not there.
+    /// With less than this part of the pixels the finest picture of the face has to a unit, in the worse direction, it is as good as not there.
     pub least: f32,
 }
 
@@ -137,6 +137,9 @@ pub struct PictureSpec {
     /// Places on the model tied to places in the picture.
     #[serde(default)]
     pub anchors: Vec<AnchorSpec>,
+    /// Sheets that hide in this picture what is behind them, wherever something is on them. Names may end in `*`.
+    #[serde(default)]
+    pub hides: Vec<String>,
     /// Not used at all.
     #[serde(default)]
     pub off: bool,
@@ -259,6 +262,8 @@ pub struct FaceSpec {
     pub same: Option<String>,
     /// Only these pictures.
     pub from: Option<Vec<String>>,
+    /// What its main picture shows as empty stays so, whatever others have there.
+    pub open: Option<bool>,
     /// What to do about texels no picture shows, one way after the other. Without any they stay open.
     #[serde(default)]
     pub fill: Vec<Fill>,
@@ -297,10 +302,31 @@ pub struct Picture {
     pub shows: Option<Vec<usize>>,
     pub weight: f32,
     pub anchors: Vec<Anchor>,
+    /// The numbers of the sheets that hide something in it.
+    pub hides: Vec<usize>,
+    /// It is another one [folded](Projection::Fold) around an edge.
+    pub fold: bool,
     pub off: bool,
 }
 
+/// What a picture has for a place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Glance {
+    There,
+    /// It is in the picture, and see-through.
+    Empty,
+    /// It is not in the picture, or a filter took it away.
+    Beyond,
+    /// The face is seen from its other side there, or from its edge.
+    Behind,
+}
+
 impl Picture {
+    /// Whether one can learn from it how good the shape is: it was drawn of the thing, and is in use.
+    pub fn tells(&self) -> bool {
+        !self.off && self.file.is_some() && !self.fold
+    }
+
     /// Where each anchor ends in the picture without the help of the [anchors filter](crate::filter::Filter::Anchors): the ends in the picture,
     /// and those on the model. None if one of these cannot be in it.
     pub fn ends(&self, faces: &[Face]) -> Vec<Option<(Vec<Vec2>, Vec<Vec2>)>> {
@@ -311,6 +337,34 @@ impl Picture {
     /// Where a point of a face is in the picture as its filters leave it, and how far away.
     pub fn place(&self, faces: &[Face], face: usize, on: Vec2) -> Option<Vec3> {
         self.view.place(faces[face].at(on), face, on)
+    }
+
+    /// Whether something of a face is in it, and from outside. What may hide it does not count.
+    fn sees(&self, faces: &[Face], face: usize) -> bool {
+        const PLACES: usize = 8;
+        let (f, step) = (&faces[face], faces[face].size / 256.0);
+        (0..PLACES * PLACES).any(|i| {
+            let on = Vec2::new((i % PLACES) as f32 + 0.5, (i / PLACES) as f32 + 0.5) / PLACES as f32 * f.size;
+            f.has(on, Vec2::ZERO) && matches!(self.sight(faces, face, on, step), Glance::There | Glance::Empty)
+        })
+    }
+
+    /// What it has for a place on a face, if nothing hides that. `step`: how far beside it one looks, to see which way it is turned.
+    pub fn sight(&self, faces: &[Face], face: usize, on: Vec2, step: Vec2) -> Glance {
+        let place = |x: f32, y: f32| self.place(faces, face, on + Vec2::new(x, y) * step).map(|p| p.truncate());
+        let (Some(at), Some(a), Some(b), Some(c), Some(d)) =
+            (place(0.0, 0.0), place(-0.5, 0.0), place(0.5, 0.0), place(0.0, -0.5), place(0.0, 0.5))
+        else {
+            return Glance::Beyond;
+        };
+        if (b - a).perp_dot(d - c) <= 0.0 {
+            return Glance::Behind;
+        }
+        match self.look(Some(face), at) {
+            Some((_, c)) if c[3] > 0 => Glance::There,
+            Some(_) => Glance::Empty,
+            None => Glance::Beyond,
+        }
     }
 
     /// The pixel of the file that ends up at a place of the filtered picture, and its colour there; see-through if nothing is there. None
@@ -338,7 +392,7 @@ impl Picture {
     /// All files it is from.
     pub fn files(&self) -> impl Iterator<Item = &PathBuf> {
         let one = self.file.iter().filter(|_| self.frames.is_empty());
-        one.chain(self.frames.iter().map(|f| &f.file))
+        one.chain(self.frames.iter().map(|f| &f.file)).chain(self.filters.files())
     }
 
     /// Where in the file a place of the filtered picture is from.
@@ -429,12 +483,73 @@ pub(crate) fn view_of(p: &PictureSpec, faces: &[Face], tall: f32, [w, h]: [usize
     }
 }
 
+/// A picture that lies on a face once more, folded around an edge of it. `pictures`: all that are not folded.
+fn folded(
+    p: PictureSpec,
+    name: String,
+    faces: &[Face],
+    pictures: &[Picture],
+    picture: impl FnMut(&Path) -> Result<Image>,
+) -> Result<Picture> {
+    let Projection::Fold { of, edge } = &p.projection else { return Err("this is no fold".into()) };
+    if p.frames.is_some() || p.make.is_some() || !p.anchors.is_empty() || !p.hides.is_empty() || p.turn != 0.0 || p.at != [0.0; 3] {
+        return Err("a fold is as the picture it is folded from: only file, shows, filters and weight can be said of it".into());
+    }
+    if p.filters.iter().any(|f| matches!(f.kind, crate::filter::Filter::Anchors { .. })) {
+        return Err("a fold has no anchors of its own; those of the picture it is folded from hold for it as well".into());
+    }
+    let [n] = named(faces, of)?[..] else { return Err(format!("folded from {of}, which are several").into()) };
+    let on = |q: &&Picture| {
+        let said = p.file.as_ref().map_or(!q.off, |f| q.file.as_ref() == Some(f) || q.frames.iter().any(|x| x.file == *f));
+        said && q.file.is_some() && q.shows.as_ref().is_none_or(|s| s.contains(&n)) && q.sees(faces, n)
+    };
+    let from: Vec<&Picture> = pictures.iter().filter(on).collect();
+    let q = match from[..] {
+        [] => return Err(format!("folded from {of}, but there is no such picture on that").into()),
+        [q] => q,
+        // The first one of the same file: others are copies for other sides.
+        [q, ..] if p.file.is_some() => q,
+        _ => {
+            let names: Vec<&str> = from.iter().map(|q| q.name.as_str()).collect();
+            return Err(
+                format!("folded from {of}, but several pictures are on that: say with `file` which one of {}", names.join(", ")).into()
+            );
+        }
+    };
+    let (view, meet) = View::folded(&q.view, faces, n, *edge, q.image.w as f32)?;
+    let onto = match &p.shows {
+        Some(s) => s.iter().map(|n| named(faces, n)).collect::<Result<Vec<_>>>()?.concat(),
+        None => meet.clone(),
+    };
+    if let Some(&far) = onto.iter().find(|k| !meet.contains(k)) {
+        return Err(format!("{} does not meet {of} at that edge, or is bent", faces[far].name).into());
+    }
+    let mut more = Chain::new(&p.filters, |n| named(faces, n))?;
+    more.read([q.image.w, q.image.h], picture)?;
+    Ok(Picture {
+        name,
+        file: q.file.clone(),
+        image: q.image.clone(),
+        frames: q.frames.clone(),
+        view,
+        filters: q.filters.folded(n, more),
+        piece: p.piece || q.piece,
+        shows: Some(onto),
+        weight: p.weight,
+        anchors: Vec::new(),
+        hides: Vec::new(),
+        fold: true,
+        off: p.off,
+    })
+}
+
 /// What is said about a face, all entries that name it taken together.
 #[derive(Debug, Clone, Default)]
 pub struct Wish {
     pub density: Option<f32>,
     pub same: Option<usize>,
     pub from: Option<Vec<usize>>,
+    pub open: bool,
     pub fill: Vec<Fill>,
 }
 
@@ -482,11 +597,20 @@ impl Model {
         }
         let faces = faces_of(&spec.parts)?;
         let mut pictures: Vec<Picture> = Vec::new();
-        for p in spec.pictures {
+        let (mut names, mut folds) = (Vec::new(), Vec::new());
+        for (n, p) in spec.pictures.into_iter().enumerate() {
             let stem = p.file.as_deref().and_then(Path::file_stem).map(|f| f.to_string_lossy().into_owned());
-            let name = p.name.clone().or(stem).ok_or("a picture that is made here, or has frames, needs a name")?;
-            if pictures.iter().any(|q| q.name == name) {
+            let name = p.name.clone().or(stem).ok_or("a picture without a file of its own needs a name")?;
+            if names.contains(&name) {
                 return Err(format!("two pictures are called {name}").into());
+            }
+            names.push(name.clone());
+            if !(p.weight >= 0.0 && p.weight.is_finite()) {
+                return Err(format!("picture {name}: weight must be 0 or more").into());
+            }
+            if matches!(p.projection, Projection::Fold { .. }) {
+                folds.push((n, name, p));
+                continue;
             }
             let mut moving = Vec::new();
             let image = match (&p.file, &p.frames, &p.make) {
@@ -499,10 +623,13 @@ impl Model {
                 _ => return Err(format!("picture {name}: either a file, or frames, or make").into()),
             };
             let view = view_of(&p, &faces, spec.tall, [image.w, image.h]).map_err(|e| format!("picture {name}: {e}"))?;
-            if !(p.weight >= 0.0 && p.weight.is_finite()) {
-                return Err(format!("picture {name}: weight must be 0 or more").into());
-            }
             let mut filters = Chain::new(&p.filters, |n| named(&faces, n)).map_err(|e| format!("picture {name}: {e}"))?;
+            filters.read([image.w, image.h], &mut picture).map_err(|e| format!("picture {name}: {e}"))?;
+            let hides =
+                p.hides.iter().map(|n| named(&faces, n)).collect::<Result<Vec<_>>>().map_err(|e| format!("picture {name}: {e}"))?.concat();
+            if let Some(&solid) = hides.iter().find(|&&n| !faces[n].sheet) {
+                return Err(format!("picture {name}: {} is no sheet, and hides what is behind it anyway", faces[solid].name).into());
+            }
             let shows = p.shows.map(|of| of.iter().map(|n| named(&faces, n)).collect::<Result<Vec<_>>>()).transpose()?.map(|n| n.concat());
             let anchors =
                 p.anchors.iter().map(|l| Anchor::new(&faces, l)).collect::<Result<Vec<_>>>().map_err(|e| format!("picture {name}: {e}"))?;
@@ -523,8 +650,18 @@ impl Model {
                 shows,
                 weight: p.weight,
                 anchors,
+                hides,
+                fold: false,
                 off: p.off,
             });
+        }
+        // They may come before what they are folded from, and stay in their places.
+        let one = |(n, name, p): (usize, String, PictureSpec)| {
+            let made = folded(p, name.clone(), &faces, &pictures, &mut picture);
+            Ok((n, made.map_err(|e| format!("picture {name}: {e}"))?))
+        };
+        for (n, p) in folds.into_iter().map(one).collect::<Result<Vec<_>>>()? {
+            pictures.insert(n, p);
         }
 
         let number = |n: &String| pictures.iter().position(|p| p.name == *n).ok_or_else(|| format!("there is no picture {n}"));
@@ -540,6 +677,7 @@ impl Model {
                 if let Some(from) = &s.from {
                     w.from = Some(from.iter().map(number).collect::<std::result::Result<_, _>>()?);
                 }
+                w.open = s.open.unwrap_or(w.open);
                 if !s.fill.is_empty() {
                     w.fill.clone_from(&s.fill);
                 }
@@ -576,7 +714,12 @@ fn finished(spec: &Spec) -> Result<()> {
         return wrong("there are patches or wishes for faces");
     }
     for p in &spec.pictures {
-        let plain = matches!(p.projection, Projection::Face {}) && p.turn == 0.0 && p.filters.is_empty() && !p.off && p.make.is_none();
+        let plain = matches!(p.projection, Projection::Face {})
+            && p.turn == 0.0
+            && p.filters.is_empty()
+            && p.hides.is_empty()
+            && !p.off
+            && p.make.is_none();
         if !plain || p.shows.is_none() {
             return wrong(&format!("picture {} is not simply the texture of its faces", p.name.as_deref().unwrap_or_default()));
         }

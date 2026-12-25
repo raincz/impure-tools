@@ -208,6 +208,9 @@ impl Document {
         let table = self.pictures()?.get(picture).ok_or_else(|| format!("there is no picture {picture}"))?;
         let old = name_of(table);
         let kind = |v: &Item| v.get("kind").and_then(|k| k.as_str()).map(String::from);
+        if table.get("projection").and_then(kind).as_deref() == Some("fold") {
+            return Err("one that is folded around an edge cannot be turned; fold it around the others as well".into());
+        }
         if table.get("projection").and_then(kind).as_deref() == Some("corners") {
             return Err("one that is held by its corners cannot be turned".into());
         }
@@ -775,6 +778,7 @@ fn other_side(t: &mut Table, wide: f64, faces: &[Face]) -> Result<()> {
                 change(p.get_mut(k).and_then(|v| v.get_mut(n)), minus);
             }
         }
+        Some("fold") => return Err("a fold has no other side; make another one, around the edge there".into()),
         _ => return Err("by its corners a picture cannot be attached to the other side; make a plain copy and give its places".into()),
     }
     Ok(())

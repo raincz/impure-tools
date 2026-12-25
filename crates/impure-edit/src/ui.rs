@@ -230,6 +230,7 @@ fn bottom(ui: &mut Ui, s: &State) {
         Source::Filled => "filled in".into(),
         Source::Patch => "painted by hand".into(),
         Source::Open => "open, no picture shows it".into(),
+        Source::Empty => "empty, as its main picture is there".into(),
         Source::Outside => "beyond the edge".into(),
     };
     let part = on / f.size;
@@ -403,6 +404,7 @@ fn textures(ui: &mut Ui, s: &mut State) {
     scores(ui, s);
     ui.horizontal(|ui| {
         knobs::same(ui, s);
+        knobs::open(ui, s);
         knobs::add_made(ui, s);
     });
     let what = "Large, with its neighbours folded flat around it: do lines go on across the edges? And if not, drag them";

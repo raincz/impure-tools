@@ -100,7 +100,7 @@ What no picture covers well enough is shown, not hidden, and filled in a way cho
 
 | Way | For |
 |---|---|
-| leave open | gaps that are meant: under a door, between bars |
+| leave open | gaps that are meant: under a door, between bars. `open` keeps other pictures out of them as well |
 | move along | an edge that goes on as it was, such as a rake up to the tip |
 | repeat | bricks, tiles |
 | strew | rough ground without shapes, from a sample; never where there are shapes |

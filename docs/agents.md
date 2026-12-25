@@ -29,6 +29,8 @@ A file with several models is worked on one by one: `FILE.toml:NAME` wherever MO
 
 If a true projection was found, the anchors and their filter can be taken out again, and nothing should change.
 
+**`nothing: PICTURE is meant for FACE, but ...`** in `show` and `judge` is about a face in the picture's `shows`, or a picture in the face's `from`, that got nothing at all. If it is seen from behind, a sign in the projection is wrong, or it has to be mirrored; for a front around its edge there is [`fold`](format.md#a-front-folded-around-its-edge).
+
 ## What not to trust
 
 - **How well a picture agrees with itself.** `redraw` compares it with a model that was made from it. That is best where nothing was done at all.

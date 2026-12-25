@@ -185,6 +185,40 @@ fn texels_are_as_fine_as_the_finest_picture() {
 }
 
 #[test]
+fn how_fine_a_texture_is_does_not_decide_which_pictures_count() {
+    // Below, as good as from its edge: one pixel for 40 across.
+    let squashed = r#"
+        [[picture]]
+        file = "p-64x64"
+        projection = { kind = "linear", origin = [32, 32], x = [64, 0], y = [0, 0], z = [0, 1.6] }"#;
+    let up = "[[part]]\nshape = { kind = \"plane\", size = [1, 1], facing = \"up\" }\n";
+    let straight = "[[picture]]\nfile = \"p-64x64\"\nprojection = { kind = \"face\" }";
+    let there = |density: &str, picture: &str| {
+        let m = model(&[density, up, picture].concat(), None);
+        remap(&m, None).textures[0].share(|t| matches!(t.source, Source::Picture(_)))
+    };
+    for density in ["", "density = 1\n", "density = 64\n", "density = 1280\n", "density = 2000\n"] {
+        assert_eq!(there(density, straight), 1.0, "{density}");
+        assert_eq!(there(density, squashed), 0.0, "{density}");
+    }
+}
+
+#[test]
+fn a_picture_laid_straight_on_a_face_keeps_its_size() {
+    for tall in [1.0, 1.2] {
+        for (w, h) in [(64, 64), (1024, 1024), (1000, 700)] {
+            let text = format!(
+                "tall = {tall}\n[[part]]\nshape = {{ kind = \"plane\", size = [1, 1], facing = \"front\" }}\n\
+                [[picture]]\nfile = \"p\"\nprojection = {{ kind = \"face\" }}"
+            );
+            let m = Model::new(toml::from_str(&text).unwrap(), |_| Ok(Image::new(w, h, [9, 9, 9, 255]))).unwrap();
+            let t = &remap(&m, None).textures[0];
+            assert_eq!((t.w, t.h), (w, h), "tall = {tall}");
+        }
+    }
+}
+
+#[test]
 fn gaps_are_filled_as_asked() {
     // Only the left half of the front is known.
     let half = FRONT.to_string() + "filters = [{ kind = \"crop\", rect = [0, 0, 40, 80] }]\n";
@@ -1348,4 +1382,209 @@ fn a_picture_is_put_on_from_all_sides_at_once() {
     assert!(scores.iter().all(|s| (s.used - 0.25).abs() < 0.01), "{}", d.text());
     let mut bent = Document::new(&text.replace(", off = true", "")).unwrap();
     assert!(bent.all_sides(0).is_err());
+}
+
+/// Every pixel is another one.
+fn numbered(w: usize, h: usize) -> Image {
+    Image::from_fn(w, h, |x, y| [x as u8, y as u8, 7, 255])
+}
+
+fn read(text: &str, image: &Image) -> impure::Result<Model> {
+    Model::new(toml::from_str::<Spec>(text)?, |_| Ok(image.clone()))
+}
+
+#[test]
+fn a_front_is_folded_around_each_of_its_edges() {
+    let fold = |edge: &str| {
+        format!("[[picture]]\nname = \"{edge}\"\nweight = 9999\nprojection = {{ kind = \"fold\", of = \"b.front\", edge = \"{edge}\" }}\n")
+    };
+    for (tall, turn, filters) in [(1.0, 0, ""), (1.25, 35, ""), (1.0, 0, "filters = [{ kind = \"mirror\" }]\n")] {
+        // The folds may come first; the picture stands turned as the part does.
+        let text = format!(
+            "tall = {tall}\n[[part]]\nname = \"b\"\nturn = {turn}\nshape = {{ kind = \"block\", size = [1, 1, 0.5] }}\n{}{}\
+             [[picture]]\nfile = \"front\"\nshows = [\"b.front\"]\nturn = -{turn}\nprojection = {{ kind = \"flat\", pixels = 40, origin = [20, {}] }}\n{filters}{}{}",
+            fold("right"),
+            fold("bottom"),
+            40.0 / tall,
+            fold("top"),
+            fold("left"),
+        );
+        let m = read(&text, &numbered(40, (40.0 / tall) as usize)).unwrap();
+        assert_eq!(m.pictures.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["right", "bottom", "front", "top", "left"]);
+        let r = remap(&m, None);
+        let front = m.faces.iter().position(|f| f.name == "b.front").unwrap();
+        let (f, own) = (&m.faces[front], &r.textures[front]);
+        for edge in ["right", "bottom", "top", "left"] {
+            let n = m.faces.iter().position(|f| f.name == format!("b.{edge}")).unwrap();
+            let (g, t) = (&m.faces[n], &r.textures[n]);
+            assert_eq!(t.share(|t| t.source == Source::Open), 0.0, "{edge}, {tall}, {turn}");
+            for i in 0..t.px.len() {
+                // So far behind the edge on the side, so far within it on the front.
+                let at = g.at(t.middle(g, i));
+                let (depth, across) = (-(at - f.at(Vec2::ZERO)).dot(f.normal()), at - f.at(Vec2::ZERO));
+                let right = f.at(Vec2::X) - f.at(Vec2::ZERO);
+                let on = match edge {
+                    "right" => Vec2::new(1.0 - depth, -across.y),
+                    "left" => Vec2::new(depth, -across.y),
+                    "top" => Vec2::new(across.dot(right), depth),
+                    _ => Vec2::new(across.dot(right), 1.0 - depth),
+                };
+                let there = own.px[own.texel(f, on)].pixel;
+                let off = [0, 1].map(|k| t.px[i].pixel[k].abs_diff(there[k]));
+                assert!(off[0] <= 1 && off[1] <= 1, "{edge}, {tall}, {turn}: {:?} and not {there:?}", t.px[i].pixel);
+            }
+        }
+        // It says nothing about the shape.
+        assert_eq!(judge::pictures(&m, &r).len(), 1);
+        assert!(misfit(&m) < 0.9);
+    }
+}
+
+#[test]
+fn a_fold_says_what_is_wrong_with_it() {
+    let text = |more: &str, fold: &str| {
+        format!("{BLOCK}{FRONT}{more}\n[[picture]]\nname = \"side\"\nprojection = {{ kind = \"fold\", {fold} }}\n")
+    };
+    let load = |more: &str, fold: &str, after: &str| read(&(text(more, fold) + after), &numbered(80, 80));
+    let wrong = |more: &str, fold: &str, after: &str| load(more, fold, after).err().unwrap().to_string();
+    let right = "of = \"front\", edge = \"right\"";
+    assert!(load("", right, "").is_ok());
+    // What nobody sees on the front is no reason to ask.
+    let aside = "[[picture]]\nfile = \"aside\"\nturn = -90\nprojection = { kind = \"flat\", pixels = 64, origin = [40, 72] }";
+    assert!(load(aside, right, "").is_ok());
+    let again = "[[picture]]\nfile = \"again\"\nprojection = { kind = \"flat\", pixels = 64, origin = [40, 72] }";
+    assert!(wrong(again, right, "").contains("front-80x80, again"));
+    assert_eq!(load(again, right, "file = \"again\"").unwrap().pictures[2].file.as_deref(), Some(Path::new("again")));
+    assert!(wrong("", "of = \"back\", edge = \"left\"", "").contains("no such picture"));
+    assert!(wrong("", right, "shows = [\"left\"]").contains("left does not meet front"));
+    assert!(wrong("", right, "turn = 90").contains("only file"));
+    assert!(wrong("", right, "filters = [{ kind = \"anchors\" }]").contains("no anchors"));
+    // A fold is no picture to fold again.
+    let twice = "\n[[picture]]\nname = \"back\"\nprojection = { kind = \"fold\", of = \"right\", edge = \"right\" }";
+    assert!(wrong("", right, twice).contains("no such picture"));
+}
+
+#[test]
+fn a_fold_goes_along_with_frames_and_has_filters_of_its_own() {
+    let text = format!(
+        "{BLOCK}[[picture]]\nname = \"front\"\nframes = [\"a\", \"b\"]\nshows = [\"front\"]\nprojection = {{ kind = \"face\" }}\n\
+         filters = [{{ kind = \"gain\", color = [0.5, 0.5, 0.5], faces = [\"front\"] }}]\n\
+         [[picture]]\nname = \"under\"\nprojection = {{ kind = \"fold\", of = \"front\", edge = \"bottom\" }}\n\
+         filters = [{{ kind = \"gain\", color = [1, 1, 0.5] }}]\n"
+    );
+    let load = |f: &Path| Ok(Image::new(8, 8, if f == Path::new("a") { [200, 200, 200, 255] } else { [100, 100, 100, 255] }));
+    let m = Model::new(toml::from_str(&text).unwrap(), load).unwrap();
+    let r = remap(&m, None);
+    let color = |r: &Remap| texture(&m, &r.textures, "bottom").px[10].color;
+    assert_eq!((color(&r.frame(&m, 0)), color(&r.frame(&m, 1))), ([100, 100, 50, 255], [50, 50, 25, 255]));
+}
+
+#[test]
+fn what_two_pictures_have_in_common_is_taken_out() {
+    // A gate before stones, and the stones without it.
+    let stones = numbered(32, 32);
+    let bar = |x: usize| x % 8 < 2;
+    let gate = Image::from_fn(32, 32, |x, y| if bar(x) { [250, 200, 200, 255] } else { stones.get(x, y) });
+    let model = |minus: &str, small: bool| {
+        let text = format!(
+            "[[part]]\nshape = {{ kind = \"plane\", size = [1, 1], facing = \"front\" }}\n[[picture]]\nfile = \"gate\"\n\
+             projection = {{ kind = \"face\" }}\nfilters = [{{ kind = \"mirror\" }}, {{ kind = \"gain\", color = [0.5, 0.5, 0.5] }}, {minus}]\n"
+        );
+        let load = |f: &Path| match f.to_str() {
+            Some("gate") => Ok(gate.clone()),
+            _ if small => Ok(Image::new(16, 32, [0; 4])),
+            // Not quite the same, as after dithering.
+            _ => Ok(Image::from_fn(32, 32, |x, y| [stones.get(x, y)[0] + 2, y as u8, 7, 255])),
+        };
+        Model::new(toml::from_str::<Spec>(&text)?, load)
+    };
+    let m = model("{ kind = \"minus\", file = \"stones\", near = 2 }", false).unwrap();
+    let t = &remap(&m, None).textures[0];
+    for (i, x) in t.px.iter().enumerate() {
+        // Turned over and darkened, but compared as they are in their files.
+        assert_eq!(x.color, if bar(31 - i % 32) { [125, 100, 100, 255] } else { [0; 4] });
+    }
+    assert_eq!(m.pictures[0].files().count(), 2, "both are watched");
+    let all = remap(&model("{ kind = \"minus\", file = \"stones\", near = 1 }", false).unwrap(), None);
+    assert_eq!(all.textures[0].share(|t| t.color[3] > 0), 1.0);
+    let wrong = model("{ kind = \"minus\", file = \"stones\" }", true).err().unwrap().to_string();
+    assert!(wrong.contains("16 x 32, and not 32 x 32"), "{wrong}");
+}
+
+/// A wall with bars standing before it, on a sheet: seen from the front, where one sees the bars alone, and from aside, where they are drawn
+/// over the wall.
+fn barred(hides: &str) -> Model {
+    let bar = |on: Vec2| (on.x * 4.0).fract() < 0.25;
+    let text = format!(
+        "[[part]]\nname = \"bars\"\nat = [0, 0, 0.3]\nshape = {{ kind = \"sheets\", size = [1, 1], depths = [0] }}\n\
+         [[part]]\nname = \"wall\"\nat = [0, 0.5, 0]\nshape = {{ kind = \"plane\", size = [1, 1], facing = \"front\" }}\n\
+         [[picture]]\nfile = \"bars\"\nprojection = {{ kind = \"face\" }}\nshows = [\"bars.1\"]\n\
+         [[picture]]\nfile = \"aside\"\nprojection = {{ kind = \"camera\", eye = [1.2, 0.5, 3], to = [0, 0.5, 0], focal = 400, middle = [100, 100] }}\n\
+         shows = [\"wall.front\"]\n{hides}"
+    );
+    let empty = Model::new(toml::from_str(&text).unwrap(), |_| Ok(Image::new(200, 200, [0; 4]))).unwrap();
+    let seen = impure::raster::hits_where(&empty.faces, &empty.pictures[1].view, 200, 200, 1, |f, on| !empty.faces[f].sheet || bar(on));
+    let color = |h: &Option<impure::raster::Hit>| h.map_or([0; 4], |h| if h.face == 0 { [250, 0, 0, 255] } else { [0, 90, 0, 255] });
+    let aside = Image { w: 200, h: 200, px: seen.px.iter().map(color).collect() };
+    let bars = Image::from_fn(64, 64, |x, _| if x % 16 < 4 { [250, 0, 0, 255] } else { [0; 4] });
+    Model::new(toml::from_str(&text).unwrap(), |f| Ok(if f == Path::new("bars") { bars.clone() } else { aside.clone() })).unwrap()
+}
+
+#[test]
+fn a_sheet_hides_what_is_behind_it_if_asked() {
+    let red = |m: &Model| texture(m, &remap(m, None).textures, "wall.front").share(|t| t.color[0] > 200);
+    let open = |m: &Model| texture(m, &remap(m, None).textures, "wall.front").share(|t| t.source == Source::Open);
+    let m = barred("");
+    assert!(red(&m) > 0.15 && open(&m) < 0.05, "the bars are on the wall: {} {}", red(&m), open(&m));
+    let m = barred("hides = [\"bars.*\"]\n");
+    // At the edges of the bars it may be the pixel beside.
+    assert!(red(&m) < 0.02 && (0.15..0.35).contains(&open(&m)), "{} {}", red(&m), open(&m));
+    let solid = format!("{BLOCK}{FRONT}hides = [\"top\"]\n");
+    assert!(read(&solid, &numbered(80, 80)).err().unwrap().to_string().contains("no sheet"));
+}
+
+#[test]
+fn a_gap_that_is_meant_stays_open() {
+    // A door with a gap below, and stones that another picture has there.
+    let text = |more: &str, face: &str| {
+        format!(
+            "[[part]]\nshape = {{ kind = \"plane\", size = [1, 1], facing = \"front\" }}\n\
+             [[picture]]\nfile = \"door\"\nprojection = {{ kind = \"face\" }}\n{more}\n\
+             [[picture]]\nfile = \"stones\"\nprojection = {{ kind = \"face\" }}\nweight = 0.5\n[[face]]\nname = \"front\"\nfill = [\"nearest\"]\n{face}"
+        )
+    };
+    let load = |more: &str, face: &str| {
+        let door = Image::from_fn(40, 40, |_, y| if y < 30 { [90, 60, 30, 255] } else { [0; 4] });
+        let image = |f: &Path| Ok(if f == Path::new("door") { door.clone() } else { Image::new(40, 40, [120, 120, 120, 255]) });
+        let m = Model::new(toml::from_str(&text(more, face)).unwrap(), image).unwrap();
+        let r = remap(&m, None);
+        (m, r)
+    };
+    let (_, r) = load("", "");
+    assert_eq!(r.textures[0].share(|t| t.color[0] == 120), 0.25, "filled by the other one");
+    let (m, r) = load("", "open = true");
+    let t = &r.textures[0];
+    assert_eq!((t.share(|t| t.source == Source::Empty), t.share(|t| t.color[0] == 90)), (0.25, 0.75));
+    assert!(judge::holes(&m, &r).iter().all(|h| h.count == 0), "and is no hole");
+    assert_eq!(t.scores[1].used, 0.0);
+    assert_eq!(bake(&alone(m)).unwrap().pictures[0].1.get(5, 35)[3], 0);
+    // Where it says nothing, others may: beyond what is left of it, or beside a piece.
+    for more in ["filters = [{ kind = \"crop\", rect = [0, 0, 40, 30] }]", "piece = true"] {
+        assert_eq!(load(more, "open = true").1.textures[0].share(|t| t.source == Source::Empty), 0.0, "{more}");
+    }
+}
+
+#[test]
+fn a_picture_that_shows_nothing_of_its_face_says_why() {
+    use impure::model::Glance;
+    let why = |picture: &str| {
+        let m = read(&format!("{BLOCK}[[picture]]\nfile = \"p\"\nshows = [\"right\"]\n{picture}"), &numbered(80, 80)).unwrap();
+        judge::unseen(&m, &remap(&m, None)).first().map(|u| u.2)
+    };
+    let linear = |z: i32| format!("projection = {{ kind = \"linear\", origin = [40, 70], x = [0, 0], y = [0, -40], z = [{z}, 0] }}");
+    assert_eq!((why(&linear(-40)), why(&linear(40))), (None, Some(Glance::Behind)), "a wrong sign");
+    let away = "turn = -90\nprojection = { kind = \"flat\", pixels = 40, origin = [400, 70] }";
+    assert_eq!(why(away), Some(Glance::Beyond));
+    let gone = "turn = -90\nprojection = { kind = \"flat\", pixels = 40, origin = [40, 70] }\nfilters = [{ kind = \"key\", color = [0, 0, 0], near = 255 }]";
+    assert_eq!(why(gone), Some(Glance::Empty));
 }

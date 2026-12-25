@@ -59,6 +59,7 @@ fn value(ui: &mut Ui, path: &[Step], name: &str, v: &Value, out: &mut Vec<Change
         Value::String(t) => {
             let choices: &[&'static str] = match name {
                 "between" => &["geometric", "perspective"],
+                "edge" => &["top", "right", "bottom", "left"],
                 "facing" => &["front", "right", "back", "left", "up", "down"],
                 _ => &[],
             };
@@ -278,6 +279,22 @@ pub fn same(ui: &mut Ui, s: &mut State) {
     if let Some(to) = new {
         s.done();
         s.edit("same", |d| d.put_face(&name, "same", to.map(|t| t.into())));
+    }
+}
+
+/// Whether what is empty in the main picture of the chosen face stays so. Only there if it has something to say.
+pub fn open(ui: &mut Ui, s: &mut State) {
+    let Some(l) = &s.loaded else { return };
+    let (wish, name) = (&l.model.wishes[s.face], l.model.faces[s.face].name.clone());
+    if wish.same.is_some() || l.remap.textures[s.face].base.is_none() {
+        return;
+    }
+    let mut now = wish.open;
+    let what = "Where the main picture of this face, the one with *, is see-through, nothing is put, though another one has something there: \
+                the gap under a door";
+    if ui.checkbox(&mut now, "gaps stay open").on_hover_text(what).changed() {
+        s.done();
+        s.edit("open", |d| d.put_face(&name, "open", now.then(|| true.into())));
     }
 }
 

@@ -44,7 +44,7 @@ A picture is never tied to a face. It lands on what is before it, unless `shows`
 | `name` | has to be there: a folder is called like it when it is exported |
 | `tall` | if it is another one for this model |
 | `density` | texels to a unit, across. Left out, each face has as many as it takes, across and down, to keep every pixel of the pictures it is made of |
-| `pick` | `{ margin = 0.25, patch = 0.05, least = 0.05 }`: when one picture takes over from another. `margin`: it must be so much finer, here a quarter; 0 is always the finest, with a seam wherever that changes. `patch`: on such a part of the face at least, in one piece. `least`: with fewer pixels to a texel it counts as not there. In the editor the first two are above the textures, where several pictures show the chosen face. See [picking](design.md#picking) |
+| `pick` | `{ margin = 0.25, patch = 0.05, least = 0.05 }`: when one picture takes over from another. `margin`: it must be so much finer, here a quarter; 0 is always the finest, with a seam wherever that changes. `patch`: on such a part of the face at least, in one piece. `least`: where a picture has less than this part of the pixels to a unit that the finest one of the face has, it counts as not there, however fine the texture is; 0 leaves nothing out. In the editor the first two are above the textures, where several pictures show the chosen face. See [picking](design.md#picking) |
 
 ## `[[model.part]]`: the shape
 
@@ -78,6 +78,7 @@ Faces are flat, except linings and those with a `line`, which are bent like a sh
 | `shows` | only these faces, such as `["wall.*"]` |
 | `anchors` | places on the model tied to places in the picture: [below](#anchors) |
 | `weight` | its density counts so many times before it is compared with that of the others: a slider between them. 1 for all, if nothing is said; 9999 takes all it shows; 0 is only used where no other picture shows anything |
+| `hides` | sheets that cover something in this picture, such as `["bars.*"]`: what is behind them gets nothing from it, [below](#bars-before-something) |
 | `off` | as if it were not there |
 
 Projections:
@@ -92,6 +93,7 @@ Projections:
 | `level` | the same, looking level: `from` = the side it looks from, in degrees: 0 the front, 90 the right, 180 behind; `eye`, `focal`, and `middle` = where all that goes straight away meets. That may well lie outside the picture, as sprites are cut out of a larger scene. Most things in games with a first person view are drawn like this |
 | `face` | straight onto each face it is for: the whole picture on the whole texture. `turn` turns it by quarters, against the clock; `at` has no meaning |
 | `corners` | `face` and `places` = where its four corners are, in their order. For whatever follows no law |
+| `fold` | `of` = a face, `edge` = top, right, bottom or left: what lies on that face, once more around its edge. [Below](#a-front-folded-around-its-edge) |
 
 ### Anchors
 
@@ -143,6 +145,7 @@ They work from the first to the last, each on what the one before made, and plac
 | `gamma` | `value`: above 1 brighter in the middle, below 1 darker |
 | `gradient` | `from`, `to`: two places; `gain = [a, b]`: brightness there, changing between them; `curve`: 1 evenly, above 1 most of it near the second place, below 1 near the first |
 | `key` | `color`, `near`: see-through where it is of this colour, or so near to it |
+| `minus` | `file`, `near`: see-through where that picture has the same colour, or so near to it. What is left is only in this one, [below](#bars-before-something). It has to be as large; both are compared as they are in their files, pixel for pixel, whatever other filters do |
 
 A **stretch** moves a `line` with two ends square to itself, `by` so many pixels: to the right hand of who goes along it, so down for a line from left to right. What is beside it gives way as far as `reach` says, on the side it comes from and on the side it goes to. A far reach stretches much a little, a near one little and much. It has to be longer than the move, or the picture would be folded over. Beyond its ends it comes to nothing within `fade` pixels (8). `soft = true`: most of it beside the line and hardly any at the end of its reach.
 
@@ -186,6 +189,8 @@ In the library, `Animation::at` says which frame there is after so many seconds,
 ## `[[model.face]]`: wishes
 
 `name` (may end in `*`), and any of `density`, `from` (only these pictures), `fill`: a list of ways, one after the other, to fill what no picture shows: `"nearest"`, `{ step = [dx, dy] }` (as so many texels further that way). Without it gaps stay open.
+
+`open = true`: **gaps that are meant.** Where the main picture of the face, the one with * in `show`, is see-through, the face is empty, whatever others have there, and `fill` leaves it alone: under a door one sees the floor, and not the stones that a view from aside has in that place. It is only about what is empty in the picture. Beyond its edges, where a filter took something away, or where it is a `piece`, others may still give something. *Gaps stay open* in the editor.
 
 `same = "wall.front"`: this face has the texture of that one, with all that is done to it. Both have to be as large. It is written once, for both.
 
@@ -259,6 +264,27 @@ To make one, export, paint in the texture, which is in a folder called like the 
 
 ## Two common cases
 
+### Bars before something
+
+A gate or a window, drawn over what is behind it. The bars are a sheet of their own, and there are two things to do:
+
+    [[model.picture]]
+    file = "gate-closed.png"
+    projection = { kind = "flat", pixels = 80, origin = [40, 80] }
+    filters = [{ kind = "minus", file = "gate-open.png", near = 0 }]
+    shows = ["bars.*"]
+
+    [[model.picture]]
+    file = "past-the-gate.png"
+    projection = ...
+    shows = ["wall.*"]
+    hides = ["bars.*"]
+
+1. **To get the bars alone**, if there is the same picture without them: `minus` leaves only what differs. A pixel of a bar that has by chance the colour of what is behind it becomes a hole; `near` above 0 makes more of these. A [patch](#modelpatch-by-hand) mends them.
+2. **To keep them off what is behind them.** Seen from aside the bars are painted over the wall, and would be on it for good. Sheets hide nothing while pictures are laid on, but those in `hides` do so in this picture, wherever something is on them. What they cover is then taken from another picture, or filled, or open.
+
+The bars have to be where the picture has them, or a thin line of them stays on the wall. What is on them has to come from elsewhere, so keep this picture off them with `shows`. In a picture that is laid straight onto a face (`face`, `corners`) nothing hides anything.
+
 **Only one side of a lining is drawn**, as one sees when walking past an opening. If you know that the thing is even, set up the picture for that side, and then choose *Duplicate mirrored* in the editor, or `impure duplicate MODEL PICTURE --mirrored`. That gives the same `file` a second time, with a `name` of its own, all the same filters and `{ kind = "mirror" }` after them, so that they go on working as they do. It is attached from the other side of the model's middle, x = 0: `turn` and the first number of `at` change their sign, the projection is turned over, and `left` and `right` in the names of faces change places. Where a face lists the pictures it may be made `from`, the new one is added. From then on it is a picture like any other, to be changed by itself. The tool never assumes that anything is even.
 
 *Duplicate* makes a plain copy. The original is not looked at again by either of them.
@@ -281,7 +307,17 @@ Rock or a wood has no surface to put a picture on. Taken apart into flat sheets 
 
 Sheets are seen from their front only. When to show something else instead is for the game to know; `Face::sheet` says which faces are sheets.
 
-**A front folded around its edge**, so that the side shows the same stones. For a side that looks to the right (+x), with the front at `x = X`: the same picture again, with `{ kind = "mirror" }` as a filter, `shows` for that side only, and a sheared projection: `{ kind = "linear", origin = [W - ox, oy], x = [-p, 0], y = [0, -p / tall], z = [-k, 0] }`, where W is how wide the picture is, `ox`, `oy` and `p` are the front's origin and pixels, and `k` how many pixels of the front go to a unit of depth. It has to be mirrored, as a fold turns the picture over. This should become simpler.
+### A front folded around its edge
+
+    [[model.picture]]
+    name = "under"
+    projection = { kind = "fold", of = "beam.front", edge = "bottom" }
+
+The side of a beam, a frame or a sill that nobody drew shows the same wood or stones as its front. The picture that lies on the face `of` is laid on once more, from that `edge` of it (`top`, `right`, `bottom` or `left`, as one sees the face from outside) onto what meets it there: right beside the edge both have the same pixels, and further away the side has those further in, as in a mirror. At whatever angle the two meet, and as large as on the front.
+
+- **It is for** all flat faces that meet that edge, or those of them in `shows`.
+- **It takes everything from the picture it is folded from**: file, frames, where it lies, filters, anchors. If several are on that face, `file` says which one. Filters of its own come after those, such as a `gain` that makes the lower side darker; their places are those of the picture as it was, not turned over.
+- **It is as fine as the front**, so it goes before a picture that shows the side aslant. With `weight = 0` it only fills what no other shows.
 
 ### One tile from four sides
 

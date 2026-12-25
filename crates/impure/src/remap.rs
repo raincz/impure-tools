@@ -2,7 +2,7 @@
 
 use crate::geometry::Face;
 use crate::image::{Image, Rgba};
-use crate::model::{Fill, Model, Picture};
+use crate::model::{Fill, Glance, Model, Picture};
 use crate::projection::View;
 use crate::projection::density;
 use crate::raster::{Hits, hits_where};
@@ -15,6 +15,8 @@ pub enum Source {
     Outside,
     /// On the face, but no picture shows it.
     Open,
+    /// On the face, and empty as it is meant to be.
+    Empty,
     Picture(usize),
     /// Made up from other texels, as the model says.
     Filled,
@@ -180,10 +182,11 @@ impl Sight {
         if m.resolved {
             return Sight { faces: Vec::new() };
         }
-        let seen: Vec<Option<Hits>> = each(&m.pictures, |_, p| {
+        let mut seen: Vec<Option<Hits>> = each(&m.pictures, |_, p| {
             // Each sheet is drawn on as if the others were not there, and what is behind them as well.
             (!p.off).then(|| hits_where(&m.faces, &p.view, p.image.w, p.image.h, FINE, |f, _| !m.faces[f].sheet))
         });
+        hide(m, &mut seen);
         Sight { faces: each(&m.faces, |n, _| face_sight(m, n, &seen)) }
     }
 
@@ -201,6 +204,26 @@ impl Sight {
         }
         Remap { textures, warnings }
     }
+}
+
+/// For the pictures in which sheets hide something: what one sees there with these. What is on a sheet has to be known first, so that is found
+/// as if none hid another.
+fn hide(m: &Model, seen: &mut [Option<Hits>]) {
+    let own = |f: usize| m.wishes[f].same.unwrap_or(f);
+    let pictures: Vec<usize> = (0..m.pictures.len()).filter(|&k| !m.pictures[k].off && !m.pictures[k].hides.is_empty()).collect();
+    let mut sheets: Vec<usize> = pictures.iter().flat_map(|&k| m.pictures[k].hides.iter().map(|&f| own(f))).collect();
+    sheets.sort_unstable();
+    sheets.dedup();
+    let textures = each(&sheets, |_, &n| texture(m, n, &face_sight(m, n, seen), None, &mut Vec::new()));
+    let there = |f: usize, on: Vec2| {
+        let t = sheets.iter().position(|&s| s == own(f)).map(|k| &textures[k]);
+        t.is_some_and(|t| t.px[t.texel(&m.faces[f], on)].color[3] > 0)
+    };
+    let again = each(&pictures, |_, &k| {
+        let p = &m.pictures[k];
+        hits_where(&m.faces, &p.view, p.image.w, p.image.h, FINE, |f, on| !m.faces[f].sheet || p.hides.contains(&f) && there(f, on))
+    });
+    pictures.into_iter().zip(again).for_each(|(k, h)| seen[k] = Some(h));
 }
 
 /// The texture of a face that has a picture for itself, just as it is.
@@ -251,6 +274,8 @@ pub(crate) fn each<T: Sync, R: Send>(of: &[T], f: impl Fn(usize, &T) -> R + Sync
 #[derive(Clone, Copy)]
 struct Seen {
     density: f32,
+    /// The same to a unit of space instead of a texel, counted across.
+    rate: f32,
     pixel: [usize; 2],
     color: Rgba,
 }
@@ -260,15 +285,20 @@ fn at(views: &[&[Option<Seen>]], k: usize, i: usize) -> Option<Seen> {
     views[k].get(i).copied().flatten()
 }
 
-/// Pixels of the file to a texel around `on`, in the direction with fewest and in that with most. `from`: where in the file a place is from.
-fn pixels(from: impl Fn(Vec2) -> Option<Vec2>, on: Vec2, step: Vec2) -> Option<[f32; 2]> {
+/// The ways in the file for one texel across and down around `on`. `from`: where in the file a place is from.
+fn ways(from: impl Fn(Vec2) -> Option<Vec2>, on: Vec2, step: Vec2) -> Option<[Vec2; 2]> {
     let way = |d: Vec2| Some(from(on + d / 2.0)? - from(on - d / 2.0)?);
-    let (u, v) = (way(vec2(step.x, 0.0))?, way(vec2(0.0, step.y))?);
+    Some([way(vec2(step.x, 0.0))?, way(vec2(0.0, step.y))?])
+}
+
+/// Pixels of the file to such a step, in the direction with fewest and in that with most.
+fn pixels([u, v]: [Vec2; 2]) -> Option<[f32; 2]> {
     // A picture turned over is as dense as before.
     density(u, v).or_else(|| density(v, u))
 }
 
-fn look(p: &Picture, hits: &Hits, faces: &[Face], n: usize, on: Vec2, step: Vec2) -> Option<Seen> {
+fn look(m: &Model, p: &Picture, hits: &Hits, n: usize, on: Vec2, step: Vec2) -> Option<Seen> {
+    let faces = &m.faces;
     let place = |on: Vec2| p.place(faces, n, on);
     let at = place(on)?;
     let across = place(on + vec2(step.x / 2.0, 0.0))? - place(on - vec2(step.x / 2.0, 0.0))?;
@@ -276,7 +306,9 @@ fn look(p: &Picture, hits: &Hits, faces: &[Face], n: usize, on: Vec2, step: Vec2
     // Whether it is seen from outside is a matter of the projection; how dense it is, of the file.
     density(across.xy(), down.xy())?;
     let from = |on: Vec2| Some(p.back(n, place(on)?.xy()));
-    let [density, _] = pixels(from, on, step)?;
+    let [u, v] = ways(from, on, step)?;
+    let [density, _] = pixels([u, v])?;
+    let [rate, _] = pixels([u / step.x, v / step.y * m.tall])?;
     let (pixel, color) = p.look(Some(n), at.xy() + ASIDE).filter(|l| l.1[3] > 0)?;
     let fine = at.xy() * FINE as f32;
     let hidden = hits.get(fine.x.floor() as i32, fine.y.floor() as i32).is_some_and(|h| {
@@ -286,7 +318,7 @@ fn look(p: &Picture, hits: &Hits, faces: &[Face], n: usize, on: Vec2, step: Vec2
         let other = h.face != n || !faces[n].is_flat() && h.on.distance(on) > 4.0 * step.max_element();
         other && h.away < at.z - near
     });
-    (!hidden).then_some(Seen { density, pixel, color })
+    (!hidden).then_some(Seen { density, rate, pixel, color })
 }
 
 /// How fine the finest picture of a face is there: pixels to a unit of space, across, in the direction where it has most.
@@ -301,9 +333,9 @@ fn finest(m: &Model, n: usize, allowed: &[bool], seen: &[Option<Hits>]) -> Optio
         let mut found = Vec::new();
         for i in 0..PLACES * PLACES {
             let on = vec2((i % PLACES) as f32 + 0.5, (i / PLACES) as f32 + 0.5) / PLACES as f32 * f.size;
-            if f.has(on, Vec2::ZERO) && look(p, hits, &m.faces, n, on, step).is_some() {
+            if f.has(on, Vec2::ZERO) && look(m, p, hits, n, on, step).is_some() {
                 let from = |on: Vec2| Some(p.back(n, p.place(&m.faces, n, on)?.xy()));
-                found.extend(pixels(from, on, step).map(|[_, most]| most / unit));
+                found.extend(ways(from, on, step).and_then(pixels).map(|[_, most]| most / unit));
             }
         }
         found.sort_by(f32::total_cmp);
@@ -321,22 +353,25 @@ fn face_sight(m: &Model, n: usize, seen: &[Option<Hits>]) -> FaceSight {
     let allowed: Vec<bool> = (0..m.pictures.len()).map(|k| seen[k].is_some() && wanted(k)).collect();
     // Made for another one.
     if wish.same.is_some() {
-        return sight_of(m, n, seen, &vec![false; allowed.len()], Vec2::ZERO);
+        return sight_of(m, n, seen, &vec![false; allowed.len()], Vec2::ZERO, 0.0);
     }
     let square = |rate: f32| vec2(rate, rate / m.tall);
-    if let Some(d) = wish.density {
-        return sight_of(m, n, seen, &allowed, square(d));
-    }
     // What only fills in does not say how fine the rest is, unless there is nothing else.
     let real: Vec<bool> = (0..allowed.len()).map(|k| allowed[k] && m.pictures[k].weight > 0.0).collect();
-    let Some(rate) = finest(m, n, &real, seen).or_else(|| finest(m, n, &allowed, seen)) else {
-        return sight_of(m, n, seen, &allowed, square(UNKNOWN));
+    let best = finest(m, n, &real, seen).or_else(|| finest(m, n, &allowed, seen));
+    // Measured against the finest picture and not in texels, or a finer texture would have less on it.
+    let least = m.pick.least * best.unwrap_or(0.0);
+    if let Some(d) = wish.density {
+        return sight_of(m, n, seen, &allowed, square(d), least);
+    }
+    let Some(rate) = best else {
+        return sight_of(m, n, seen, &allowed, square(UNKNOWN), least);
     };
     // First to see which pictures are taken, then as fine as those are where they are finest: so none of their pixels is lost.
-    let first = sight_of(m, n, seen, &allowed, square(rate));
+    let first = sight_of(m, n, seen, &allowed, square(rate), least);
     let t = texture(m, n, &first, None, &mut Vec::new());
     match needed(m, n, &t) {
-        Some(rate) => sight_of(m, n, seen, &allowed, rate),
+        Some(rate) => sight_of(m, n, seen, &allowed, rate, least),
         None => first,
     }
 }
@@ -345,6 +380,8 @@ fn face_sight(m: &Model, n: usize, seen: &[Option<Hits>]) -> FaceSight {
 fn needed(m: &Model, n: usize, t: &Texture) -> Option<Vec2> {
     // Nearly all: a single place at an edge should not make all of it larger.
     const PART: f32 = 0.995;
+    /// What differs by less is the same: so much is only arithmetic, for pictures of up to 4096 pixels.
+    const SAME: f64 = 2e-3;
     /// A picture that gives less than this part of the face has no say.
     const LEAST: f32 = 0.05;
     let face = &m.faces[n];
@@ -359,18 +396,26 @@ fn needed(m: &Model, n: usize, t: &Texture) -> Option<Vec2> {
         let from = |on: Vec2| Some(m.pictures[k].back(n, m.pictures[k].place(&m.faces, n, on)?.xy()));
         let on = t.middle(face, i);
         // Both ways added up: aslant one crosses more pixels than the way is long.
-        let way = |d: Vec2| Some((from(on + d / 2.0)? - from(on - d / 2.0)?).abs().element_sum() / d.length());
+        let way = |d: Vec2| {
+            let (a, b) = (on - d / 2.0, on + d / 2.0);
+            // As far as they are apart, which is not quite `d`: that small they are rounded.
+            Some((from(b)? - from(a)?).abs().element_sum() / a.distance(b))
+        };
         across.extend(way(vec2(step.x, 0.0)));
         down.extend(way(vec2(0.0, step.y)));
     }
     let most = |mut of: Vec<f32>| {
         of.sort_by(f32::total_cmp);
-        of.get(((of.len() as f32 * PART) as usize).min(of.len().saturating_sub(1))).copied().filter(|v| *v > 0.0)
+        let most = of.get(((of.len() as f32 * PART) as usize).min(of.len().saturating_sub(1))).copied().filter(|v| *v > 0.0)?;
+        // If it is the same all over, errors cancel out in the mean, and there is not one texel too many.
+        let mean = of.iter().map(|v| f64::from(*v)).sum::<f64>() / of.len() as f64;
+        Some(if f64::from(most) - mean < mean * SAME { mean as f32 } else { most })
     };
     Some(vec2(most(across)?, most(down)?))
 }
 
-fn sight_of(m: &Model, n: usize, seen: &[Option<Hits>], allowed: &[bool], rate: Vec2) -> FaceSight {
+/// `least`: with fewer pixels to a unit a picture counts as not there.
+fn sight_of(m: &Model, n: usize, seen: &[Option<Hits>], allowed: &[bool], rate: Vec2, least: f32) -> FaceSight {
     let face = &m.faces[n];
     // Just above a whole number is only the arithmetic.
     let size = (face.size * rate - 2e-2).ceil().clamp(Vec2::ONE, Vec2::splat(LARGEST));
@@ -378,10 +423,10 @@ fn sight_of(m: &Model, n: usize, seen: &[Option<Hits>], allowed: &[bool], rate: 
     // Also texels the edge only touches, or it would be ragged.
     let on: Vec<bool> = (0..w * h).map(|i| face.has(middle(face, w, h, i), step * 0.75)).collect();
     // What is made up may be as coarse as it likes.
-    let good = |k: usize, s: &Seen| s.density >= m.pick.least || m.pictures[k].file.is_none();
+    let good = |k: usize, s: &Seen| s.rate >= least || m.pictures[k].file.is_none();
     let view = |k: usize| match &seen[k] {
         Some(hits) if allowed[k] => (0..w * h)
-            .map(|i| on[i].then(|| look(&m.pictures[k], hits, &m.faces, n, middle(face, w, h, i), step)).flatten().filter(|s| good(k, s)))
+            .map(|i| on[i].then(|| look(m, &m.pictures[k], hits, n, middle(face, w, h, i), step)).flatten().filter(|s| good(k, s)))
             .collect(),
         _ => Vec::new(),
     };
@@ -422,10 +467,23 @@ fn texture(m: &Model, n: usize, sight: &FaceSight, without: Option<usize>, warni
         let there = still.iter().filter(|_| !m.pictures[k].frames.is_empty()).filter_map(|&k| Some((worth(k, i), at(&views, k, i)?)));
         there.max_by(|a, b| a.0.total_cmp(&b.0)).map_or([0; 4], |b| b.1.color)
     };
+    // Where the main picture is see-through, and not merely has nothing to say.
+    let step = face.size / vec2(w as f32, h as f32);
+    let empty = |i: usize| {
+        let main = from.1.filter(|&b| wish.open && at(&views, b, i).is_none());
+        main.is_some_and(|b| {
+            // Just beside the middle, as everywhere.
+            let p = &m.pictures[b];
+            let there = p.place(&m.faces, n, middle(face, w, h, i)).and_then(|q| p.look(Some(n), q.xy() + ASIDE));
+            there.is_some_and(|l| l.1[3] == 0) && p.sight(&m.faces, n, middle(face, w, h, i), step) != Glance::Behind
+        })
+    };
     let mut used = vec![0usize; m.pictures.len()];
     for (i, texel) in t.px.iter_mut().enumerate() {
         if !on[i] {
             texel.source = Source::Outside;
+        } else if empty(i) {
+            texel.source = Source::Empty;
         } else if let Some((k, s)) = from.0[i].and_then(|k| Some((k, at(&views, k, i)?))) {
             *texel =
                 Texel { color: s.color, source: Source::Picture(k), pixel: s.pixel, density: s.density, like: None, below: below(k, i) };
@@ -642,7 +700,7 @@ fn tone(a: usize, b: usize, views: &[&[Option<Seen>]]) -> Option<[f32; 3]> {
 
 fn fill(t: &mut Texture, way: Fill) {
     let (w, h) = (t.w as i32, t.h as i32);
-    let known = |t: &Texel| !matches!(t.source, Source::Open | Source::Outside);
+    let known = |t: &Texel| !matches!(t.source, Source::Open | Source::Empty | Source::Outside);
     let before = t.px.clone();
     let open: Vec<usize> = (0..before.len()).filter(|&i| before[i].source == Source::Open).collect();
     let mut set = |i: usize, from: usize| {

@@ -5,7 +5,7 @@
 
 use crate::check::Check;
 use crate::filter::Chain;
-use crate::model::{Model, apart};
+use crate::model::{Glance, Model, apart};
 use crate::remap::{Remap, Sight, Source, each};
 use glam::{Vec2, vec2};
 
@@ -28,7 +28,7 @@ pub struct Verdict {
 }
 
 pub fn pictures(m: &Model, r: &Remap) -> Vec<Verdict> {
-    let on: Vec<usize> = (0..m.pictures.len()).filter(|&p| !m.pictures[p].off && m.pictures[p].file.is_some()).collect();
+    let on: Vec<usize> = (0..m.pictures.len()).filter(|&p| m.pictures[p].tells()).collect();
     let sight = Sight::new(m);
     each(&on, |_, &p| one(m, r, &sight, p))
 }
@@ -98,6 +98,31 @@ fn one(m: &Model, r: &Remap, sight: &Sight, n: usize) -> Verdict {
         fold,
         others: (others.apart, others.compared),
     }
+}
+
+/// Pictures that show nothing of a face they are said to be for, by `shows` or `from`: the picture, the face, and what is there instead. If that
+/// is [`Glance::There`], something hides it, or it is seen from its edge.
+pub fn unseen(m: &Model, r: &Remap) -> Vec<(usize, usize, Glance)> {
+    const PLACES: usize = 16;
+    if m.resolved {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for (k, p) in m.pictures.iter().enumerate().filter(|(_, p)| !p.off) {
+        for (n, f) in m.faces.iter().enumerate() {
+            let (shows, from) = (p.shows.as_ref().map(|s| s.contains(&n)), m.wishes[n].from.as_ref().map(|s| s.contains(&k)));
+            let said = (shows == Some(true) || from == Some(true)) && shows != Some(false) && from != Some(false);
+            if !said || m.wishes[n].same.is_some() || r.textures[n].scores[k].shows > 0.0 {
+                continue;
+            }
+            let places = (0..PLACES * PLACES).map(|i| vec2((i % PLACES) as f32 + 0.5, (i / PLACES) as f32 + 0.5) / PLACES as f32 * f.size);
+            let all: Vec<Glance> = places.filter(|&on| f.has(on, Vec2::ZERO)).map(|on| p.sight(&m.faces, n, on, f.size / 256.0)).collect();
+            let count = |g: Glance| all.iter().filter(|a| **a == g).count();
+            let most = [Glance::Behind, Glance::Beyond, Glance::Empty, Glance::There].into_iter().rev().max_by_key(|&g| count(g));
+            out.extend(most.map(|g| (k, n, g)));
+        }
+    }
+    out
 }
 
 /// Texels that no picture gives anything to, on faces that have something.

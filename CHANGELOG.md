@@ -8,7 +8,13 @@ The version is that of all three crates together. Before 1.0 the second number g
 
 - `impure export` writes a finished impure, `impure.toml` with its textures, which everything here reads like any other, instead of `impure.json`, `model.json` and pictures of source and density. In the library `export::bake` takes the place of `export` and `object`, and `mesh` takes what was baked.
 - Which picture gives what: `margin` in `pick` is now a part of the density there is, and no longer a fixed number that pictures with few lines in depth could never reach. It only decides whether a picture takes over; where, is where both are equally dense.
+- `least` in `pick` is measured against the finest picture of the face, no longer in texels: with a high `density` nothing was left on it.
+- A large picture laid straight on a face no longer gets one texel too many.
 - In the editor `margin` and `patch` can be set, and *Put it in place* finds the perspective of a single flat face if it has one. *From all sides* puts a picture on from the other three as well.
+- `fold`, a projection: what lies on a face once more around one of its edges, for sides that nobody drew.
+- `minus`, a filter: what is in one picture and not in another. `hides`, at a picture: sheets that cover what is behind them there. Both are for bars and gates.
+- `open`, at a face: what is empty in its main picture stays so. In the library `Source` has a new value for that, `Empty`, and `Picture`, `PictureSpec`, `FaceSpec` and `Wish` have new fields.
+- `show` and `judge` say why a picture has nothing for a face it is meant for, such as that it sees it from behind.
 - `faces` may say `up` and `sheet`. There may be more than 200 pictures in a model.
 
 ## 0.1.0, format 1

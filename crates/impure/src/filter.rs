@@ -6,6 +6,8 @@ use crate::Result;
 use crate::image::{Image, Rgba};
 use glam::{DVec2, Vec2, vec2};
 use serde::Deserialize;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// As it is written in a model.
 #[derive(Debug, Clone, Deserialize)]
@@ -82,6 +84,16 @@ pub enum Filter {
         color: [f32; 3],
         #[serde(default)]
         near: f32,
+    },
+    /// See-through where another picture has the same, or at most so far from it in each of red, green and blue: what is left is only in this
+    /// one. Both are compared as they are in their files, pixel for pixel, whatever other filters do.
+    Minus {
+        file: PathBuf,
+        #[serde(default)]
+        near: f32,
+        /// Read when the model is put together.
+        #[serde(skip)]
+        other: Option<Arc<Image>>,
     },
 }
 
@@ -307,6 +319,9 @@ impl Filter {
             }
             Filter::Trim { line } if line.len() < 2 || line.first() == line.last() => Err("the line of a trim needs two ends".into()),
             Filter::Anchors { reach, .. } if *reach < 0.0 || !reach.is_finite() => Err("reach cannot be less than 0".into()),
+            Filter::Key { near, .. } | Filter::Minus { near, .. } if near.is_nan() || *near < 0.0 => {
+                Err("near cannot be less than 0".into())
+            }
             Filter::Gain { color } => positive(color, "gain"),
             Filter::Gamma { value } => positive(&[*value], "gamma"),
             Filter::Gradient { gain, curve, .. } => positive(gain, "gain").and(positive(&[*curve], "curve")),
@@ -333,6 +348,32 @@ impl Chain {
             Ok((f.kind.clone(), faces.map(|f| f.concat())))
         };
         Ok(Chain { filters: specs.iter().filter(|f| !f.off).map(one).collect::<Result<_>>()? })
+    }
+
+    /// Read the pictures some filters compare with, which have to be as large as their own.
+    pub(crate) fn read(&mut self, size: [usize; 2], mut picture: impl FnMut(&Path) -> Result<Image>) -> Result<()> {
+        for (f, _) in &mut self.filters {
+            if let Filter::Minus { file, other, .. } = f {
+                let image = picture(file)?;
+                if [image.w, image.h] != size {
+                    let [w, h] = size;
+                    return Err(format!("minus {}: that is {} x {}, and not {w} x {h}", file.display(), image.w, image.h).into());
+                }
+                *other = Some(Arc::new(image));
+            }
+        }
+        Ok(())
+    }
+
+    /// The files other than its own that a picture needs.
+    pub fn files(&self) -> impl Iterator<Item = &PathBuf> {
+        self.filters.iter().filter_map(|(f, _)| if let Filter::Minus { file, .. } = f { Some(file) } else { None })
+    }
+
+    /// What is done for one face, now for all; then `more`, and last of all it is turned over.
+    pub(crate) fn folded(&self, face: usize, more: Chain) -> Chain {
+        let own = self.of(Some(face)).cloned().map(|f| (f, None));
+        Chain { filters: own.chain(more.filters).chain([(Filter::Mirror {}, None)]).collect() }
     }
 
     /// Those for a face, or for what is no face at all.
@@ -405,15 +446,16 @@ impl Chain {
             return None;
         }
         let pixel = [at.x as usize, at.y as usize];
-        let mut colors = images.iter().map(|i| self.light(face, &places, i.get(pixel[0], pixel[1])));
+        let mut colors = images.iter().map(|i| self.light(face, &places, pixel, i.get(pixel[0], pixel[1])));
         Some((pixel, colors.find(|c| c[3] > 0).unwrap_or_default()))
     }
 
-    /// What the filters make of a colour. `places`: where it is after each of them, the last one first.
-    fn light(&self, face: Option<usize>, places: &[Vec2], mut c: Rgba) -> Rgba {
+    /// What the filters make of a colour. `places`: where it is after each of them, the last one first; `pixel`: where in the file.
+    fn light(&self, face: Option<usize>, places: &[Vec2], pixel: [usize; 2], mut c: Rgba) -> Rgba {
         if c[3] == 0 {
             return c;
         }
+        let first = c;
         // Forth again, as light may depend on the place.
         for (f, &at) in self.of(face).zip(places.iter().rev()) {
             let times = |c: Rgba, by: [f32; 3]| {
@@ -433,6 +475,12 @@ impl Chain {
                 }
                 Filter::Key { color, near } if (0..3).all(|i| (f32::from(c[i]) - color[i]).abs() <= *near) => {
                     return [0; 4];
+                }
+                Filter::Minus { near, other: Some(other), .. } => {
+                    let o = other.get(pixel[0], pixel[1]);
+                    if o[3] > 0 && (0..3).all(|i| f32::from(first[i].abs_diff(o[i])) <= *near) {
+                        return [0; 4];
+                    }
                 }
                 _ => {}
             }

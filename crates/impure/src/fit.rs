@@ -45,7 +45,7 @@ pub fn groups(table: &Table, picture: usize) -> Vec<Group> {
     };
     let kind = p.get("projection").and_then(|p| p.get("kind")).and_then(Value::as_str).unwrap_or_default();
     let here = |k: &str| crate::path!["picture", picture, k].to_vec();
-    if !matches!(kind, "face" | "corners") {
+    if !matches!(kind, "face" | "corners" | "fold") {
         // A plane has a place and a turn of its own.
         for k in ["at", "turn"].into_iter().filter(|_| kind != "plane") {
             p.get(k).into_iter().for_each(|v| add(k.into(), here(k), v, kind == "steps" && k == "at"));
