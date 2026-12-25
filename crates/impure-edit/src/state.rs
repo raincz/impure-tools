@@ -183,6 +183,8 @@ pub struct State {
     pub colors: Colors,
     pub seams: bool,
     pub edges: bool,
+    /// Of all models together only what is on them: nothing where they are empty.
+    pub clear: bool,
     /// Textures with their neighbours folded flat around them.
     pub unfold: bool,
     pub side: Side,
@@ -249,6 +251,7 @@ impl State {
             colors: Colors::Texture,
             seams: false,
             edges: true,
+            clear: false,
             unfold: false,
             side: Side::Picture,
             flat: false,

@@ -1049,3 +1049,40 @@ fn eight_planes_that_cross_are_all_there() {
         assert!(f.normal().distance(glam::Vec3::new(a.sin(), 0.0, a.cos())) < 1e-4);
     }
 }
+
+#[test]
+fn one_looks_through_what_is_empty() {
+    // A picture on the right half of a plane, and another plane behind it.
+    let plane = |name: &str| {
+        format!(
+            "[[model]]\nname = {name:?}\n[[model.part]]\nshape = {{ kind = \"plane\", size = [1, 1], facing = \"front\" }}\n
+             [[model.picture]]\nfile = {name:?}\nprojection = {{ kind = \"face\" }}\n"
+        )
+    };
+    let shows = "[[show]]\nmodel = \"half\"\n[[show]]\nmodel = \"back\"\nat = [0, 0, -0.1]\n";
+    let load = |f: &std::path::Path| {
+        let half = f.ends_with("half");
+        Ok(Image::from_fn(8, 8, |x, _| {
+            if !half {
+                [0, 0, 255, 255]
+            } else if x < 4 {
+                [0; 4]
+            } else {
+                [255, 0, 0, 255]
+            }
+        }))
+    };
+    let text = String::from("format = 1\n") + shows + &plane("half") + &plane("back");
+    let o = Impure::parse(&text, std::path::Path::new("a.toml"), load).unwrap();
+    let r: Vec<Remap> = o.models.iter().map(|m| remap(m, None)).collect();
+    let i = look::object(&o, &r, 0.0, 0.0, true).unwrap();
+    let at = |x: usize| i.get(i.w * x / 100, i.h / 2);
+    assert_eq!((at(40), at(60)), ([0, 0, 255, 255], [255, 0, 0, 255]));
+    // To work on them one wants to see where they are.
+    let textures: Vec<&[Texture]> = r.iter().map(|r| r.textures.as_slice()).collect();
+    let camera = impure::projection::Projection::Camera { eye: [0.0, 0.0, 3.0], to: [0.0; 3], focal: 60.0, middle: [20.0, 20.0] };
+    let view = impure::projection::View::new(&camera, 0.0, [0.0; 3], 1.0, |_| None).unwrap();
+    let scene = o.scene();
+    let first = |clear: bool| scene.of[scene.seen(&textures, &view, [0.0, 0.0], clear, 40, 40).get(15, 20).unwrap().face].show;
+    assert_eq!((first(false), first(true)), (0, 1));
+}

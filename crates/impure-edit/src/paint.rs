@@ -16,7 +16,7 @@ pub enum Key {
     Texture { version: usize, colors: Colors, seams: bool, unfold: bool, face: usize },
     Side { version: usize, picture: usize, side: Side },
     Model { version: usize, colors: Colors, seams: bool, orbit: Orbit, size: [usize; 2] },
-    Whole { version: usize, colors: Colors, orbit: Orbit, size: [usize; 2] },
+    Whole { version: usize, colors: Colors, clear: bool, orbit: Orbit, size: [usize; 2] },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -220,15 +220,15 @@ pub fn model(ctx: &egui::Context, s: &mut State, size: [usize; 2]) -> Option<egu
 
 /// All models together, as one sees them from where one is.
 pub fn whole(ctx: &egui::Context, s: &mut State, size: [usize; 2]) -> Option<egui::TextureId> {
-    let (colors, orbit) = (s.colors, s.orbit);
+    let (colors, clear, orbit) = (s.colors, s.clear, s.orbit);
     s.whole()?;
     let o = s.object.as_ref()?;
-    let key = Key::Whole { version: s.version, colors, orbit, size };
+    let key = Key::Whole { version: s.version, colors, clear, orbit, size };
     let draw = || {
         let [w, h] = size;
         let Ok(view) = orbit.view(w, h) else { return image(w, h, vec![Color32::TRANSPARENT; w * h]) };
         let textures = o.textures();
-        let hits = o.scene.seen(&textures, &view, [orbit.yaw, orbit.pitch], w, h);
+        let hits = o.scene.seen(&textures, &view, [orbit.yaw, orbit.pitch], clear, w, h);
         let look = |h: &impure::raster::Hit| {
             let p = o.scene.of[h.face];
             let t = &textures[p.model][p.face];

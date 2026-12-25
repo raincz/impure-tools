@@ -258,14 +258,15 @@ impl Scene {
         self.of.iter().map(|p| shows[p.show]).collect()
     }
 
-    /// What one sees of it. `textures`: those of each model. What is only partly there has holes in a pattern.
-    pub fn seen(&self, textures: &[&[Texture]], view: &View, from: [f32; 2], w: usize, h: usize) -> Hits {
+    /// What one sees of it. `textures`: those of each model. What is only partly there has holes in a pattern. `clear`: one looks through
+    /// whatever has nothing on it, as in a game, and not only through sheets.
+    pub fn seen(&self, textures: &[&[Texture]], view: &View, from: [f32; 2], clear: bool, w: usize, h: usize) -> Hits {
         let much = self.much(from);
         let there = |n: usize, on: Vec2| {
             let (p, f) = (self.of[n], &self.faces[n]);
             let t = &textures[p.model][p.face];
             let i = t.texel(f, on);
-            (much[n] >= 1.0 || through(much[n], i % t.w, i / t.w, p.show % 2 == 1)) && (!f.sheet || t.px[i].color[3] > 0)
+            (much[n] >= 1.0 || through(much[n], i % t.w, i / t.w, p.show % 2 == 1)) && (!clear && !f.sheet || t.px[i].color[3] > 0)
         };
         hits_in_order(&self.faces, view, w, h, 1, there, |n| self.of[n].show)
     }

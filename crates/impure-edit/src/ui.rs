@@ -135,10 +135,9 @@ fn begin(ui: &mut Ui, s: &mut State) {
 
 fn top(ui: &mut Ui, s: &mut State) {
     ui.horizontal(|ui| {
-        if let Some(name) = s.file_table.get("name").and_then(|n| n.as_str()).or(s.loaded.as_ref().map(|l| l.model.name.as_str())) {
-            ui.strong(name);
-            ui.separator();
-        }
+        let stem = s.file.file_stem().unwrap_or_default().to_string_lossy();
+        ui.strong(s.file_table.get("name").and_then(|n| n.as_str()).unwrap_or(&stem));
+        ui.separator();
         let changed = s.changed();
         if ui.add_enabled(changed, egui::Button::new("Save")).on_hover_text("Ctrl+S").clicked() {
             s.save(false);
@@ -158,10 +157,15 @@ fn top(ui: &mut Ui, s: &mut State) {
             ui.selectable_value(&mut s.colors, c, name);
         }
         ui.separator();
-        ui.checkbox(&mut s.seams, "Seams");
-        ui.checkbox(&mut s.edges, "Edges");
-        ui.checkbox(&mut s.unfold, "Neighbours")
-            .on_hover_text("Around each texture what lies beyond its edges, folded flat: do lines go on?");
+        if s.whole {
+            ui.checkbox(&mut s.clear, "Hide what is empty")
+                .on_hover_text("Without the checkerboard: one looks through whatever has no picture on it, as in a game");
+        } else {
+            ui.checkbox(&mut s.seams, "Seams");
+            ui.checkbox(&mut s.edges, "Edges");
+            ui.checkbox(&mut s.unfold, "Neighbours")
+                .on_hover_text("Around each texture what lies beyond its edges, folded flat: do lines go on?");
+        }
         if ui.button("Reset view").clicked() {
             s.reset_view();
         }

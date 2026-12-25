@@ -340,7 +340,7 @@ pub fn object(o: &Impure, r: &[Remap], yaw: f32, pitch: f32, plain: bool) -> Res
         there: scene.much([yaw, pitch]).into_iter().map(|m| m > 0.0).collect(),
         names: scene.of.iter().map(|p| o.models[p.model].name.clone()).collect(),
     };
-    outside(&thing, yaw, pitch, plain, |view, w, h| scene.seen(&textures, view, [yaw, pitch], w, h), color)
+    outside(&thing, yaw, pitch, plain, |view, w, h| scene.seen(&textures, view, [yaw, pitch], true, w, h), color)
 }
 
 fn outside(
