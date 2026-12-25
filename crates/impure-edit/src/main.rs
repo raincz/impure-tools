@@ -18,13 +18,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const USAGE: &str = "\
-usage: impurer MODEL.toml [--size WxH] [--art FOLDER] [--shot OUT.png [--click X,Y | --drag X,Y,X,Y | --close]... [--point X,Y]]
+usage: impurer MODEL.toml [--size WxH] [--art FOLDER] [--shot OUT.png [--click X,Y | --drag X,Y,X,Y | --type TEXT | --close]... [--point X,Y]]
 
 If there is no such file yet, a new model begins.
 
 --art: only for a model whose pictures were moved: where its paths begin, instead of where it is itself
---shot: write what the window shows to a file and end; --click, --drag and --close,
-as if one closed the window: after these, in their order; --point: with the mouse there";
+--shot: write what the window shows to a file and end; --click, --drag, --type, which
+ends with Enter, and --close, as if one closed the window: after these, in their order; --point: with the mouse there";
 
 type Shot = Arc<Mutex<Option<Arc<egui::ColorImage>>>>;
 
@@ -37,6 +37,8 @@ const STEPS: usize = 8;
 enum Act {
     /// From here to there with the button down; a click if that is the same.
     Drag([egui::Pos2; 2]),
+    /// With Enter after it.
+    Type(String),
     Close,
 }
 
@@ -64,6 +66,20 @@ impl eframe::App for App {
                 && let Some(v) = input.viewports.get_mut(&input.viewport_id)
             {
                 v.events.push(egui::ViewportEvent::Close);
+            }
+        } else if let Some(Act::Type(text)) = self.clicks.get(turn / STEPS) {
+            let enter = |pressed| egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Default::default(),
+            };
+            match turn % STEPS {
+                1 => input.events.push(egui::Event::Text(text.clone())),
+                3 => input.events.push(enter(true)),
+                4 => input.events.push(enter(false)),
+                _ => {}
             }
         } else if let Some(&Act::Drag([from, to])) = self.clicks.get(turn / STEPS) {
             // There, down, on the way in some steps, and up.
@@ -137,6 +153,7 @@ fn run() -> impure::Result<()> {
             "--shot" => shot = Some(PathBuf::from(next()?)),
             "--point" => point = Some(two(&next()?, ',').ok_or("--point needs X,Y")?.into()),
             "--click" => clicks.push(Act::Drag([two(&next()?, ',').ok_or("--click needs X,Y")?.into(); 2])),
+            "--type" => clicks.push(Act::Type(next()?)),
             "--close" => clicks.push(Act::Close),
             "--drag" => {
                 let four: Vec<f32> = next()?.split(',').map(str::parse).collect::<Result<_, _>>()?;

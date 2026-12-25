@@ -60,6 +60,16 @@ fn any_height() -> [f32; 2] {
     [-90.0, 90.0]
 }
 
+/// The range between two angles around something, from the smaller to the larger. If the second one is the smaller, the shorter way round is
+/// meant: -22.5 and -67.5 are what lies between these, and 135 and -135 what is behind.
+pub fn between([a, b]: [f32; 2]) -> [f32; 2] {
+    if b >= a {
+        return [a, b];
+    }
+    let on = (b - a).rem_euclid(360.0);
+    if on <= 180.0 { [a, a + on] } else { [b, b + 360.0 - on] }
+}
+
 /// One model as a part of the object: from where it is seen, and how it stands in it. The same model may be shown several times.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Show {
@@ -85,18 +95,19 @@ impl Show {
 
     fn new(s: ShowSpec, names: &[String]) -> std::result::Result<Show, String> {
         let model = names.iter().position(|n| *n == s.model).ok_or_else(|| format!("there is no model {}", s.model))?;
-        let ([a, b], [low, high]) = (s.around, s.above);
+        let ([a, b], [c, d]) = (between(s.around), s.above);
+        let [low, high] = [c.min(d), c.max(d)];
         if !(a.is_finite() && b.is_finite() && b > a && b - a <= 360.0) {
-            return Err("around goes from the smaller angle to the larger one, once around at most: behind it is [135, 225]".into());
+            return Err("around needs two different angles, once around at most".into());
         }
         if !(low >= -90.0 && high <= 90.0 && low < high) {
-            return Err("above goes from the lower angle to the higher one, within -90 and 90".into());
+            return Err("above needs two different angles within -90 and 90".into());
         }
         let least = (b - a).min(high - low);
         if !(0.0..=least).contains(&s.fade) {
             return Err(format!("fade must be from 0 to {least}, as wide as its range"));
         }
-        Ok(Show { model, around: s.around, above: s.above, fade: s.fade, mirror: s.mirror, turn: s.turn, at: s.at.into() })
+        Ok(Show { model, around: [a, b], above: [low, high], fade: s.fade, mirror: s.mirror, turn: s.turn, at: s.at.into() })
     }
 
     /// How much of it is seen from there, from 0 to 1. Of two that follow each other with the same `fade` it is 1 together.
@@ -336,7 +347,12 @@ mod tests {
             "common to all, unless it has its own"
         );
         let one = "[[model]]\nname = \"a\"\n[[show]]\nmodel = \"a\"\n";
-        for wrong in ["around = [90, -90]", "around = [0, 400]", "fade = -1", "above = [0, 100]", "colour = 1"] {
+        let range = |t: &str| said(&format!("{one}{t}")).map(|s| (s[0].around, s[0].above)).unwrap();
+        assert_eq!(range("around = [-22.5, -67.5]").0, [-67.5, -22.5]);
+        assert_eq!(range("around = [135, -135]").0, [135.0, 225.0], "behind it, and not all the rest");
+        assert_eq!(range("around = [-135, 135]").0, [-135.0, 135.0], "in this order it is what it says");
+        assert_eq!(range("above = [60, 20]").1, [20.0, 60.0]);
+        for wrong in ["around = [90, 90]", "around = [0, 400]", "fade = -1", "above = [0, 100]", "colour = 1"] {
             assert!(said(&format!("{one}{wrong}")).is_err(), "{wrong}");
         }
         for wrong in [

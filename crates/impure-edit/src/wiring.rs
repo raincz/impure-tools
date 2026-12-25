@@ -5,7 +5,7 @@ use crate::state::State;
 use crate::ui::turn;
 use eframe::egui::{self, Color32, DragValue, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 use impure::edit::{Document, Step, Value};
-use impure::object::{Show, shows};
+use impure::object::{Show, between, shows};
 use impure::path;
 
 /// The whole and each of its models, to go to.
@@ -149,6 +149,56 @@ fn put(d: &mut Document, n: usize, key: &str, values: &[f32]) -> impure::Result<
     Ok(())
 }
 
+/// A range that is not as wide as its fade takes less of that.
+fn put_range(d: &mut Document, n: usize, key: &str, to: [f32; 2], fade: f32) -> impure::Result<()> {
+    put(d, n, key, &to)?;
+    if fade > to[1] - to[0] { put(d, n, "fade", &[to[1] - to[0]]) } else { Ok(()) }
+}
+
+/// Two angles, from one to the other. Any may be typed, in any order; pulled with the mouse they do not pass each other. `limits`: not around
+/// in a circle, but from here to there at most.
+fn range(ui: &mut Ui, now: [f32; 2], fade: f32, limits: Option<[f32; 2]>) -> Option<[f32; 2]> {
+    let (mut new, mut out, least) = (now, None, fade.max(1.0));
+    for end in 0..2 {
+        if end == 1 {
+            ui.weak("to");
+        }
+        // Not before it is typed to its end: half of a number is another one.
+        let r = ui.add(DragValue::new(&mut new[end]).speed(0.5).max_decimals(2).update_while_editing(false));
+        if !r.changed() {
+            continue;
+        }
+        out = if r.dragged() {
+            let far = if end == 0 { [now[1] - 360.0, now[1] - least] } else { [now[0] + least, now[0] + 360.0] };
+            let [low, high] = limits.map_or(far, |l| [far[0].max(l[0]), far[1].min(l[1])]);
+            new[end] = new[end].max(low).min(high);
+            Some(new)
+        } else {
+            typed(now, end, new[end], limits)
+        };
+    }
+    out.filter(|o| *o != now)
+}
+
+/// What is meant if one end of a range is typed anew. None: nothing sensible.
+fn typed(now: [f32; 2], end: usize, to: f32, limits: Option<[f32; 2]>) -> Option<[f32; 2]> {
+    let wide = now[1] - now[0];
+    let new = match (end, limits) {
+        // The beginning beyond the end: the other number is still to come, so all of it moves on.
+        (0, None) if to >= now[1] || now[1] - to > 360.0 => [to, to + wide],
+        (0, None) => [to, now[1]],
+        (_, None) if to - now[0] > 360.0 => between([now[0], now[0] + (to - now[0]).rem_euclid(360.0)]),
+        (_, None) => between([now[0], to]),
+        (0, Some([low, high])) if to >= now[1] => [to.clamp(low, high), (to + wide).min(high)],
+        (0, Some([low, _])) => [to.max(low), now[1]],
+        (_, Some([low, high])) => {
+            let to = to.clamp(low, high);
+            [to.min(now[0]), to.max(now[0])]
+        }
+    };
+    (new[1] - new[0] >= 0.01).then_some(new)
+}
+
 /// What is shown, one after the other.
 fn list(ui: &mut Ui, s: &mut State, all: &[Show]) {
     ui.horizontal(|ui| {
@@ -185,6 +235,7 @@ fn one(ui: &mut Ui, s: &mut State, n: usize, a: &Show, count: usize, from: [f32;
     let mut new = a.clone();
     let mut change: Option<(&str, Edit)> = None;
     let mut goes = None;
+    let fade = a.fade;
     let r = frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
@@ -228,24 +279,19 @@ fn one(ui: &mut Ui, s: &mut State, n: usize, a: &Show, count: usize, from: [f32;
             ui.add(DragValue::new(v).speed(speed).range(range).max_decimals(2)).changed()
         };
         ui.horizontal(|ui| {
-            let words = if a.around[1] - a.around[0] < 360.0 { "only from" } else { "from all around (tick for a range)" };
+            let words = if a.around[1] - a.around[0] < 360.0 { "sides from" } else { "only from some sides" };
             let mut limited = a.around[1] - a.around[0] < 360.0;
-            if ui.checkbox(&mut limited, words).changed() {
+            if ui.checkbox(&mut limited, words).on_hover_text("Around it: 0 the front, 90 right, 180 back, -90 or 270 left").changed() {
                 change = Some(if limited {
                     ("around", Box::new(move |d| put(d, n, "around", &[-45.0, 45.0])))
                 } else {
                     ("around", Box::new(move |d| d.forget(&path!["show", n], "around")))
                 });
             }
-            if a.around[1] - a.around[0] < 360.0 {
-                let least = a.fade.max(1.0);
-                let mut moved = number(ui, &mut new.around[0], 0.5, a.around[1] - 360.0..=a.around[1] - least);
-                ui.weak("to");
-                moved |= number(ui, &mut new.around[1], 0.5, a.around[0] + least..=a.around[0] + 360.0);
-                if moved {
-                    let to = new.around;
-                    change = Some(("around", Box::new(move |d| put(d, n, "around", &to))));
-                }
+            if a.around[1] - a.around[0] < 360.0
+                && let Some(to) = range(ui, a.around, a.fade, None)
+            {
+                change = Some(("around", Box::new(move |d| put_range(d, n, "around", to, fade))));
             }
             // What is always there neither comes nor goes.
             let always = a.around[1] - a.around[0] >= 360.0 && a.above[1] - a.above[0] >= 180.0;
@@ -258,18 +304,29 @@ fn one(ui: &mut Ui, s: &mut State, n: usize, a: &Show, count: usize, from: [f32;
                 change = Some(("fade", Box::new(move |d| put(d, n, "fade", &[to]))));
             }
         });
-        if s.show == n {
+        // How high one looks from matters seldom, and is easily taken for the other angle.
+        let some = a.above[1] - a.above[0] < 180.0;
+        if s.show == n || some {
             ui.horizontal(|ui| {
-                ui.weak("above, from");
-                let least = a.fade.max(1.0);
-                let mut moved = number(ui, &mut new.above[0], 0.5, -90.0..=a.above[1] - least);
-                ui.weak("to");
-                moved |= number(ui, &mut new.above[1], 0.5, a.above[0] + least..=90.0);
-                if moved {
-                    let to = new.above;
-                    change = Some(("above", Box::new(move |d| put(d, n, "above", &to))));
+                let mut limited = some;
+                let words = if some { "heights from" } else { "only from some heights" };
+                let what = "How far one looks down on it: 0 level, 90 straight from above, -90 straight from below. No more than that";
+                if ui.checkbox(&mut limited, words).on_hover_text(what).changed() {
+                    change = Some(if limited {
+                        ("above", Box::new(move |d| put_range(d, n, "above", [-30.0, 30.0], fade)))
+                    } else {
+                        ("above", Box::new(move |d| d.forget(&path!["show", n], "above")))
+                    });
+                }
+                if some {
+                    if let Some(to) = range(ui, a.above, a.fade, Some([-90.0, 90.0])) {
+                        change = Some(("above", Box::new(move |d| put_range(d, n, "above", to, fade))));
+                    }
+                    ui.weak("90 is straight above");
                 }
             });
+        }
+        if s.show == n {
             ui.horizontal(|ui| {
                 ui.weak("turned");
                 if number(ui, &mut new.turn, 0.5, -360.0..=360.0) {
@@ -344,6 +401,26 @@ fn models(ui: &mut Ui, s: &mut State) {
 mod tests {
     use super::*;
     use impure::image::Image;
+
+    #[test]
+    fn angles_may_be_typed_in_any_order() {
+        // One after the other, as somebody types them: the beginning, then the end.
+        let enter = |from: f32, to: f32| typed(typed([-45.0, 45.0], 0, from, None).unwrap(), 1, to, None).unwrap();
+        assert_eq!(enter(-22.5, 22.5), [-22.5, 22.5]);
+        assert_eq!(enter(-22.5, -67.5), [-67.5, -22.5]);
+        for k in 1..8 {
+            let middle = k as f32 * 45.0;
+            assert_eq!(enter(middle - 22.5, middle + 22.5), [middle - 22.5, middle + 22.5]);
+            let [a, b] = enter(-middle + 22.5, -middle - 22.5);
+            assert_eq!((b - a, (a - (-middle - 22.5)).rem_euclid(360.0)), (45.0, 0.0), "{k}");
+        }
+        assert_eq!(enter(135.0, -135.0), [135.0, 225.0]);
+        assert_eq!(typed([-45.0, 45.0], 1, -45.0, None), None);
+        let above = Some([-90.0, 90.0]);
+        assert_eq!(typed([20.0, 40.0], 1, 0.0, above), Some([0.0, 20.0]));
+        assert_eq!(typed([20.0, 40.0], 0, 60.0, above), Some([60.0, 80.0]));
+        assert_eq!((typed([20.0, 40.0], 1, 200.0, above), typed([20.0, 40.0], 0, 90.0, above)), (Some([20.0, 90.0]), None));
+    }
 
     #[test]
     fn each_of_several_models_is_changed_by_itself() {

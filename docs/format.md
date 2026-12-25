@@ -184,7 +184,7 @@ One object that is something else from each side. What it consists of are models
 | `[[show]]` | |
 |---|---|
 | `model` | which one, by its name. The same may be shown several times |
-| `around` | from where to where it is seen, in degrees around the upright axis: 0 is before the front (+z), 90 on the right, 180 behind. From the smaller to the larger, so behind it is `[135, 225]`. All around if left out |
+| `around` | from where to where it is seen, in degrees around the upright axis: 0 is before the front (+z), 90 on the right, 180 behind. Behind it is `[135, 225]`. If the second one is the smaller, the shorter way round is meant, so `[135, -135]` is the same. All around if left out |
 | `above` | the same for how high: 0 level, 90 straight from above. All heights if left out |
 | `fade` | so many degrees it takes to come or go, half on each side of where the range ends. Give two that follow each other the same, and they add up to a whole. 0, as if left out: at once |
 | `mirror`, `turn`, `at` | how it stands in the object: first turned over, left and right, then turned around the upright axis, then moved |
