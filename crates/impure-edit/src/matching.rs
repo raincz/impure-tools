@@ -9,6 +9,7 @@ use impure::edit::Step;
 use impure::fit::{another_kind, fit, groups};
 use impure::geometry::Face;
 use impure::glam::Vec2;
+use impure::judge::turned;
 use impure::look::looks_here;
 use impure::model::{Model, apart};
 use impure::path;
@@ -16,6 +17,7 @@ use impure::path;
 /// So near to a corner of the model the mouse is taken to be on it.
 const CATCH: f32 = 10.0;
 const PENDING: Color32 = Color32::WHITE;
+const FOLDED: Color32 = Color32::from_rgb(255, 60, 60);
 
 pub fn show(ui: &mut Ui, s: &mut State, kind: &str) {
     // The faces may have changed as well.
@@ -159,6 +161,28 @@ fn tools(ui: &mut Ui, s: &mut State) {
 /// The anchor that is not finished yet, and how well the others fit.
 fn status(ui: &mut Ui, s: &mut State) {
     drawing(ui, s);
+    let k = s.picture;
+    let Some(l) = &mut s.loaded else { return };
+    let folds = l.folds(k);
+    let folded = folds.most.as_ref().map(|(_, by)| (folds.share, by.iter().map(|n| (n + 1).to_string()).collect::<Vec<_>>().join(" and ")));
+    let turned = turned(&l.model, k);
+    if let Some(&n) = turned.first() {
+        let what = "Its places were clicked in the other order in the picture than on the model. How far apart they are does not show it, as of a \
+                    line only what is beside it counts";
+        ui.colored_label(FOLDED, format!("Number {} runs the other way round", n + 1)).on_hover_text(what);
+        if ui.button("Turn it round").on_hover_text(what).clicked() {
+            s.done();
+            s.edit("turn anchor", |d| d.turn_anchor(k, n));
+            return;
+        }
+        ui.separator();
+    }
+    if let Some((share, by)) = folded {
+        let what = "Where it is red anchors that are close to each other pull in different ways, so that the picture is folded over or squeezed to \
+                    nothing. One of them is wrong, or there are too many";
+        ui.colored_label(FOLDED, format!("folded {:.1} %, most by {by}", (share * 100.0).max(0.1))).on_hover_text(what);
+        ui.separator();
+    }
     let Some(l) = &s.loaded else { return };
     // Without the help of the filter.
     let far: Vec<(usize, f32)> = distances(&l.model, s.picture).into_iter().enumerate().filter_map(|(i, d)| Some((i, d?))).collect();
@@ -455,6 +479,9 @@ fn picture(ui: &mut Ui, s: &mut State, kind: &str) {
         );
         return;
     }
+    for &(.., at) in l.folds.iter().filter(|f| f.0 == k).flat_map(|f| &f.1.places) {
+        painter.circle_filled(screen(filters.forth(None, at, w)), 2.5, FOLDED.gamma_multiply(0.6));
+    }
     let far = distances(&l.model, k);
     let (mut gone, mut moved, mut clicked) = (None, None, None);
     for (i, anchor) in p.anchors.iter().enumerate() {
@@ -516,6 +543,11 @@ fn on_model(ui: &mut Ui, s: &mut State) {
     if s.edges {
         for f in (0..faces.len()).filter(|&f| seen[f]) {
             outline(&painter, s, &view, f, screen, Color32::from_rgba_unmultiplied(0, 255, 255, 130));
+        }
+    }
+    for &(f, on, _) in l.folds.iter().filter(|f| f.0 == k).flat_map(|f| &f.1.places).filter(|p| seen[p.0]) {
+        if let Some(at) = place(f, on) {
+            painter.circle_filled(at, 2.5, FOLDED.gamma_multiply(0.6));
         }
     }
     let hit = |at: Pos2| {

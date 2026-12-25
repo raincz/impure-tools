@@ -16,7 +16,7 @@ use crate::raster::{Hits, hits_in_order};
 use crate::remap::Texture;
 use glam::{Quat, Vec2, Vec3};
 use serde::Deserialize;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use toml::{Table, Value};
 
 /// A whole file, only to find what is wrong in it, and in which line.
@@ -61,12 +61,18 @@ struct ShowSpec {
     above: [f32; 2],
     #[serde(default)]
     fade: f32,
+    #[serde(default = "as_it_is")]
+    size: f32,
     #[serde(default)]
     mirror: bool,
     #[serde(default)]
     turn: f32,
     #[serde(default)]
     at: [f32; 3],
+}
+
+fn as_it_is() -> f32 {
+    1.0
 }
 
 fn all_around() -> [f32; 2] {
@@ -98,7 +104,9 @@ pub struct Show {
     pub above: [f32; 2],
     /// So many degrees it takes to come or go, half of them on each side of an end of its range. 0: at once.
     pub fade: f32,
-    /// First turned over, left and right, then turned around the upright axis, in degrees, then moved.
+    /// So many times as large, from its own origin.
+    pub size: f32,
+    /// After that turned over, left and right, then turned around the upright axis, in degrees, then moved.
     pub mirror: bool,
     pub turn: f32,
     pub at: Vec3,
@@ -107,7 +115,7 @@ pub struct Show {
 impl Show {
     /// From everywhere, as it is.
     pub fn always(model: usize) -> Show {
-        Show { model, around: all_around(), above: any_height(), fade: 0.0, mirror: false, turn: 0.0, at: Vec3::ZERO }
+        Show { model, around: all_around(), above: any_height(), fade: 0.0, size: 1.0, mirror: false, turn: 0.0, at: Vec3::ZERO }
     }
 
     fn new(s: ShowSpec, names: &[String]) -> std::result::Result<Show, String> {
@@ -124,7 +132,10 @@ impl Show {
         if !(0.0..=least).contains(&s.fade) {
             return Err(format!("fade must be from 0 to {least}, as wide as its range"));
         }
-        Ok(Show { model, around: [a, b], above: [low, high], fade: s.fade, mirror: s.mirror, turn: s.turn, at: s.at.into() })
+        if !(s.size > 0.0 && s.size.is_finite()) {
+            return Err("size must be more than 0".into());
+        }
+        Ok(Show { model, around: [a, b], above: [low, high], fade: s.fade, size: s.size, mirror: s.mirror, turn: s.turn, at: s.at.into() })
     }
 
     /// How much of it is seen from there, from 0 to 1. Of two that follow each other with the same `fade` it is 1 together.
@@ -217,6 +228,93 @@ pub fn read(text: &str) -> Result<Table> {
     Ok(file)
 }
 
+/// The text of a file by its path as it is written in another one, which is `file`.
+pub fn beside(file: &Path) -> impl Fn(&Path) -> Result<String> {
+    let folder = file.parent().unwrap_or(Path::new("")).to_path_buf();
+    move |f| {
+        let f = folder.join(f);
+        std::fs::read_to_string(&f).map_err(|e| format!("{}: {e}", f.display()).into())
+    }
+}
+
+/// `arch.toml:arch`: the file, and which of its models.
+fn parts(from: &str) -> (&str, Option<&str>) {
+    from.rsplit_once(':').map_or((from, None), |(file, name)| (file, Some(name)))
+}
+
+/// Other files a file has models from, with their paths as they are written there.
+pub fn others(file: &Table) -> Vec<PathBuf> {
+    let all = file.get("model").and_then(Value::as_array).into_iter().flatten();
+    all.filter_map(|m| m.get("from")?.as_str()).map(|f| parts(f).0.into()).collect()
+}
+
+/// A file as if all models it has from others were written in it. `other`: the text of such a file.
+pub fn fetch(file: &Table, mut other: impl FnMut(&Path) -> Result<String>) -> Result<Table> {
+    let mut file = file.clone();
+    for m in file.get_mut("model").and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_table_mut) {
+        let Some(from) = m.get("from").and_then(Value::as_str).map(String::from) else { continue };
+        let name = m.get("name").cloned().unwrap_or(Value::String(String::new()));
+        let wrong = |what: String| format!("model {}: from {from}: {what}", name.as_str().unwrap_or_default());
+        if let Some(more) = m.keys().find(|k| !["name", "from"].contains(&k.as_str())) {
+            return Err(wrong(format!("it is taken as it is, so there can be no {more} here")).into());
+        }
+        let (path, which) = parts(&from);
+        let text = other(Path::new(path)).map_err(|e| wrong(e.to_string()))?;
+        let mut all = read(&text).and_then(|t| models(&t)).map_err(|e| wrong(e.to_string()))?;
+        let n = match which {
+            Some(w) => all.iter().position(|a| a.0 == w).ok_or_else(|| wrong(format!("there is no model {w}")))?,
+            None if all.len() == 1 => 0,
+            None => return Err(wrong("there are several, so say which: FILE.toml:NAME".into()).into()),
+        };
+        let mut new = all.swap_remove(n).1;
+        if new.contains_key("from") {
+            return Err(wrong("it is there from another file again; name that one".into()).into());
+        }
+        moved(&mut new, Path::new(path).parent().unwrap_or(Path::new("")));
+        new.insert("name".into(), name);
+        // What this file says of all its models is not about that one.
+        new.entry("tall").or_insert(Value::Float(1.0));
+        *m = new;
+    }
+    Ok(file)
+}
+
+/// All paths in a model begin where its own file is, which is in that folder.
+fn moved(model: &mut Table, folder: &Path) {
+    let change = |v: Option<&mut Value>| {
+        if let Some(Value::String(f)) = v {
+            let mut out = PathBuf::new();
+            for c in folder.join(&f).components() {
+                // As short as it can be: some ask for files by exactly this name.
+                match c {
+                    Component::CurDir => {}
+                    Component::ParentDir if matches!(out.components().next_back(), Some(Component::Normal(_))) => drop(out.pop()),
+                    c => out.push(c),
+                }
+            }
+            *f = out.to_string_lossy().into_owned();
+        }
+    };
+    let list = |t: &mut Table, key: &str| t.get_mut(key).and_then(Value::as_array_mut).map(std::mem::take).unwrap_or_default();
+    let mut pictures = list(model, "picture");
+    for p in pictures.iter_mut().filter_map(Value::as_table_mut) {
+        change(p.get_mut("file"));
+        for f in p.get_mut("frames").and_then(Value::as_array_mut).into_iter().flatten() {
+            if f.is_table() { change(f.get_mut("file")) } else { change(Some(f)) }
+        }
+        for f in p.get_mut("filters").and_then(Value::as_array_mut).into_iter().flatten() {
+            change(f.get_mut("file"));
+        }
+    }
+    let mut patches = list(model, "patch");
+    patches.iter_mut().for_each(|p| change(p.get_mut("file")));
+    for (key, all) in [("picture", pictures), ("patch", patches)] {
+        if !all.is_empty() {
+            model.insert(key.into(), Value::Array(all));
+        }
+    }
+}
+
 /// The models of a file, each with its name and all that is said of it.
 pub fn models(file: &Table) -> Result<Vec<(String, Table)>> {
     let all = file.get("model").ok_or("there is no [[model]] in it")?;
@@ -231,7 +329,7 @@ pub fn models(file: &Table) -> Result<Vec<(String, Table)>> {
         if out.iter().any(|o| o.0 == name) {
             return Err(format!("two models are called {name}").into());
         }
-        if let (Some(tall), false) = (file.get("tall"), m.contains_key("tall")) {
+        if let (Some(tall), false) = (file.get("tall"), m.contains_key("tall") || m.contains_key("from")) {
             m.insert("tall".into(), tall.clone());
         }
         if let Some(resolved) = file.get("resolved") {
@@ -281,11 +379,22 @@ impl Impure {
     pub fn load(file: &Path, art: Option<&Path>) -> Result<Impure> {
         let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
         let art = art.or(file.parent()).unwrap_or(Path::new("")).to_path_buf();
-        Impure::parse(&text, file, |f| Image::load(&art.join(f)))
+        Impure::parse_with(&text, file, beside(file), |f| Image::load(&art.join(f)))
     }
 
-    pub fn parse(text: &str, file: &Path, mut picture: impl FnMut(&Path) -> Result<Image>) -> Result<Impure> {
-        let table = read(text).map_err(|e| format!("{}: {e}", file.display()))?;
+    /// `picture`: gives each picture by its path as it is in the text. For a file that needs no other one.
+    pub fn parse(text: &str, file: &Path, picture: impl FnMut(&Path) -> Result<Image>) -> Result<Impure> {
+        Impure::parse_with(text, file, |_| Err("another file, and nobody who gives it: see `Impure::parse_with`".into()), picture)
+    }
+
+    /// The same, and `other` gives the text of each file it has models from.
+    pub fn parse_with(
+        text: &str,
+        file: &Path,
+        other: impl FnMut(&Path) -> Result<String>,
+        mut picture: impl FnMut(&Path) -> Result<Image>,
+    ) -> Result<Impure> {
+        let table = read(text).and_then(|t| fetch(&t, other)).map_err(|e| format!("{}: {e}", file.display()))?;
         let stem = || file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let name = table.get("name").and_then(Value::as_str).map_or_else(stem, String::from);
         let shows = shows(&table)?;
@@ -325,7 +434,7 @@ impl Scene {
         for (show, s) in shows.iter().enumerate() {
             let turn = Quat::from_rotation_y(s.turn.to_radians());
             for (face, f) in models[s.model].faces.iter().enumerate() {
-                faces.push(f.placed(s.mirror, turn, s.at));
+                faces.push(f.clone().sized(s.size).placed(s.mirror, turn, s.at));
                 of.push(Part { show, model: s.model, face });
             }
         }

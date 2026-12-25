@@ -175,6 +175,28 @@ impl Face {
         f
     }
 
+    /// So many times as large, from the origin of space.
+    pub fn sized(mut self, by: f32) -> Face {
+        self.corners.iter_mut().for_each(|c| *c *= by);
+        self.outline.iter_mut().for_each(|p| *p *= by);
+        self.triangles.iter_mut().flatten().for_each(|p| *p *= by);
+        self.size *= by;
+        for p in &mut self.panels {
+            (p.from, p.origin) = (p.from * by, p.origin * by);
+        }
+        self
+    }
+
+    /// Its flat pieces as outlines on the texture, from left to right: one, or as many as a bent one has.
+    pub fn pieces(&self) -> Vec<Vec<Vec2>> {
+        if self.is_flat() {
+            return vec![self.outline.clone()];
+        }
+        let ends: Vec<f32> = self.panels.iter().map(|p| p.from).chain([self.size.x]).collect();
+        let high = self.size.y;
+        ends.windows(2).map(|x| vec![vec2(x[0], high), vec2(x[1], high), vec2(x[1], 0.0), vec2(x[0], 0.0)]).collect()
+    }
+
     /// A flat one cannot hide a part of itself.
     pub fn is_flat(&self) -> bool {
         self.panels.len() == 1

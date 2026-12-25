@@ -6,7 +6,7 @@ use crate::model::{Fill, Glance, Model, Picture};
 use crate::projection::View;
 use crate::projection::density;
 use crate::raster::{Hits, hits_where};
-use glam::{Vec2, Vec3Swizzles, vec2};
+use glam::{Vec2, Vec3, Vec3Swizzles, vec2};
 use std::collections::{HashSet, VecDeque};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -285,9 +285,20 @@ fn at(views: &[&[Option<Seen>]], k: usize, i: usize) -> Option<Seen> {
     views[k].get(i).copied().flatten()
 }
 
+/// From one side of `on` to the other. A fold goes from one edge to the next with a jump, which says nothing about how fine it is there: so
+/// that takes the side without one.
+fn way(p: &Picture, from: impl Fn(Vec2) -> Option<Vec3>, on: Vec2, d: Vec2) -> Option<Vec3> {
+    let (a, b) = (from(on - d / 2.0)?, from(on + d / 2.0)?);
+    if !p.fold {
+        return Some(b - a);
+    }
+    let middle = from(on)?;
+    Some(if (b - middle).length_squared() < (middle - a).length_squared() { b - middle } else { middle - a } * 2.0)
+}
+
 /// The ways in the file for one texel across and down around `on`. `from`: where in the file a place is from.
-fn ways(from: impl Fn(Vec2) -> Option<Vec2>, on: Vec2, step: Vec2) -> Option<[Vec2; 2]> {
-    let way = |d: Vec2| Some(from(on + d / 2.0)? - from(on - d / 2.0)?);
+fn ways(p: &Picture, from: impl Fn(Vec2) -> Option<Vec2>, on: Vec2, step: Vec2) -> Option<[Vec2; 2]> {
+    let way = |d: Vec2| way(p, |on| Some(from(on)?.extend(0.0)), on, d).map(|w| w.xy());
     Some([way(vec2(step.x, 0.0))?, way(vec2(0.0, step.y))?])
 }
 
@@ -301,12 +312,12 @@ fn look(m: &Model, p: &Picture, hits: &Hits, n: usize, on: Vec2, step: Vec2) -> 
     let faces = &m.faces;
     let place = |on: Vec2| p.place(faces, n, on);
     let at = place(on)?;
-    let across = place(on + vec2(step.x / 2.0, 0.0))? - place(on - vec2(step.x / 2.0, 0.0))?;
-    let down = place(on + vec2(0.0, step.y / 2.0))? - place(on - vec2(0.0, step.y / 2.0))?;
+    let across = way(p, place, on, vec2(step.x, 0.0))?;
+    let down = way(p, place, on, vec2(0.0, step.y))?;
     // Whether it is seen from outside is a matter of the projection; how dense it is, of the file.
     density(across.xy(), down.xy())?;
     let from = |on: Vec2| Some(p.back(n, place(on)?.xy()));
-    let [u, v] = ways(from, on, step)?;
+    let [u, v] = ways(p, from, on, step)?;
     let [density, _] = pixels([u, v])?;
     let [rate, _] = pixels([u / step.x, v / step.y * m.tall])?;
     let (pixel, color) = p.look(Some(n), at.xy() + ASIDE).filter(|l| l.1[3] > 0)?;
@@ -335,7 +346,7 @@ fn finest(m: &Model, n: usize, allowed: &[bool], seen: &[Option<Hits>]) -> Optio
             let on = vec2((i % PLACES) as f32 + 0.5, (i / PLACES) as f32 + 0.5) / PLACES as f32 * f.size;
             if f.has(on, Vec2::ZERO) && look(m, p, hits, n, on, step).is_some() {
                 let from = |on: Vec2| Some(p.back(n, p.place(&m.faces, n, on)?.xy()));
-                found.extend(ways(from, on, step).and_then(pixels).map(|[_, most]| most / unit));
+                found.extend(ways(p, from, on, step).and_then(pixels).map(|[_, most]| most / unit));
             }
         }
         found.sort_by(f32::total_cmp);
@@ -396,13 +407,14 @@ fn needed(m: &Model, n: usize, t: &Texture) -> Option<Vec2> {
         let from = |on: Vec2| Some(m.pictures[k].back(n, m.pictures[k].place(&m.faces, n, on)?.xy()));
         let on = t.middle(face, i);
         // Both ways added up: aslant one crosses more pixels than the way is long.
-        let way = |d: Vec2| {
+        let rate = |d: Vec2| {
             let (a, b) = (on - d / 2.0, on + d / 2.0);
             // As far as they are apart, which is not quite `d`: that small they are rounded.
-            Some((from(b)? - from(a)?).abs().element_sum() / a.distance(b))
+            let all = way(&m.pictures[k], |on| Some(from(on)?.extend(0.0)), on, d)?;
+            Some(all.abs().element_sum() / a.distance(b))
         };
-        across.extend(way(vec2(step.x, 0.0)));
-        down.extend(way(vec2(0.0, step.y)));
+        across.extend(rate(vec2(step.x, 0.0)));
+        down.extend(rate(vec2(0.0, step.y)));
     }
     let most = |mut of: Vec<f32>| {
         of.sort_by(f32::total_cmp);

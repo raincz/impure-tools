@@ -19,8 +19,12 @@ pub fn tabs(ui: &mut Ui, s: &mut State) {
             to = Some(None);
         }
         ui.separator();
+        let what = |n: usize| match s.from.get(n) {
+            Some(Some(from)) => format!("From {from}, to be changed there"),
+            _ => "To change this model".into(),
+        };
         for (n, name) in s.names.iter().enumerate() {
-            if ui.selectable_label(!s.whole && s.model == n, name).on_hover_text("To change this model").clicked() {
+            if ui.selectable_label(!s.whole && s.model == n, name).on_hover_text(what(n)).clicked() {
                 to = Some(Some(n));
             }
         }
@@ -28,6 +32,9 @@ pub fn tabs(ui: &mut Ui, s: &mut State) {
             to = Some(Some(usize::MAX));
         }
     });
+    if let (false, Some(Some(from))) = (s.whole, s.from.get(s.model)) {
+        ui.weak(format!("This model is from {from}. It can be looked at here, and is changed there."));
+    }
     match to {
         Some(Some(usize::MAX)) => add(s),
         Some(to) => s.go(to),
@@ -333,6 +340,11 @@ fn one(ui: &mut Ui, s: &mut State, n: usize, a: &Show, count: usize, from: [f32;
         }
         if s.show == n {
             ui.horizontal(|ui| {
+                ui.weak("size");
+                if number(ui, &mut new.size, 0.005, 0.01..=1e3) {
+                    let to = new.size;
+                    change = Some(("size", Box::new(move |d| put(d, n, "size", &[to]))));
+                }
                 ui.weak("turned");
                 if number(ui, &mut new.turn, 0.5, -360.0..=360.0) {
                     let to = new.turn;

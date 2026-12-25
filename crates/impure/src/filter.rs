@@ -370,6 +370,11 @@ impl Chain {
         self.filters.iter().filter_map(|(f, _)| if let Filter::Minus { file, .. } = f { Some(file) } else { None })
     }
 
+    /// Whether the same is done for two faces.
+    pub(crate) fn same(&self, a: usize, b: usize) -> bool {
+        self.of(Some(a)).eq(self.of(Some(b)))
+    }
+
     /// What is done for one face, now for all; then `more`, and last of all it is turned over.
     pub(crate) fn folded(&self, face: usize, more: Chain) -> Chain {
         let own = self.of(Some(face)).cloned().map(|f| (f, None));
@@ -390,6 +395,12 @@ impl Chain {
     /// Where a place of the file ends up.
     pub fn forth(&self, face: Option<usize>, p: Vec2, wide: f32) -> Vec2 {
         self.of(face).fold(p, |p, f| step_forth(f, p, wide))
+    }
+
+    /// How many are in use.
+    #[allow(clippy::len_without_is_empty)] // nobody asks
+    pub fn len(&self) -> usize {
+        self.filters.len()
     }
 
     /// Without what the anchors do: to see how well they fit without help.

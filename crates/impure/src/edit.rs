@@ -109,6 +109,11 @@ impl Document {
         self.top().is_ok_and(|t| t.contains_key(key))
     }
 
+    /// Which file this model is from, if it is not said here what it is.
+    pub fn from(&mut self) -> Option<String> {
+        self.top().ok()?.get("from")?.as_str().map(String::from)
+    }
+
     /// Say it no more, if it was said.
     pub fn forget(&mut self, table: &[Step], key: &str) -> Result<()> {
         self.item(table)?.as_table_like_mut().ok_or("no table")?.remove(key);
@@ -152,6 +157,22 @@ impl Document {
         }
         all.remove(n);
         Ok(())
+    }
+
+    /// A line whose ends were clicked in the wrong order: its places in the picture the other way round.
+    pub fn turn_anchor(&mut self, picture: usize, n: usize) -> Result<()> {
+        let anchor = path!["picture", picture, "anchors", n];
+        let at = self.item(&path!["picture", picture, "anchors", n, "at"])?.as_array().ok_or("at is no list")?;
+        if !at.iter().all(|v| v.is_array()) {
+            return Err(format!("anchor {n} is no line").into());
+        }
+        let plain = |v: &Value| {
+            let mut v = v.clone();
+            v.decor_mut().clear();
+            v
+        };
+        let new: Array = (0..at.len()).rev().filter_map(|i| at.get(i)).map(plain).collect();
+        self.put(&anchor, "at", Value::Array(new))
     }
 
     /// One corner or end of a line; what is on both sides of it is then joined. Nothing is left of a point, or of a line with only two ends.

@@ -124,8 +124,8 @@ pub fn bake(o: &Impure) -> Result<Baked> {
                     writeln!(t, "{name} = {now:?}")?;
                 }
             }
-            for (name, now) in [("fade", s.fade), ("turn", s.turn)] {
-                if now != 0.0 {
+            for (name, now, usual) in [("fade", s.fade, 0.0), ("size", s.size, 1.0), ("turn", s.turn, 0.0)] {
+                if now != usual {
                     writeln!(t, "{name} = {now:?}")?;
                 }
             }

@@ -12,9 +12,13 @@ The version is that of all three crates together. Before 1.0 the second number g
 - A large picture laid straight on a face no longer gets one texel too many.
 - In the editor `margin` and `patch` can be set, and *Put it in place* finds the perspective of a single flat face if it has one. *From all sides* puts a picture on from the other three as well.
 - `fold`, a projection: what lies on a face once more around one of its edges, for sides that nobody drew.
+- A fold without an `edge` goes along wherever faces meet, also within an opening and around a curve, and may be of several faces. In the library `Projection::Fold` has an optional `edge`.
+- `size` at a `[[show]]`. In the library `Show` has a new field, which whoever places models by themselves has to heed.
+- `from` at a `[[model]]`: it is one of another file. `Impure::parse_with` asks for the text of such files; `Impure::parse` stays as it was, for files without any.
 - `minus`, a filter: what is in one picture and not in another. `hides`, at a picture: sheets that cover what is behind them there. Both are for bars and gates.
 - `open`, at a face: what is empty in its main picture stays so. In the library `Source` has a new value for that, `Empty`, and `Picture`, `PictureSpec`, `FaceSpec` and `Wish` have new fields.
 - `show` and `judge` say why a picture has nothing for a face it is meant for, such as that it sees it from behind.
+- While anchors are set the editor shows in red where they fold the picture over. A line clicked the other way round than on the model is found, by `judge` as well, and can be turned round. In the library `Verdict` has a new field, `turned`.
 - `faces` may say `up` and `sheet`. There may be more than 200 pictures in a model.
 
 ## 0.1.0, format 1

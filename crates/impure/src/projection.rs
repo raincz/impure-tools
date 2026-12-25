@@ -90,8 +90,9 @@ pub enum Projection {
     /// One face only, by the places of its four corners, in the order of the face's own.
     Corners { face: String, places: [[f32; 2]; 4] },
     /// A picture that lies on the face `of` once more, folded around an edge of that onto what meets it there: beside the edge both have the
-    /// same, and further away what is further in on that face, as in a mirror.
-    Fold { of: String, edge: Edge },
+    /// same, and further away what is further in on that face, as in a mirror. `of` may name several faces, such as the pieces of a wall. Without an
+    /// `edge` it is wherever faces meet, also within an opening and along a curve.
+    Fold { of: String, edge: Option<Edge> },
 }
 
 /// Ready to be used.
@@ -145,19 +146,119 @@ enum Kind {
 
 #[derive(Debug, Clone)]
 struct Fold {
-    /// How the picture lies on the face it is folded from, and which one that is.
+    /// How the picture lies on the faces it is folded from.
     base: View,
-    face: Face,
+    seams: Vec<Seam>,
+    /// How wide the picture is: a fold turns it over.
+    wide: f32,
+}
+
+/// An edge of a face with a picture on it, where another face meets it.
+#[derive(Debug, Clone)]
+struct Seam {
+    from: Face,
     number: usize,
-    /// One end of the edge and the way along it, in space and on the texture, and there the way into the face.
+    /// The other face, and from where to where on its texture its flat piece goes.
+    onto: usize,
+    piece: [f32; 2],
+    /// Where the edge begins and the way along it, in space and on the texture; how long it is, and from where to where the two meet.
     end: Vec3,
     along: Vec3,
     on: Vec2,
     beside: Vec2,
+    long: f32,
+    meet: [f32; 2],
+    /// On the texture: square to the edge, into the face.
     inward: Vec2,
-    onto: Vec<usize>,
-    /// How wide the picture is: a fold turns it over.
-    wide: f32,
+    /// The same at its two ends, and how near to them it turns to that: along a curve there is no jump from one piece to the next.
+    ends: [(Vec2, f32); 2],
+}
+
+impl Seam {
+    fn inward(&self, t: f32) -> Vec2 {
+        let [(first, a), (last, b)] = self.ends;
+        let part = |far: f32, reach: f32| if reach > 0.0 { (far / reach).clamp(0.0, 1.0) } else { 1.0 };
+        let (begin, end) = (part(t, a), part(self.long - t, b));
+        if begin < 1.0 {
+            first.lerp(self.inward, begin).normalize_or(self.inward)
+        } else {
+            last.lerp(self.inward, end).normalize_or(self.inward)
+        }
+    }
+
+    /// How far a place is from where the two meet.
+    fn far(&self, p: Vec3) -> f32 {
+        let t = (p - self.end).dot(self.along).clamp(self.meet[0], self.meet[1]);
+        p.distance(self.end + self.along * t)
+    }
+
+    /// The place on the face it is folded from.
+    fn place(&self, p: Vec3) -> Vec2 {
+        let d = p - self.end;
+        let t = d.dot(self.along);
+        self.on + self.beside * t + self.inward(t) * (d - self.along * t).length()
+    }
+}
+
+/// Where other faces meet a flat one, at one of its sides or anywhere. `n`: its number; `not`: those that are not looked at.
+fn seams(faces: &[Face], n: usize, edge: Option<Edge>, not: &[usize]) -> Result<Vec<Seam>> {
+    let f = &faces[n];
+    if !f.is_flat() {
+        return Err(format!("{} is bent, and only what is flat can be folded from", f.name).into());
+    }
+    let near = 1e-3 * f.size.max_element();
+    let o = f.outline();
+    let k = o.len();
+    // From one corner to the next it goes round with the inside at its left, as one sees it.
+    let into = |i: usize| (o[(i + 1) % k] - o[i % k]).normalize_or_zero().perp() * -1.0;
+    let long = |i: usize| o[i % k].distance(o[(i + 1) % k]);
+    let side = |p: Vec2| match edge {
+        Some(Edge::Top) => p.y,
+        Some(Edge::Bottom) => f.size.y - p.y,
+        Some(Edge::Left) => p.x,
+        Some(Edge::Right) => f.size.x - p.x,
+        None => 0.0,
+    };
+    let edges: Vec<usize> = (0..k).filter(|&i| side(o[i]) < near && side(o[(i + 1) % k]) < near && long(i) > 0.0).collect();
+    if edges.is_empty() {
+        return Err(format!("{} has only a corner there and no edge", f.name).into());
+    }
+    let mut out = Vec::new();
+    for i in edges {
+        let (on, beside, own) = (o[i], (o[(i + 1) % k] - o[i]) / long(i), into(i));
+        let end = f.at(on);
+        let along = (f.at(o[(i + 1) % k]) - end) / long(i);
+        // A slight bend is one of a curve, and shared by both sides of it, but not further than half of the shorter one.
+        let corner = |other: usize| {
+            let there = into(other);
+            if there.dot(own) > 0.75 && there.dot(own) < 0.9999 {
+                ((there + own).normalize(), long(i).min(long(other)) / 2.0)
+            } else {
+                (own, 0.0)
+            }
+        };
+        let ends = [corner((i + k - 1) % k), corner((i + 1) % k)];
+        for (onto, g) in faces.iter().enumerate().filter(|(m, _)| !not.contains(m)) {
+            let pieces = g.pieces();
+            for (k, outline) in pieces.iter().enumerate() {
+                // Beyond the first and the last nothing else is there.
+                let begins = |k: usize| pieces[k].iter().map(|p| p.x).fold(f32::MAX, f32::min);
+                let piece = [if k > 0 { begins(k) } else { f32::MIN }, if k + 1 < pieces.len() { begins(k + 1) } else { f32::MAX }];
+                for (j, &a) in outline.iter().enumerate() {
+                    let b = outline[(j + 1) % outline.len()];
+                    let [a, b] = [a, b].map(|q| g.at(q) - end);
+                    let [s, t] = [a, b].map(|q| q.dot(along));
+                    let beside_it = |q: Vec3, t: f32| (q - along * t).length();
+                    let meet = [s.min(t).max(0.0), s.max(t).min(long(i))];
+                    if beside_it(a, s) < near && beside_it(b, t) < near && meet[1] - meet[0] > near.min(long(i).min((s - t).abs()) / 2.0) {
+                        let from = f.clone();
+                        out.push(Seam { from, number: n, onto, piece, end, along, on, beside, long: long(i), meet, inward: own, ends });
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 impl View {
@@ -241,51 +342,19 @@ impl View {
         Ok(View { kind, turn: Quat::IDENTITY, at: Vec3::ZERO, tall: 1.0 })
     }
 
-    /// For [`Projection::Fold`]: from the face `of`, on which `base` has a picture `wide` pixels wide, onto all others that meet it at that edge.
-    /// These are given back too. The picture comes out turned over, so a mirror has to be the last of its filters.
-    pub fn folded(base: &View, faces: &[Face], of: usize, edge: Edge, wide: f32) -> Result<(View, Vec<usize>)> {
-        let f = &faces[of];
-        if !f.is_flat() {
-            return Err(format!("{} is bent, and only what is flat can be folded from", f.name).into());
-        }
-        let (inward, beside) = match edge {
-            Edge::Top => (Vec2::Y, Vec2::X),
-            Edge::Bottom => (-Vec2::Y, Vec2::X),
-            Edge::Left => (Vec2::X, Vec2::Y),
-            Edge::Right => (-Vec2::X, Vec2::Y),
-        };
-        let near = 1e-3 * f.size.max_element();
-        let first = f.outline().iter().map(|p| p.dot(inward)).fold(f32::MAX, f32::min);
-        let mut ends: Vec<usize> = (0..f.corners.len()).filter(|&i| f.outline()[i].dot(inward) < first + near).collect();
-        ends.sort_by(|&a, &b| f.outline()[a].dot(beside).total_cmp(&f.outline()[b].dot(beside)));
-        let (a, b) = (ends[0], ends[ends.len() - 1]);
-        let (end, long) = (f.corners[a], f.corners[a].distance(f.corners[b]));
-        if long <= near {
-            return Err(format!("{} has only a corner there and no edge", f.name).into());
-        }
-        let along = (f.corners[b] - end) / long;
-        // Something of the edge has to be an edge of the other one as well.
-        let meets = |g: &Face| {
-            let there = g.corners.iter().map(|&c| (c - end, (c - end).dot(along))).filter(|(d, t)| (*d - along * *t).length() < near);
-            let (from, to) = there.fold((f32::MAX, f32::MIN), |(a, b), (_, t)| (a.min(t), b.max(t)));
-            to.min(long) - from.max(0.0) > near
-        };
-        let onto: Vec<usize> = (0..faces.len()).filter(|&n| n != of && faces[n].is_flat() && meets(&faces[n])).collect();
+    /// For [`Projection::Fold`]: from the faces `of`, on which `base` has a picture `wide` pixels wide, onto all others that meet them, at that
+    /// edge or anywhere. These are given back too. The picture comes out turned over, so a mirror has to be the last of its filters.
+    /// `not`: faces that are none of these others.
+    pub fn folded(base: &View, faces: &[Face], of: &[usize], edge: Option<Edge>, not: &[usize], wide: f32) -> Result<(View, Vec<usize>)> {
+        let not: Vec<usize> = of.iter().chain(not).copied().collect();
+        let seams = of.iter().map(|&n| seams(faces, n, edge, &not)).collect::<Result<Vec<_>>>()?.concat();
+        let mut onto: Vec<usize> = seams.iter().map(|s| s.onto).collect();
+        onto.sort_unstable();
+        onto.dedup();
         if onto.is_empty() {
-            return Err(format!("no other flat face meets {} at that edge", f.name).into());
+            return Err("no other face meets that one there".into());
         }
-        let fold = Fold {
-            base: base.clone(),
-            face: f.clone(),
-            number: of,
-            end,
-            along,
-            on: f.outline()[a],
-            beside,
-            inward,
-            onto: onto.clone(),
-            wide,
-        };
+        let fold = Fold { base: base.clone(), seams, wide };
         Ok((View { kind: Kind::Fold(Box::new(fold)), turn: Quat::IDENTITY, at: Vec3::ZERO, tall: 1.0 }, onto))
     }
 
@@ -326,10 +395,11 @@ impl View {
             }
             Kind::Faces(rates) => rates.get(face).map(|to| to.transform_point2(on).extend(0.0)),
             Kind::Fold(f) => {
-                let d = p - f.end;
-                let t = d.dot(f.along);
-                let from = f.on + f.beside * t + f.inward * (d - f.along * t).length();
-                let there = f.onto.contains(&face).then(|| f.base.place(f.face.at(from), f.number, from)).flatten()?;
+                // Between two edges it belongs to the nearer one.
+                let own = f.seams.iter().filter(|s| s.onto == face && s.piece[0] <= on.x && on.x < s.piece[1]);
+                let s = own.min_by(|a, b| a.far(p).total_cmp(&b.far(p)))?;
+                let from = s.place(p);
+                let there = f.base.place(s.from.at(from), s.number, from)?;
                 Some(vec3(f.wide - there.x, there.y, 0.0))
             }
             Kind::Corners { face: only, to } => {

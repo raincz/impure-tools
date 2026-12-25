@@ -857,6 +857,34 @@ fn a_judge_knows_a_face_that_is_elsewhere_and_a_fold() {
         "{all}, {{ face = \"front\", on = [0.45, 0.5], at = [50, 40] }}, {{ face = \"front\", on = [0.55, 0.5], at = [30, 40] }}"
     ));
     assert!(wrong.folded > 0.02 && wrong.anchors[1].unwrap() > 10.0, "{}", wrong.folded);
+    assert!(wrong.turned.is_empty() && right.turned.is_empty());
+}
+
+#[test]
+fn a_line_clicked_the_other_way_round_is_known_and_turned() {
+    let load = |t: &str| read(t, &Image::new(80, 80, [90, 90, 90, 255])).unwrap();
+    // Three that are level on the front, the one in the middle from right to left in the picture.
+    let line = |y: f32, at: &str| format!("{{ face = \"front\", on = [[0, {y}], [1, {y}]], at = {at} }}");
+    let all = [line(0.0, "[[8, 8], [72, 8]]"), line(0.5, "[[72, 40], [8, 40]]"), line(1.0, "[[8, 72], [72, 72]]")];
+    let text = format!("{BLOCK}{FRONT}filters = [{{ kind = \"anchors\" }}]\nanchors = [{}]\n", all.join(", "));
+    let verdict = |m: &Model| judge::pictures(m, &remap(m, None)).remove(0);
+    let v = verdict(&load(&text));
+    assert!(v.anchors.iter().all(|a| a.unwrap() < 0.01), "no distance tells it");
+    assert!(v.turned == [1] && v.folded > 0.1, "{:?} {}", v.turned, v.folded);
+    let mut d = Document::new(&text).unwrap();
+    d.turn_anchor(0, 1).unwrap();
+    let v = verdict(&load(&d.text()));
+    assert!(v.turned.is_empty() && v.folded == 0.0, "{}", d.text());
+    // If all are, the picture is wrong and not each of them.
+    d.turn_anchor(0, 0).unwrap();
+    d.turn_anchor(0, 1).unwrap();
+    d.turn_anchor(0, 2).unwrap();
+    assert!(verdict(&load(&d.text())).turned.is_empty());
+    // Seen in a few places only it is still seen.
+    let m = load(&text);
+    let hits = hits(&m.faces, &m.pictures[0].view, 80, 80, 1);
+    let few = judge::folds(&m, 0, &hits, 500);
+    assert!((few.share - judge::folds(&m, 0, &hits, usize::MAX).share).abs() < 0.05 && few.most.unwrap().1.contains(&1));
 }
 
 #[test]
@@ -1587,4 +1615,140 @@ fn a_picture_that_shows_nothing_of_its_face_says_why() {
     assert_eq!(why(away), Some(Glance::Beyond));
     let gone = "turn = -90\nprojection = { kind = \"flat\", pixels = 40, origin = [40, 70] }\nfilters = [{ kind = \"key\", color = [0, 0, 0], near = 255 }]";
     assert_eq!(why(gone), Some(Glance::Empty));
+}
+
+#[test]
+fn a_front_is_folded_around_the_edge_of_an_opening() {
+    // The wall is as large as the picture, 100 pixels to a unit; the arch is half of a circle.
+    let arch = "tall = 1\n[[part]]\nshape = { kind = \"arch\", size = [2, 2], depth = 0.2, opening = [1, 1.2], rise = 0.5 }\n\
+        [[picture]]\nfile = \"front\"\nshows = [\"front\"]\nprojection = { kind = \"flat\", pixels = 100, origin = [100, 200] }\n\
+        [[picture]]\nname = \"inside\"\nshows = [\"lining\"]\nprojection = { kind = \"fold\", of = \"front\" }\n";
+    let m = read(arch, &numbered(200, 200)).unwrap();
+    let r = remap(&m, None);
+    let (n, t) = (m.faces.iter().position(|f| f.name == "lining").unwrap(), texture(&m, &r.textures, "lining"));
+    let f = &m.faces[n];
+    assert!(t.share(|t| t.source == Source::Open) < 0.01, "{}", t.share(|t| t.source == Source::Open));
+    // No larger than it takes: around the curve the front is longer, and aslant one crosses more pixels.
+    assert!((257..620).contains(&t.w) && (20..30).contains(&t.h), "{} x {}", t.w, t.h);
+    for i in 0..t.px.len() {
+        let on = t.middle(f, i);
+        let (at, deep) = (f.at(on), on.y);
+        // Straight away from the opening: to the side at the posts, from the middle of the circle above.
+        let to = if at.y < 0.7 { glam::vec2(at.x.signum(), 0.0) } else { glam::vec2(at.x, at.y - 0.7).normalize() };
+        let there = glam::vec2(at.x, at.y) + to * deep;
+        let pixel = Vec2::new(100.0 + there.x * 100.0, 200.0 - there.y * 100.0);
+        let far = pixel.distance(Vec2::new(t.px[i].pixel[0] as f32 + 0.5, t.px[i].pixel[1] as f32 + 0.5));
+        assert!(far < 2.0, "{at}, {deep} deep: {:?} and not {pixel}", t.px[i].pixel);
+    }
+    // With no word about where, it is on all it meets.
+    let all = read(&arch.replace("shows = [\"lining\"]\n", ""), &numbered(200, 200)).unwrap();
+    let names: Vec<&str> = all.pictures[1].shows.iter().flatten().map(|&n| all.faces[n].name.as_str()).collect();
+    assert_eq!(names, ["lining", "right", "left", "top"]);
+}
+
+#[test]
+fn a_wall_in_pieces_is_folded_into_its_window() {
+    // Four pieces around a window from -0.5 to 0.5 and 0.5 to 1.5, and its inner side in one, from the lower left corner upwards and around.
+    let quad = |name: &str, [l, r]: [f32; 2], [b, t]: [f32; 2]| {
+        format!("{{ name = \"{name}\", corners = [[{l}, {b}, 0], [{r}, {b}, 0], [{r}, {t}, 0], [{l}, {t}, 0]] }}")
+    };
+    let faces = [
+        quad("below", [-1.0, 1.0], [0.0, 0.5]),
+        quad("above", [-1.0, 1.0], [1.5, 2.0]),
+        quad("left", [-1.0, -0.5], [0.5, 1.5]),
+        quad("right", [0.5, 1.0], [0.5, 1.5]),
+        "{ name = \"inside\", line = [[-0.5, 0.5, 0], [-0.5, 1.5, 0], [0.5, 1.5, 0], [0.5, 0.5, 0], [-0.5, 0.5, 0]], across = [0, 0, -0.3] }".into(),
+    ];
+    let text = format!(
+        "[[part]]\nname = \"wall\"\nshape = {{ kind = \"faces\", faces = [{}] }}\n[[part]]\nname = \"window\"\nshape = {{ kind = \"faces\", faces = [{}] }}\n\
+         [[picture]]\nfile = \"wall\"\nshows = [\"wall.*\"]\nprojection = {{ kind = \"flat\", pixels = 60, origin = [60, 120] }}\n\
+         [[picture]]\nname = \"fold\"\nprojection = {{ kind = \"fold\", of = \"wall.*\" }}\n",
+        faces[..4].join(", "),
+        faces[4]
+    );
+    let m = read(&text, &numbered(120, 120)).unwrap();
+    assert_eq!(m.pictures[1].shows.as_deref(), Some(&[4][..]), "the pieces themselves are left alone");
+    let r = remap(&m, None);
+    let (f, t) = (&m.faces[4], &r.textures[4]);
+    assert_eq!((t.w, t.h, t.share(|t| t.source == Source::Open)), (240, 18, 0.0));
+    for i in 0..t.px.len() {
+        let on = t.middle(f, i);
+        let at = f.at(on);
+        let to = [glam::vec2(-1.0, 0.0), glam::vec2(0.0, 1.0), glam::vec2(1.0, 0.0), glam::vec2(0.0, -1.0)][on.x as usize];
+        let there = (glam::vec2(at.x, at.y) + to * on.y) * 60.0;
+        let off = [60.0 + there.x, 120.0 - there.y].map(|v| v as usize);
+        assert!((0..2).all(|k| t.px[i].pixel[k].abs_diff(off[k]) <= 1), "{at}: {:?} and not {off:?}", t.px[i].pixel);
+    }
+    // One of them may have a filter of its own, but then nobody knows what holds inside.
+    let some = text
+        .replace("shows = [\"wall.*\"]\n", "shows = [\"wall.*\"]\nfilters = [{ kind = \"gamma\", value = 2, faces = [\"wall.left\"] }]\n");
+    assert!(read(&some, &numbered(120, 120)).err().unwrap().to_string().contains("only"));
+}
+
+#[test]
+fn what_is_shown_has_a_size() {
+    let text = |size: &str| {
+        format!(
+            "format = 1\n[[show]]\nmodel = \"a\"\nturn = 90\nat = [1, 0, 0]\n{size}\n[[model]]\nname = \"a\"\n[[model.part]]\nat = [0, 1, 0]\n\
+             shape = {{ kind = \"arch\", size = [1, 1], depth = 0.2, opening = [0.5, 0.8], rise = 0.25 }}\n\
+             [[model.picture]]\nfile = \"p\"\nprojection = {{ kind = \"face\" }}\n"
+        )
+    };
+    let load = |size: &str| Impure::parse(&text(size), Path::new("x.toml"), |_| Ok(numbered(20, 20)));
+    let (one, half) = (load("").unwrap(), load("size = 0.5").unwrap());
+    let baked = bake(&half).unwrap();
+    assert!(baked.text.contains("size = 0.5") && !bake(&one).unwrap().text.contains("\nsize"));
+    let again = baked.load().unwrap();
+    for o in [&half, &again] {
+        for (a, b) in one.scene().faces.iter().zip(&o.scene().faces) {
+            // From where it stands, and not from the middle of the object.
+            let at = glam::vec3(1.0, 0.0, 0.0);
+            assert!(a.corners.iter().zip(&b.corners).all(|(a, b)| ((*a - at) * 0.5 + at).distance(*b) < 1e-4), "{}", a.name);
+            for on in [glam::vec2(0.1, 0.1), glam::vec2(0.7, 0.4)] {
+                assert!(((a.at(on * a.size) - at) * 0.5 + at).distance(b.at(on * b.size)) < 1e-4, "{}", a.name);
+                assert_eq!(a.has(on * a.size, Vec2::ZERO), b.has(on * b.size, Vec2::ZERO));
+            }
+        }
+    }
+    assert!(load("size = 0").is_err() && load("size = -1").is_err());
+}
+
+#[test]
+fn a_model_may_be_from_another_file() {
+    let arch = "format = 1\ntall = 1.2\n[[model]]\nname = \"arch\"\n[[model.part]]\nshape = { kind = \"plane\", size = [1, 1], facing = \"front\" }\n\
+        [[model.picture]]\nfile = \"../art/stones.png\"\nprojection = { kind = \"face\" }\nfilters = [{ kind = \"minus\", file = \"bare.png\" }]\n\
+        [[model.picture]]\nname = \"moving\"\nframes = [\"a.png\", { file = \"b.png\", at = [1, 0] }]\nprojection = { kind = \"face\" }\n";
+    let load = |main: &str, other: &str| {
+        let mut asked = Vec::new();
+        let text =
+            |f: &Path| if f == Path::new("shapes/arch.toml") { Ok(other.to_string()) } else { Err(format!("no {}", f.display()).into()) };
+        let picture = |f: &Path| {
+            asked.push(f.to_str().unwrap().to_string());
+            Ok(numbered(12, 12))
+        };
+        Impure::parse_with(main, Path::new("door.toml"), text, picture).map(|o| (o, asked))
+    };
+    let door =
+        |from: &str| format!("format = 1\ntall = 2\n[[show]]\nmodel = \"stones\"\nturn = 90\n[[model]]\nname = \"stones\"\n{from}\n");
+    let (o, asked) = load(&door("from = \"shapes/arch.toml:arch\""), arch).unwrap();
+    assert_eq!(asked, ["art/stones.png", "shapes/bare.png", "shapes/a.png", "shapes/b.png"], "from where that file is");
+    assert_eq!((o.models[0].name.as_str(), o.models[0].tall, o.shows[0].turn), ("stones", 1.2, 90.0));
+    // The same as if it were written here, and finished it needs nobody.
+    let baked = bake(&o).unwrap();
+    assert!(!baked.text.contains("\nfrom") && baked.load().is_ok());
+    let two = [arch, "[[model]]\nname = \"other\"\n"].concat();
+    assert_eq!(load(&door("from = \"shapes/arch.toml\""), &arch.replace("tall = 1.2\n", "")).unwrap().0.models[0].tall, 1.0);
+    let wrong = |from: &str, other: &str| load(&door(from), other).err().unwrap().to_string();
+    assert!(wrong("from = \"shapes/arch.toml\"", &two).contains("several"));
+    assert!(wrong("from = \"shapes/arch.toml:roof\"", arch).contains("no model roof"));
+    assert!(wrong("from = \"arch.toml\"", arch).contains("no arch.toml"));
+    assert!(wrong("from = \"shapes/arch.toml:arch\"\ndensity = 3", arch).contains("no density here"));
+    assert!(wrong("from = \"shapes/arch.toml\"", &door("from = \"door.toml\"")).contains("another file again"));
+    assert!(
+        Impure::parse(&door("from = \"shapes/arch.toml\""), Path::new("x"), |_| Ok(numbered(2, 2)))
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("parse_with")
+    );
 }

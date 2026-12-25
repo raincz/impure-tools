@@ -6,6 +6,7 @@
 use crate::check::Check;
 use crate::filter::Chain;
 use crate::model::{Glance, Model, apart};
+use crate::raster::Hits;
 use crate::remap::{Remap, Sight, Source, each};
 use glam::{Vec2, vec2};
 
@@ -23,6 +24,8 @@ pub struct Verdict {
     pub folded: f32,
     /// The middle of what is folded, in the picture's file, and the two anchors nearest to it.
     pub fold: Option<(Vec2, Vec<usize>)>,
+    /// The lines that seem to run the other way round in the picture than on the model.
+    pub turned: Vec<usize>,
     /// How far the colours are from what the other pictures make of the same places, from 0 to 1, and how many pixels could be compared.
     pub others: (f32, usize),
 }
@@ -53,27 +56,57 @@ fn one(m: &Model, r: &Remap, sight: &Sight, n: usize) -> Verdict {
     let own = Check::new(m, r, p);
     let sum = own.sum();
     let all = (sum.compared + sum.bare + sum.missing + sum.extra).max(1) as f32;
+    let folds = folds(m, n, &own.hits, usize::MAX);
+    let others = Check::by_the_others(m, sight, n).sum();
+    Verdict {
+        picture: n,
+        anchors,
+        faces,
+        missing: sum.missing as f32 / all,
+        extra: sum.extra as f32 / all,
+        folded: folds.share,
+        fold: folds.most,
+        turned: turned(m, n),
+        others: (others.apart, others.compared),
+    }
+}
+
+/// Where the anchors fold a picture over, or squeeze it to nothing.
+#[derive(Debug, Clone, Default)]
+pub struct Folds {
+    /// In parts of what the shape covers.
+    pub share: f32,
+    /// The face, where on it, and where in the picture's file.
+    pub places: Vec<(usize, Vec2, Vec2)>,
+    /// Around where most of them are in the file, and the two anchors nearest to that.
+    pub most: Option<(Vec2, Vec<usize>)>,
+}
+
+/// `hits`: what the picture shows of the model, as large as it is. `places`: about so many of its pixels are looked at, evenly spread.
+pub fn folds(m: &Model, picture: usize, hits: &Hits, places: usize) -> Folds {
+    let p = &m.pictures[picture];
     let plain = p.filters.without_anchors();
-    let covered: Vec<(usize, Vec2)> = own
-        .hits
-        .px
-        .iter()
-        .enumerate()
-        .filter_map(|(i, h)| Some((h.as_ref()?.face, i)))
-        .map(|(f, i)| (f, vec2((i % p.image.w) as f32 + 0.5, (i / p.image.w) as f32 + 0.5)))
+    if plain.len() == p.filters.len() {
+        return Folds::default();
+    }
+    let wide = p.image.w as f32;
+    let covered: Vec<(usize, Vec2, Vec2)> = (hits.px.iter().enumerate())
+        .filter_map(|(i, h)| Some((h.as_ref()?, vec2((i % hits.w) as f32 + 0.5, (i / hits.w) as f32 + 0.5))))
+        .map(|(h, at)| (h.face, h.on, at))
         .collect();
+    let covered: Vec<_> = covered.iter().step_by(covered.len().div_ceil(places).max(1)).collect();
     let area = |c: &Chain, face: usize, at: Vec2| {
-        let back = |d: Vec2| c.back(Some(face), at + d, p.image.w as f32);
+        let back = |d: Vec2| c.back(Some(face), at + d, wide);
         (back(Vec2::X * 0.5) - back(Vec2::X * -0.5)).perp_dot(back(Vec2::Y * 0.5) - back(Vec2::Y * -0.5))
     };
-    let folds: Vec<Vec2> = covered
+    let folds: Vec<(usize, Vec2, Vec2)> = covered
         .iter()
-        .filter(|&&(f, at)| area(&p.filters, f, at) / area(&plain, f, at) < 0.02)
-        .map(|&(f, at)| p.filters.back(Some(f), at, p.image.w as f32))
+        .filter(|&&&(f, _, at)| area(&p.filters, f, at) / area(&plain, f, at) < 0.02)
+        .map(|&&(f, on, at)| (f, on, p.filters.back(Some(f), at, wide)))
         .collect();
-    // There may be several: around the one most others are near to.
-    let near = |a: Vec2| folds.iter().filter(move |b| b.distance(a) < 4.0);
-    let fold = folds.iter().max_by_key(|&&a| near(a).count()).map(|&a| {
+    // There may be several: around the one most others are near to. Of very many a few to begin from will do.
+    let near = |a: Vec2| folds.iter().map(|b| b.2).filter(move |b| b.distance(a) < 4.0);
+    let most = folds.iter().step_by(folds.len() / 1000 + 1).map(|f| f.2).max_by_key(|&a| near(a).count()).map(|a| {
         let at = near(a).sum::<Vec2>() / near(a).count() as f32;
         let far = |l: &crate::model::Anchor| {
             let piece = |i: usize| {
@@ -87,17 +120,23 @@ fn one(m: &Model, r: &Remap, sight: &Sight, n: usize) -> Verdict {
         by.sort_by(|a, b| a.0.total_cmp(&b.0));
         (at, by.into_iter().take(2).map(|l| l.1).collect())
     });
-    let others = Check::by_the_others(m, sight, n).sum();
-    Verdict {
-        picture: n,
-        anchors,
-        faces,
-        missing: sum.missing as f32 / all,
-        extra: sum.extra as f32 / all,
-        folded: folds.len() as f32 / covered.len().max(1) as f32,
-        fold,
-        others: (others.apart, others.compared),
-    }
+    Folds { share: folds.len() as f32 / covered.len().max(1) as f32, places: folds, most }
+}
+
+/// Lines that run one way on the model and the other way in the picture, as if their ends were clicked in the wrong order. How far apart they
+/// are does not tell, as only what is beside a line counts. Nothing if most of them are so: then it is the picture that is not in its place.
+pub fn turned(m: &Model, picture: usize) -> Vec<usize> {
+    let ends = m.pictures[picture].ends(&m.faces);
+    let along = |(drawn, model): &(Vec<Vec2>, Vec<Vec2>)| -> f32 {
+        drawn.windows(2).zip(model.windows(2)).map(|(d, m)| (d[1] - d[0]).normalize_or_zero().dot((m[1] - m[0]).normalize_or_zero())).sum()
+    };
+    let lines: Vec<(usize, f32)> = (ends.iter().enumerate())
+        .filter_map(|(i, e)| Some((i, e.as_ref().filter(|e| e.0.len() > 1)?)))
+        .map(|(i, e)| (i, along(e) / (e.0.len() - 1) as f32))
+        .collect();
+    // Across is neither.
+    let turned: Vec<usize> = lines.iter().filter(|l| l.1 < -0.5).map(|l| l.0).collect();
+    if lines.len() > 1 && turned.len() * 2 > lines.len() { Vec::new() } else { turned }
 }
 
 /// Pictures that show nothing of a face they are said to be for, by `shows` or `from`: the picture, the face, and what is there instead. If that

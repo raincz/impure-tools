@@ -35,5 +35,5 @@ If a true projection was found, the anchors and their filter can be taken out ag
 
 - **How well a picture agrees with itself.** `redraw` compares it with a model that was made from it. That is best where nothing was done at all.
 - **One number alone.** Few pixels apart with a wrong outline is still wrong.
-- **A fold**, which `judge` reports: two anchors close to each other pull in different ways. One of them is wrong.
+- **A fold**, which `judge` reports: two anchors close to each other pull in different ways. One of them is wrong. If it says `turned` as well, that is why: a line has its places in the other order in `at` than in `on`.
 - **Anchors on one flat face** cannot tell from which side it was drawn. `fit` leaves the angles alone then.

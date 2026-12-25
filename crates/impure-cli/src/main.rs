@@ -9,7 +9,7 @@ use impure::glam::Vec2;
 use impure::image::Image;
 use impure::look::{self, Look, shown, taken};
 use impure::model::{Glance, Model, Spec};
-use impure::object::{FORMAT, Impure, VERSION, models};
+use impure::object::{FORMAT, Impure, VERSION, beside, fetch, models, read};
 use impure::remap::{Remap, Sight, Source, lost, patch, remap, with_neighbours};
 use impure::slice::propose;
 use std::path::{Path, PathBuf};
@@ -188,7 +188,7 @@ fn run() -> Result<()> {
             let (o, mut d) = open(file)?.document()?;
             let new = d.duplicate(n, mirrored.then_some((m.pictures[n].image.w as f64, &m.faces[..])))?;
             // Only what can be loaded again is written.
-            Impure::parse(&d.text(), &o, |f| Image::load(&art.or(o.parent()).unwrap_or(Path::new("")).join(f)))?;
+            Impure::parse_with(&d.text(), &o, beside(&o), |f| Image::load(&art.or(o.parent()).unwrap_or(Path::new("")).join(f)))?;
             std::fs::write(&o, d.text())?;
             println!("{} written into {file}", load(file)?.pictures[new].name);
         }
@@ -338,6 +338,9 @@ fn judge(m: &Model) {
             println!("  anchors     none");
         }
         println!("  outline   {} drawn where there is no shape, {} shape where nothing is drawn", percent(v.missing), percent(v.extra));
+        for n in &v.turned {
+            println!("  turned    anchor {} runs the other way in the picture than on the model: turn its places in `at` round", n + 1);
+        }
         if v.folded > 0.0 {
             let by = v.fold.iter().map(|(at, by)| {
                 let by: Vec<String> = by.iter().map(|l| (l + 1).to_string()).collect();
@@ -416,13 +419,17 @@ impl Target {
 
     /// What the file says of the model.
     fn table(&self) -> Result<toml::Table> {
-        Ok(models(&toml::from_str(&std::fs::read_to_string(&self.file)?)?)?.swap_remove(self.number()?).1)
+        let all = fetch(&read(&std::fs::read_to_string(&self.file)?)?, beside(&self.file))?;
+        Ok(models(&all)?.swap_remove(self.number()?).1)
     }
 
     /// To change it, and the file it is in.
     fn document(&self) -> Result<(PathBuf, Document)> {
         let n = self.number()?;
-        let d = Document::of(&std::fs::read_to_string(&self.file)?, Some(n))?;
+        let mut d = Document::of(&std::fs::read_to_string(&self.file)?, Some(n))?;
+        if let Some(from) = d.from() {
+            return Err(format!("that model is from {from}: change it there").into());
+        }
         Ok((self.file.clone(), d))
     }
 }

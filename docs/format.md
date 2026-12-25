@@ -42,6 +42,7 @@ A picture is never tied to a face. It lands on what is before it, unless `shows`
 | `[[model]]` | |
 |---|---|
 | `name` | has to be there: a folder is called like it when it is exported |
+| `from` | it is a model of another file, and nothing else is said of it here: [below](#one-model-in-several-files) |
 | `tall` | if it is another one for this model |
 | `density` | texels to a unit, across. Left out, each face has as many as it takes, across and down, to keep every pixel of the pictures it is made of |
 | `pick` | `{ margin = 0.25, patch = 0.05, least = 0.05 }`: when one picture takes over from another. `margin`: it must be so much finer, here a quarter; 0 is always the finest, with a seam wherever that changes. `patch`: on such a part of the face at least, in one piece. `least`: where a picture has less than this part of the pixels to a unit that the finest one of the face has, it counts as not there, however fine the texture is; 0 leaves nothing out. In the editor the first two are above the textures, where several pictures show the chosen face. See [picking](design.md#picking) |
@@ -93,7 +94,7 @@ Projections:
 | `level` | the same, looking level: `from` = the side it looks from, in degrees: 0 the front, 90 the right, 180 behind; `eye`, `focal`, and `middle` = where all that goes straight away meets. That may well lie outside the picture, as sprites are cut out of a larger scene. Most things in games with a first person view are drawn like this |
 | `face` | straight onto each face it is for: the whole picture on the whole texture. `turn` turns it by quarters, against the clock; `at` has no meaning |
 | `corners` | `face` and `places` = where its four corners are, in their order. For whatever follows no law |
-| `fold` | `of` = a face, `edge` = top, right, bottom or left: what lies on that face, once more around its edge. [Below](#a-front-folded-around-its-edge) |
+| `fold` | `of` = a face or several, `edge` = top, right, bottom or left, or left out: what lies there, once more around its edge. [Below](#a-front-folded-around-its-edge) |
 
 ### Anchors
 
@@ -108,6 +109,8 @@ Projections:
 2. **To bend the picture** where it is not drawn as the shape is. The filter `anchors` brings each to where the model has it, all at once.
 
 In the editor both are one thing, the filter *anchors*: add it, or press *Anchors* above the model. The picture lies flat beside the model. Click a place in one and the same in the other; corners of the model catch the mouse. With *Lines* one clicks on, place after place, until Enter or *End the line*. A point that is there already can be clicked for the next anchor: they then share that place, and move together when it is dragged. A click on the first place closes a line. An anchor is on one face, so a line that goes on over a corner to another face becomes several. The right button takes one place away. The model shows at once what comes of it, unless the filter is off. *Put it in place* is the fit. It also tries whether the picture is no flat plane but drawn in perspective, or the other way round, and changes the `projection` if that is clearly better; points on one flat face can only tell if what is parallel on it is not so in the picture, as with a floor tile that gets narrower; *may change* has a tick for it. Taking the filter out takes its points with it.
+
+**What goes wrong** is told above the picture. Where anchors that are close to each other pull in different ways the picture is folded over: that is red, in the picture and on the model, with the two nearest anchors. A line whose ends were clicked in the other order than on the model is named, and *Turn it round* mends it. How far apart it is does not show that, as only what is beside a line counts.
 
 **What is right already** can be held where it is, so that nothing else warps it: click places on the model only, and press *Keep it as it is*. Such a guard is an anchor like any other, whose place in the picture is the one the model has there now. It also holds against stretches before and after the filter, along the whole of its line, unless these are for some `faces` only. Between guards the picture still gives way.
 
@@ -140,7 +143,7 @@ They work from the first to the last, each on what the one before made, and plac
 | `trim` | `line = [[x, y], ...]`, with as many corners as one likes, going on straight beyond its ends. What is to the right hand of who goes along it is taken away: what is right of it, if it goes up |
 | `mirror` | turned over, left and right |
 | `stretch` | see below |
-| `anchors` | only one for each picture: brings what the picture's [anchors](#anchors) tie together to the same place, and what lies between evenly with it, like a thin sheet held there. One point moves all of it, two stretch it along the way between them, three turn and shear it, more bend it. `reach`: only so many pixels around them, fading over as many again; 0 is the whole picture. Anchors that are close and pull in different ways can fold the picture over; nothing prevents that yet |
+| `anchors` | only one for each picture: brings what the picture's [anchors](#anchors) tie together to the same place, and what lies between evenly with it, like a thin sheet held there. One point moves all of it, two stretch it along the way between them, three turn and shear it, more bend it. `reach`: only so many pixels around them, fading over as many again; 0 is the whole picture. Anchors that are close and pull in different ways can fold the picture over; nothing prevents that, but the editor shows it in red and `judge` tells it |
 | `gain` | `color = [r, g, b]`: colours times this. *Match brightness* in the editor adds one that makes the picture as bright as the first one of the chosen face |
 | `gamma` | `value`: above 1 brighter in the middle, below 1 darker |
 | `gradient` | `from`, `to`: two places; `gain = [a, b]`: brightness there, changing between them; `curve`: 1 evenly, above 1 most of it near the second place, below 1 near the first |
@@ -231,7 +234,7 @@ One object that is something else from each side. What it consists of are models
 | `around` | from where to where it is seen, in degrees around the upright axis: 0 is before the front (+z), 90 on the right, 180 behind. Behind it is `[135, 225]`. If the second one is the smaller, the shorter way round is meant, so `[135, -135]` is the same. All around if left out |
 | `above` | the same for how high: 0 level, 90 straight from above. All heights if left out |
 | `fade` | so many degrees it takes to come or go, half on each side of where the range ends. Give two that follow each other the same, and they add up to a whole. 0, as if left out: at once |
-| `mirror`, `turn`, `at` | how it stands in the object: first turned over, left and right, then turned around the upright axis, then moved |
+| `size`, `mirror`, `turn`, `at` | how it stands in the object: first made so many times as large, 1 if left out, from its own origin; then turned over, left and right, then turned around the upright axis, then moved |
 
 - **Always there** is what has no angles. Those whose ranges only touch **take turns**; those whose ranges overlap are there **together**.
 - **The order** matters only where two lie in the same place: the later one is on top, like moss on a floor. Everywhere else the nearer one is seen.
@@ -250,6 +253,18 @@ One object that is something else from each side. What it consists of are models
 In the editor *Impure*, above everything else, is for what is shown from where. Beside it is each model, to be changed by itself, and + for another one. A model can be duplicated there, to give it another picture. What was drawn from one side only needs no copy for the other: *repeat*, *mirrored, on the other side*, shows the same model once more, turned over. On the command line `FILE.toml:NAME` is one of them.
 
 In the library, `object::angles` gives the angles for the way from the object to the eye, and `Show::much` how much of a model is there.
+
+### One model in several files
+
+    [[model]]
+    name = "stones"
+    from = "arch.toml:arch"
+
+The model `arch` of the file `arch.toml`, under a name of its own here. `:arch` may be left out if there is only one in that file. The path begins where this file is, and all paths within the model where its own file is, also with `--art`.
+
+It is taken as it is, with that file's `tall`: nothing can be changed or added here, only how it is shown. What that file shows from where, and its animations, stay behind. It has to be there itself, and not be from a third file. In the editor it can be looked at, and is changed in its own file. What is exported has all of it.
+
+In the library `Impure::load` finds such files by itself. If they do not lie on a disk, `Impure::parse_with` asks for their text as it does for pictures. `object::fetch` puts them in their places in a table that was read.
 
 ## `[[model.patch]]`: by hand
 
@@ -315,8 +330,17 @@ Sheets are seen from their front only. When to show something else instead is fo
 
 The side of a beam, a frame or a sill that nobody drew shows the same wood or stones as its front. The picture that lies on the face `of` is laid on once more, from that `edge` of it (`top`, `right`, `bottom` or `left`, as one sees the face from outside) onto what meets it there: right beside the edge both have the same pixels, and further away the side has those further in, as in a mirror. At whatever angle the two meet, and as large as on the front.
 
-- **It is for** all flat faces that meet that edge, or those of them in `shows`.
-- **It takes everything from the picture it is folded from**: file, frames, where it lies, filters, anchors. If several are on that face, `file` says which one. Filters of its own come after those, such as a `gain` that makes the lower side darker; their places are those of the picture as it was, not turned over.
+**Without an `edge`** it is wherever other faces meet that one, also within an opening and around a curve:
+
+    [[model.picture]]
+    name = "inside"
+    projection = { kind = "fold", of = "wall.*" }
+    shows = ["window.lining"]
+
+`of` may name several faces, such as the pieces a wall is cut into around a window. They need the same picture on them; those without it are passed over. Where a face meets several edges, each of its places belongs to the nearest. Along a curve the stones spread evenly, and at a corner of more than about 40 degrees one edge ends and the next begins.
+
+- **It is for** all faces that meet the edge, bent ones as well, or those of them in `shows`. What it is folded from has to be flat.
+- **It takes everything from the picture it is folded from**: file, frames, where it lies, filters, anchors. If several are there, `file` says which one. Filters of its own come after those, such as a `gain` that makes the lower side darker; their places are those of the picture as it was, not turned over.
 - **It is as fine as the front**, so it goes before a picture that shows the side aslant. With `weight = 0` it only fills what no other shows.
 
 ### One tile from four sides

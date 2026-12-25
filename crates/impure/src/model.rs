@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 pub struct Spec {
     #[serde(default)]
     pub name: String,
+    /// It is one of another file, and nothing else is said here: [`fetch`](crate::object::fetch) puts it in its place.
+    pub from: Option<String>,
     /// How many times as high as wide a pixel is, in the pictures and in the textures.
     #[serde(default = "one")]
     pub tall: f32,
@@ -498,10 +500,12 @@ fn folded(
     if p.filters.iter().any(|f| matches!(f.kind, crate::filter::Filter::Anchors { .. })) {
         return Err("a fold has no anchors of its own; those of the picture it is folded from hold for it as well".into());
     }
-    let [n] = named(faces, of)?[..] else { return Err(format!("folded from {of}, which are several").into()) };
+    let mut sources = named(faces, of)?;
+    let not = sources.clone();
+    let lies = |q: &Picture, n: usize| q.shows.as_ref().is_none_or(|s| s.contains(&n)) && q.sees(faces, n);
     let on = |q: &&Picture| {
         let said = p.file.as_ref().map_or(!q.off, |f| q.file.as_ref() == Some(f) || q.frames.iter().any(|x| x.file == *f));
-        said && q.file.is_some() && q.shows.as_ref().is_none_or(|s| s.contains(&n)) && q.sees(faces, n)
+        said && q.file.is_some() && sources.iter().any(|&n| lies(q, n))
     };
     let from: Vec<&Picture> = pictures.iter().filter(on).collect();
     let q = match from[..] {
@@ -516,13 +520,18 @@ fn folded(
             );
         }
     };
-    let (view, meet) = View::folded(&q.view, faces, n, *edge, q.image.w as f32)?;
+    sources.retain(|&n| lies(q, n));
+    if sources.iter().any(|&n| !q.filters.same(sources[0], n)) {
+        return Err(format!("{} has filters for some of {of} only: fold each of these by itself", q.name).into());
+    }
+    let (view, meet) =
+        View::folded(&q.view, faces, &sources, *edge, &not, q.image.w as f32).map_err(|e| format!("folded from {of}: {e}"))?;
     let onto = match &p.shows {
         Some(s) => s.iter().map(|n| named(faces, n)).collect::<Result<Vec<_>>>()?.concat(),
         None => meet.clone(),
     };
     if let Some(&far) = onto.iter().find(|k| !meet.contains(k)) {
-        return Err(format!("{} does not meet {of} at that edge, or is bent", faces[far].name).into());
+        return Err(format!("{} does not meet {of} there", faces[far].name).into());
     }
     let mut more = Chain::new(&p.filters, |n| named(faces, n))?;
     more.read([q.image.w, q.image.h], picture)?;
@@ -532,7 +541,7 @@ fn folded(
         image: q.image.clone(),
         frames: q.frames.clone(),
         view,
-        filters: q.filters.folded(n, more),
+        filters: q.filters.folded(sources[0], more),
         piece: p.piece || q.piece,
         shows: Some(onto),
         weight: p.weight,
@@ -592,6 +601,9 @@ impl Model {
     pub fn new(spec: Spec, mut picture: impl FnMut(&Path) -> Result<Image>) -> Result<Model> {
         let positive = |v: f32, what: &str| if v > 0.0 && v.is_finite() { Ok(()) } else { Err(format!("{what} must be more than 0")) };
         positive(spec.tall, "tall")?;
+        if let Some(from) = &spec.from {
+            return Err(format!("it is from {from}, which has to be fetched first").into());
+        }
         if spec.resolved {
             finished(&spec)?;
         }
