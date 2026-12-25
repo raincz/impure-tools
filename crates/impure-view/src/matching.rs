@@ -64,7 +64,7 @@ pub fn show(ui: &mut Ui, s: &mut State, kind: &str) {
         },
     );
     if points {
-        let enter = !ui.ctx().text_edit_focused() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let enter = !s.closing && !ui.ctx().text_edit_focused() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         tie(s, enter);
     }
 }

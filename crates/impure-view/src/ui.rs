@@ -14,12 +14,16 @@ const WARNING: Color32 = Color32::from_rgb(255, 170, 60);
 
 pub fn show(ui: &mut Ui, s: &mut State) {
     s.pointed = s.pointing.take();
-    keys(ui.ctx(), s);
+    // While something is asked, keys are for the answer.
+    if !s.closing {
+        keys(ui.ctx(), s);
+    }
     if !ui.input(|i| i.pointer.any_down()) {
         s.done();
     }
     egui::Panel::top("top").show(ui, |ui| top(ui, s));
     egui::Panel::bottom("bottom").exact_size(24.0).show(ui, |ui| bottom(ui, s));
+    closing(ui.ctx(), s);
     if s.whole {
         wiring::show(ui, s);
         return;
@@ -50,6 +54,48 @@ pub fn show(ui: &mut Ui, s: &mut State) {
     adding::show(ui.ctx(), s);
     if s.pointed != s.pointing {
         ui.ctx().request_repaint();
+    }
+}
+
+/// What to do about changes that are not saved, before the window closes.
+fn closing(ctx: &egui::Context, s: &mut State) {
+    if !s.closing {
+        return;
+    }
+    let answer = egui::Modal::new(egui::Id::unique("closing")).show(ctx, |ui| {
+        ui.set_width(380.0);
+        ui.heading("Save the changes?");
+        ui.add_space(6.0);
+        let name = s.file.file_name().unwrap_or_default().to_string_lossy();
+        ui.label(if s.new {
+            format!("{name} is new and was never saved.")
+        } else {
+            format!("There are changes to {name} that are not saved.")
+        });
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            if ui.button("Save and close").clicked() {
+                s.save(false);
+                // If that did not work, one should see why.
+                s.closing = false;
+                if !s.changed() {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+            if ui.button("Close without saving").clicked() {
+                (s.closing, s.discard) = (false, true);
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Cancel").on_hover_text("Go on (Esc)").clicked() {
+                    s.closing = false;
+                }
+            });
+        });
+    });
+    // Esc, or a click beside it.
+    if answer.should_close() {
+        s.closing = false;
     }
 }
 
@@ -133,26 +179,6 @@ fn top(ui: &mut Ui, s: &mut State) {
             }
             if ui.button("Take the file, forget mine").clicked() {
                 s.take_file();
-            }
-        });
-    }
-    if s.closing {
-        ui.horizontal(|ui| {
-            ui.colored_label(WARNING, "There are changes that are not saved.");
-            if ui.button("Save and close").clicked() {
-                s.save(false);
-                // If that did not work, one should see why.
-                s.closing = false;
-                if !s.changed() {
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-                }
-            }
-            if ui.button("Close without saving").clicked() {
-                s.take_file();
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-            }
-            if ui.button("Go on").clicked() {
-                s.closing = false;
             }
         });
     }

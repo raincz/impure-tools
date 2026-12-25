@@ -409,7 +409,16 @@ pub fn picture(ui: &mut Ui, s: &mut State) {
                     {
                         s.done();
                         s.edit("swap", |d| d.swap_filters(k, first));
-                        s.filter = Some(to);
+                        // The one that is open stays open, wherever it is now. None is opened by this.
+                        s.filter = s.filter.map(|f| {
+                            if f == i {
+                                to
+                            } else if f == to {
+                                i
+                            } else {
+                                f
+                            }
+                        });
                     }
                 }
             });

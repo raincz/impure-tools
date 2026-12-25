@@ -184,6 +184,7 @@ fn one(ui: &mut Ui, s: &mut State, n: usize, a: &Show, count: usize, from: [f32;
     let frame = egui::Frame::group(ui.style()).stroke(Stroke::new(1.0, if s.show == n { color_of(n) } else { Color32::from_gray(60) }));
     let mut new = a.clone();
     let mut change: Option<(&str, Edit)> = None;
+    let mut goes = None;
     let r = frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
@@ -203,9 +204,10 @@ fn one(ui: &mut Ui, s: &mut State, n: usize, a: &Show, count: usize, from: [f32;
                 if ui.small_button("x").on_hover_text("Show it here no more; the model stays").clicked() {
                     change = Some(("remove show", Box::new(move |d| d.remove_show(n))));
                 }
-                for (name, first, can) in [("down", n, n + 1 < count), ("up", n.wrapping_sub(1), n > 0)] {
+                for (name, first, to, can) in [("down", n, n + 1, n + 1 < count), ("up", n.wrapping_sub(1), n.wrapping_sub(1), n > 0)] {
                     if ui.add_enabled(can, egui::Button::new(name).small()).clicked() {
                         change = Some(("swap shows", Box::new(move |d| d.swap_shows(first))));
+                        goes = Some(to);
                     }
                 }
                 ui.menu_button("repeat", |ui| {
@@ -290,6 +292,10 @@ fn one(ui: &mut Ui, s: &mut State, n: usize, a: &Show, count: usize, from: [f32;
     let pressed = ui.input(|i| i.pointer.primary_pressed()) && r.response.contains_pointer();
     if pressed {
         s.show = n;
+    }
+    // It stays chosen where it goes.
+    if let Some(to) = goes {
+        s.show = to;
     }
     if let Some((what, change)) = change {
         s.edit_whole(&format!("{what} {n}"), change);

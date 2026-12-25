@@ -18,12 +18,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const USAGE: &str = "\
-usage: impure-view MODEL.toml [--size WxH] [--art FOLDER] [--shot OUT.png [--click X,Y | --drag X,Y,X,Y]... [--point X,Y]]
+usage: impure-view MODEL.toml [--size WxH] [--art FOLDER] [--shot OUT.png [--click X,Y | --drag X,Y,X,Y | --close]... [--point X,Y]]
 
 If there is no such file yet, a new model begins.
 
 --art: only for a model whose pictures were moved: where its paths begin, instead of where it is itself
---shot: write what the window shows to a file and end; --click and --drag: after these, in their order; --point: with the mouse there";
+--shot: write what the window shows to a file and end; --click, --drag and --close,
+as if one closed the window: after these, in their order; --point: with the mouse there";
 
 type Shot = Arc<Mutex<Option<Arc<egui::ColorImage>>>>;
 
@@ -32,11 +33,18 @@ const SETTLED: usize = 12;
 /// And so many for one click or drag of a script.
 const STEPS: usize = 8;
 
+/// One thing a script does.
+enum Act {
+    /// From here to there with the button down; a click if that is the same.
+    Drag([egui::Pos2; 2]),
+    Close,
+}
+
 struct App {
     state: State,
     shot: Option<PathBuf>,
     /// Still to come, one after the other.
-    clicks: Vec<[egui::Pos2; 2]>,
+    clicks: Vec<Act>,
     point: Option<egui::Pos2>,
     frames: usize,
     taken: Shot,
@@ -51,7 +59,13 @@ impl eframe::App for App {
         if self.shot.is_none() || self.frames < SETTLED {
             return;
         }
-        if let Some(&[from, to]) = self.clicks.get(turn / STEPS) {
+        if let Some(Act::Close) = self.clicks.get(turn / STEPS) {
+            if turn.is_multiple_of(STEPS)
+                && let Some(v) = input.viewports.get_mut(&input.viewport_id)
+            {
+                v.events.push(egui::ViewportEvent::Close);
+            }
+        } else if let Some(&Act::Drag([from, to])) = self.clicks.get(turn / STEPS) {
             // There, down, on the way in some steps, and up.
             let step = turn % STEPS;
             let at = from.lerp(to, (step.saturating_sub(1) as f32 / (STEPS - 3) as f32).min(1.0));
@@ -72,9 +86,8 @@ impl eframe::App for App {
         self.state.look_for_changes();
         ui::show(ui, &mut self.state);
         let ctx = ui.ctx().clone();
-        if self.shot.is_none() && ctx.input(|i| i.viewport().close_requested()) && self.state.changed() {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.state.may_close() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.state.closing = true;
         }
         ctx.request_repaint_after(Duration::from_millis(500));
         let Some(file) = &self.shot else { return };
@@ -93,6 +106,7 @@ impl eframe::App for App {
             if let Err(e) = (impure::image::Image { w: image.resolution()[0], h: image.resolution()[1], px }).save(file) {
                 eprintln!("{e}");
             }
+            self.state.discard = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
@@ -122,11 +136,12 @@ fn run() -> impure::Result<()> {
             "--art" => art = Some(PathBuf::from(next()?)),
             "--shot" => shot = Some(PathBuf::from(next()?)),
             "--point" => point = Some(two(&next()?, ',').ok_or("--point needs X,Y")?.into()),
-            "--click" => clicks.push([two(&next()?, ',').ok_or("--click needs X,Y")?.into(); 2]),
+            "--click" => clicks.push(Act::Drag([two(&next()?, ',').ok_or("--click needs X,Y")?.into(); 2])),
+            "--close" => clicks.push(Act::Close),
             "--drag" => {
                 let four: Vec<f32> = next()?.split(',').map(str::parse).collect::<Result<_, _>>()?;
                 let [a, b, c, d] = four[..] else { return Err("--drag needs X,Y,X,Y".into()) };
-                clicks.push([[a, b].into(), [c, d].into()]);
+                clicks.push(Act::Drag([[a, b].into(), [c, d].into()]));
             }
             "--size" => size = two(&next()?, 'x').ok_or("--size needs WxH")?,
             "--version" => {

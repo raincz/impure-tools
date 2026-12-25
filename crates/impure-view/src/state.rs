@@ -168,6 +168,8 @@ pub struct State {
     pub conflict: bool,
     /// Wants to close, but there are changes.
     pub closing: bool,
+    /// It may close, whatever is not saved.
+    pub discard: bool,
     /// Why the model as it is now cannot be shown. What was there before stays.
     pub error: Option<String>,
     /// Something to say once.
@@ -237,6 +239,7 @@ impl State {
             editing: None,
             conflict: false,
             closing: false,
+            discard: false,
             error: None,
             note: None,
             version: 0,
@@ -583,6 +586,12 @@ impl State {
         }
     }
 
+    /// Whether the window may be closed now. If not, it is asked what to do about the changes.
+    pub fn may_close(&mut self) -> bool {
+        self.closing = self.changed() && !self.discard;
+        !self.closing
+    }
+
     /// Forget what was changed here.
     pub fn take_file(&mut self) {
         self.read();
@@ -766,6 +775,19 @@ mod tests {
         std::fs::write(&s.file, "# theirs").unwrap();
         s.save(false);
         assert!(s.conflict && std::fs::read_to_string(&s.file).unwrap() == "# theirs");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_new_model_one_does_not_want_can_be_left_without_a_trace() {
+        let dir = std::env::temp_dir().join(format!("impure-leave-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = State::new(dir.join("new.toml"), None);
+        assert!(s.may_close(), "nothing was done yet");
+        s.edit("shape", |d| d.add_part("shape = { kind = \"block\", size = [1, 1, 1] }\n").map(|_| ()));
+        assert!(!s.may_close() && s.closing);
+        s.discard = true;
+        assert!(s.may_close() && !s.closing && s.error.is_none() && !s.file.exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
