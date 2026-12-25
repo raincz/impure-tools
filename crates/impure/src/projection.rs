@@ -36,6 +36,19 @@ pub enum Projection {
         #[serde(default)]
         from: From,
     },
+    /// The picture as a flat plane that floats beside the model, and its pixels go from there square to it, all the same way, onto whatever they
+    /// meet first. `at`: where the middle of the picture is. `turn`, in degrees: around the upright axis, 0 is before the front and 90 on the
+    /// right; `tilt`: raised, 90 is straight above; `roll`: turned in itself, against the clock. What is behind the plane gets nothing.
+    Plane {
+        at: [f32; 3],
+        #[serde(default)]
+        turn: f32,
+        #[serde(default)]
+        tilt: f32,
+        #[serde(default)]
+        roll: f32,
+        pixels: f32,
+    },
     /// Things are drawn in these sizes, in pixels to a unit, 0, 1, 2... units away; `z` = 0 is where the first one holds. Beyond the last
     /// one, or with only one, each is smaller than the one before by `factor`. Such pictures have a horizon but no place for the eye.
     Steps {
@@ -80,6 +93,12 @@ enum Kind {
         between: Between,
         middle: Vec2,
         eye: f32,
+    },
+    Plane {
+        at: Vec3,
+        axes: [Vec3; 3],
+        pixels: f32,
+        middle: Vec2,
     },
     Linear {
         origin: Vec2,
@@ -132,6 +151,7 @@ impl View {
                 let axes = Mat3::from_cols(right, ahead.cross(right), ahead).transpose();
                 Kind::Camera { eye, axes, focal: positive(*focal, "focal")?, middle: (*middle).into() }
             }
+            Projection::Plane { .. } => return Err("needs to know how large the picture is".into()),
             Projection::Face {} => return Err("needs to know the faces".into()),
             Projection::Corners { face, places } => {
                 let (n, corners) = corners(face).ok_or_else(|| format!("there is no face {face}"))?;
@@ -143,6 +163,16 @@ impl View {
                 Kind::Corners { face: n, to }
             }
         };
+        Ok(View { kind, turn: Quat::from_rotation_y(turn.to_radians()), at: at.into(), tall })
+    }
+
+    /// For [`Projection::Plane`], and a picture of this size.
+    pub fn on_plane(p: &Projection, turn: f32, at: [f32; 3], tall: f32, w: usize, h: usize) -> Result<View> {
+        let &Projection::Plane { at: middle, turn: around, tilt, roll, pixels } = p else { return Err("this is no plane".into()) };
+        if !(pixels > 0.0 && pixels.is_finite()) {
+            return Err("pixels must be more than 0".into());
+        }
+        let kind = Kind::Plane { at: middle.into(), axes: axes(around, tilt, roll), pixels, middle: Vec2::new(w as f32, h as f32) / 2.0 };
         Ok(View { kind, turn: Quat::from_rotation_y(turn.to_radians()), at: at.into(), tall })
     }
 
@@ -190,6 +220,11 @@ impl View {
                     .then(|| vec3(middle.x + p.x * size, middle.y + (eye - p.y) * size / tall, away))
             }
             Kind::Linear { origin, x, y } => Some(vec3(origin.x + p.dot(*x), origin.y + p.dot(*y), p.dot(x.cross(*y)))),
+            &Kind::Plane { at, axes: [right, up, back], pixels, middle } => {
+                let d = p - at;
+                let away = -d.dot(back);
+                (away >= 0.0).then(|| vec3(middle.x + d.dot(right) * pixels, middle.y - d.dot(up) * pixels / tall, away))
+            }
             Kind::Camera { eye, axes, focal, middle } => {
                 let v = *axes * (p - eye);
                 (v.z > 1e-3).then(|| vec3(middle.x + v.x / v.z * focal, middle.y + v.y / v.z * focal / tall, v.z))
@@ -201,6 +236,15 @@ impl View {
             }
         }
     }
+}
+
+/// To the right in the picture, up in it, and from the model back to who looks, for a plane that is turned like this.
+pub fn axes(turn: f32, tilt: f32, roll: f32) -> [Vec3; 3] {
+    let [turn, tilt, roll] = [turn, tilt, roll].map(f32::to_radians);
+    let back = vec3(turn.sin() * tilt.cos(), tilt.sin(), turn.cos() * tilt.cos());
+    let right = vec3(turn.cos(), 0.0, -turn.sin());
+    let up = back.cross(right);
+    [right * roll.cos() + up * roll.sin(), up * roll.cos() - right * roll.sin(), back]
 }
 
 /// The map from the corners (0 0), (1 0), (1 1), (0 1) to these four places, straight lines staying straight.

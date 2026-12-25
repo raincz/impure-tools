@@ -38,6 +38,7 @@ Every picture goes in, not only the ones that look best. One that ends up contri
 
 The library needs only two things of a projection: the place of a point in the picture, and which of two points at the same place is in front. Density and whether a face is seen from outside follow from the places. Built:
 
+- **Plane**: the picture floats beside the model, turned as one likes, and its pixels go straight from it onto whatever they meet. The simplest to understand, and the first to try.
 - **Flat**: a front view, one pixel to a texel.
 - **Steps**: each step further away everything is smaller, by one factor or by a list of sizes. Common in dungeon crawlers and not a true perspective; formula in [shapes.md](shapes.md#floors).
 - **Isometric**: the same linear map everywhere.

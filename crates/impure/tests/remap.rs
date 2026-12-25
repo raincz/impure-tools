@@ -348,6 +348,7 @@ fn a_mirrored_copy_shows_the_mirror_image_on_the_other_side() {
     let projections = [
         r#"{ kind = "steps", sizes = [100, 65, 43], middle = [120, 60], eye = 1.8 }"#,
         r#"{ kind = "flat", pixels = 64, origin = [90, 150] }"#,
+        r#"{ kind = "plane", at = [0.4, 1.3, 2], turn = 25, tilt = 30, roll = 10, pixels = 60 }"#,
         r#"{ kind = "linear", origin = [90, 150], x = [64, 32], y = [3, -80], z = [-60, 30] }"#,
         r#"{ kind = "camera", eye = [2.5, 2.0, 2.5], to = [0.1, 0.5, 0], focal = 300, middle = [90, 100] }"#,
     ];
@@ -678,4 +679,29 @@ fn what_is_linked_is_brought_together() {
     let both = Model::new(toml::from_str(&d.text()).unwrap(), |_| Ok(image.clone())).unwrap();
     let back = |k: usize, x: f32| both.pictures[k].back(0, both.pictures[k].place(&both.faces, 0, Vec2::new(x, 0.5)).unwrap().truncate());
     assert!(back(0, 0.3).distance(back(1, 0.7)) < 0.05, "{} {}", back(0, 0.3), back(1, 0.7));
+}
+
+#[test]
+fn a_floating_plane_draws_on_whatever_is_before_it() {
+    let look =
+        |plane: &str| format!("{BLOCK}[[picture]]\nfile = \"p-200x200\"\nprojection = {{ kind = \"plane\", pixels = 100, {plane} }}\n");
+    let seen = |plane: &str| -> Vec<String> {
+        let m = model(&look(plane), None);
+        let r = remap(&m, None);
+        let there = m.faces.iter().zip(&r.textures).filter(|(_, t)| t.share(|t| t.source != Source::Open) > 0.9);
+        there.map(|(f, _)| f.name.clone()).inspect(|f| assert!(right(&m, &r.textures, f) > 0.85, "{plane}, {f}")).collect()
+    };
+    assert_eq!(seen("at = [0, 0.5, 2]"), ["front"]);
+    assert_eq!(seen("at = [2, 0.5, 0], turn = 90"), ["right"]);
+    assert_eq!(seen("at = [0, 3, 0], tilt = 90"), ["top"]);
+    assert_eq!(seen("at = [0, -2, 0], tilt = -90"), ["bottom"]);
+    // Aslant it falls on three at once, and nobody had to say on which.
+    assert_eq!(seen("at = [1.2, 1.7, 1.6], turn = 37, tilt = 32, roll = 15"), ["front", "right", "top"]);
+    // One that stands within the block leaves out what is behind it.
+    assert_eq!(seen("at = [0, 0.5, 0]"), [""; 0]);
+
+    // Its middle is where it says, and right in the picture is right for who stands there.
+    let m = model(&look("at = [2, 0.5, 0], turn = 90"), None);
+    let at = |face: usize, on: [f32; 2]| m.pictures[0].place(&m.faces, face, on.into()).unwrap().truncate();
+    assert!(at(1, [0.5, 0.5]).distance(Vec2::new(100.0, 100.0)) < 1e-3 && at(1, [1.0, 0.0]).distance(Vec2::new(150.0, 50.0)) < 1e-3);
 }

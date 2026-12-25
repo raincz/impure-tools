@@ -1,9 +1,9 @@
 //! The three views, and what is around them.
 
-use crate::adding;
 use crate::knobs;
 use crate::paint::{self, color_of};
 use crate::state::{Colors, Drag, Large, Side, State};
+use crate::{adding, floating};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
 use impure::align::drag;
 use impure::edit::Document;
@@ -35,7 +35,11 @@ pub fn show(ui: &mut Ui, s: &mut State) {
         _ if s.loaded.is_none() => begin(ui, s),
         Large::Face => face(ui, s),
         Large::Match => crate::matching::show(ui, s),
-        Large::Model => drop(model(ui, s)),
+        Large::Model => {
+            floating::tools(ui, s);
+            let shown = model(ui, s);
+            floating::show(ui, s, shown);
+        }
     });
     adding::show(ui.ctx(), s);
     if s.pointed != s.pointing {

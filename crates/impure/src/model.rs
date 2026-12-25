@@ -309,6 +309,7 @@ pub(crate) fn view_of(p: &PictureSpec, faces: &[Face], tall: f32, [w, h]: [usize
     };
     match p.projection {
         Projection::Face {} => View::on_faces(faces, w, h, p.turn),
+        Projection::Plane { .. } => View::on_plane(&p.projection, p.turn, p.at, tall, w, h),
         _ => View::new(&p.projection, p.turn, p.at, tall, corners),
     }
 }

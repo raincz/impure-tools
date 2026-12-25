@@ -4,7 +4,11 @@ One TOML file says everything about a model: its shape, its pictures, how each w
 
 Not settled yet; it will change as more is built with it.
 
-A new model: give the viewer the name of a file that does not exist yet, and choose a shape. *Add picture* takes one from the folder of the pictures, or drop a file on the window; it begins about where the chosen face is. Its place is then for links, or for the numbers under *Settings*. More shapes are under *Shape*. A picture is taken out again with the x beside it, and its file stays. Nothing is written before it is saved.
+A new model: give the viewer the name of a file that does not exist yet, and choose a shape. *Add picture* takes one from the folder of the pictures, or drop a file on the window; it then floats beside the model, before the side you look at, and is drawn from there onto all it meets. More shapes are under *Shape*. A picture is taken out again with the x beside it, and its file stays. Nothing is written before it is saved.
+
+**Moving a picture.** *Model* shows the chosen picture floating, with thin lines from it to where its pixels land. Yellow slides it, orange pushes it nearer or pulls it away, green turns it around the model and tilts it, blue turns it in itself, pink makes it larger. Right angles and halves of them catch. Above the model are buttons for the six sides, and to put it where you look from. A picture that is projected in another way can be made to float with *Let it float*. This is the way for art without perspective; where a game draws in perspective, one of the other projections fits better, found by [links](#links).
+
+A picture is never tied to a face. It lands on what is before it, unless `shows` says which faces it may be on.
 
 **Space**: x to the right, y up, z towards who looks at the front. A unit is what you like, such as a square of the game's map.
 **Pictures**: places are in pixels from the upper left corner. PNG files, looked for in the folder given with `--art`, or else beside the model.
@@ -53,6 +57,7 @@ Projections:
 
 | `kind` | |
 |---|---|
+| `plane` | the picture floats beside the model as a flat plane, and its pixels go from there square to it onto whatever they meet first, on as many faces as that is. `at` = where its middle is, `pixels` to a unit; in degrees `turn` = around the upright axis (0 before the front, 90 on the right), `tilt` = raised (90 straight above), `roll` = turned in itself. What is behind the plane gets nothing, so one that stands within a model leaves out what is before it |
 | `flat` | `pixels` to a unit, `origin` = place of the model's origin, `from` = front, above or below |
 | `steps` | `sizes` = pixels to a unit, 0, 1, 2... units away, with `factor` for what comes after them; `middle` = vanishing point, `eye` = height of the horizon. z = 0 is where the first size holds. `between` = geometric (by the same factor all the way) or perspective; art may well shrink by a factor from step to step and still be drawn in true perspective within one. For dungeon crawlers |
 | `linear` | place = `origin` + x * `x` + y * `y` + z * `z`. For isometric art |

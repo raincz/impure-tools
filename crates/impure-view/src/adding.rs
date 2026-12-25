@@ -1,5 +1,6 @@
 //! Choosing a picture for the model, and where it begins: near enough to be seen, for links and a fit to put it right.
 
+use crate::floating::{Plane, side_of};
 use crate::state::{Large, Loaded, Orbit, State};
 use eframe::egui::{self, Color32, ColorImage, RichText, TextureHandle, TextureOptions, vec2};
 use impure::glam::{Quat, Vec2, Vec3};
@@ -12,7 +13,8 @@ use std::path::{Path, PathBuf};
 pub enum Drawn {
     /// Like the picture that was chosen before.
     Alike,
-    Flat,
+    /// Floating beside the model.
+    Plane,
     Steps,
     Camera,
     Isometric,
@@ -21,8 +23,12 @@ pub enum Drawn {
 }
 
 const KINDS: [(Drawn, &str, &str); 6] = [
+    (
+        Drawn::Plane,
+        "Floating plane",
+        "It floats beside the model, and its pixels go straight from there onto whatever they meet. Move and turn it as you like",
+    ),
     (Drawn::Alike, "Like the chosen one", "The same law of perspective, from the same place"),
-    (Drawn::Flat, "Straight on", "Without perspective, as the chosen face is seen from before it"),
     (Drawn::Steps, "In steps", "As in dungeon crawlers: things are smaller by a fixed amount with each step away"),
     (Drawn::Camera, "Perspective", "A true one, for now from where the model is seen now"),
     (Drawn::Isometric, "Isometric", "Aslant from above, and nothing gets smaller"),
@@ -40,7 +46,7 @@ pub struct Adding {
 
 impl Default for Adding {
     fn default() -> Adding {
-        Adding { files: None, search: String::new(), chosen: None, drawn: Drawn::Alike, small: HashMap::new() }
+        Adding { files: None, search: String::new(), chosen: None, drawn: Drawn::Plane, small: HashMap::new() }
     }
 }
 
@@ -66,7 +72,7 @@ fn look(dir: &Path, from: &Path, deep: usize, out: &mut Vec<PathBuf>) {
 }
 
 /// Left, top, right and bottom of what is on it.
-fn content(i: &Image) -> [usize; 4] {
+pub fn content(i: &Image) -> [usize; 4] {
     let there = || (0..i.px.len()).filter(|&k| i.px[k][3] > 0).map(|k| (k % i.w, k / i.w));
     let ends = |v: fn((usize, usize)) -> usize| Some((there().map(v).min()?, there().map(v).max()? + 1));
     match (ends(|p| p.0), ends(|p| p.1)) {
@@ -95,7 +101,7 @@ pub fn show(ctx: &egui::Context, s: &mut State) {
     let Some(l) = &s.loaded else { return };
     let some = !l.model.pictures.is_empty();
     if !some && a.drawn == Drawn::Alike {
-        a.drawn = Drawn::Flat;
+        a.drawn = Drawn::Plane;
     }
     let face = l.model.faces[s.face].name.clone();
     let (mut open, mut add) = (true, false);
@@ -140,7 +146,7 @@ pub fn show(ctx: &egui::Context, s: &mut State) {
                 None => RichText::new("Choose a picture").weak(),
             });
             ui.horizontal_wrapped(|ui| {
-                ui.weak("drawn");
+                ui.weak("put it on by");
                 for (kind, name, what) in KINDS {
                     ui.add_enabled_ui(some || kind != Drawn::Alike, |ui| ui.selectable_value(&mut a.drawn, kind, name).on_hover_text(what));
                 }
@@ -224,13 +230,17 @@ pub fn put(s: &mut State, file: &Path, image: &Image, drawn: Drawn) {
     s.edit("add picture", |d| d.add_picture(&format!("{said}file = {path:?}\n{how}")).map(|_| ()));
     if s.loaded.as_ref().is_some_and(|l| l.model.pictures.len() > last) {
         (s.picture, s.filter) = (last, None);
-        s.large = if drawn == Drawn::Face { s.large } else { Large::Match };
+        s.large = if matches!(drawn, Drawn::Face | Drawn::Plane) { Large::Model } else { Large::Match };
+        s.float = true;
+        if drawn == Drawn::Plane {
+            crate::floating::step_back(s);
+        }
     }
 }
 
 /// Turn, place and projection so that the chosen face lies about where there is something in the picture, and as large.
 fn begin(l: &Loaded, face: usize, orbit: &Orbit, image: &Image, drawn: Drawn) -> String {
-    let (f, tall) = (&l.model.faces[face], l.model.tall);
+    let f = &l.model.faces[face];
     let [left, top, right, bottom] = content(image).map(|v| v as f32);
     let (wide, middle) = (right - left, Vec2::new((left + right) / 2.0, (top + bottom) / 2.0));
     let n = f.normal();
@@ -243,16 +253,10 @@ fn begin(l: &Loaded, face: usize, orbit: &Orbit, image: &Image, drawn: Drawn) ->
     let (whole, heart) = (least.distance(most).max(1e-3), (least + most) / 2.0);
     let r = |v: f32| (v * 1e3).round() / 1e3 + 0.0;
     match drawn {
-        Drawn::Flat | Drawn::Alike => {
-            let (from, up) = if n.y > 0.7 {
-                (", from = \"above\"", -center.z)
-            } else if n.y < -0.7 {
-                (", from = \"below\"", center.z)
-            } else {
-                ("", center.y)
-            };
-            let origin = [r(middle.x - center.x * pixels), r(middle.y + up * pixels / tall)];
-            format!("turn = {turn}\nprojection = {{ kind = \"flat\", pixels = {}, origin = {origin:?}{from} }}\n", r(pixels))
+        Drawn::Plane | Drawn::Alike => {
+            let [turn, tilt] = side_of(orbit.yaw, orbit.pitch);
+            let plane = Plane::before(&l.model, turn, tilt, content(image), [image.w, image.h]);
+            format!("projection = {}\n", plane.text())
         }
         Drawn::Steps => format!(
             "turn = {turn}\nat = {:?}\nprojection = {{ kind = \"steps\", sizes = [{}, {}], between = \"perspective\", middle = {:?}, eye = {} }}\n",
@@ -303,7 +307,7 @@ mod tests {
         let mut found = Vec::new();
         look(&s.art(), &s.art(), DEEP, &mut found);
         assert_eq!(found, [PathBuf::from("more/thing.png")]);
-        for (k, (drawn, ..)) in KINDS.into_iter().filter(|k| k.0 != Drawn::Alike).chain([KINDS[0]]).enumerate() {
+        for (k, (drawn, ..)) in KINDS.into_iter().filter(|k| k.0 != Drawn::Alike).chain([KINDS[1]]).enumerate() {
             put(&mut s, &found[0], &image, drawn);
             let l = s.loaded.as_ref().unwrap();
             assert!(s.error.is_none() && s.picture == k && l.model.pictures.len() == k + 1, "{drawn:?} {:?} {:?}", s.error, s.note);
@@ -334,32 +338,6 @@ mod tests {
         assert!(!s.new && !s.changed());
         let again = State::new(file, Some(dir.join("art")));
         assert_eq!(again.loaded.unwrap().model.pictures.len(), KINDS.len());
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn a_picture_straight_on_lies_right_on_every_side() {
-        let dir = std::env::temp_dir().join(format!("impure-side-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let image = Image::from_fn(40, 20, |x, y| [x as u8 * 6, y as u8 * 12, 100, 255]);
-        image.save(&dir.join("a.png")).unwrap();
-        let mut s = State::new(dir.join("new.toml"), None);
-        s.edit("shape", |d| d.add_part("at = [3, 1, -2]\nshape = { kind = \"block\", size = [2, 1, 2] }\n").map(|_| ()));
-        for face in 0..6 {
-            s.face = face;
-            put(&mut s, Path::new("a.png"), &image, Drawn::Flat);
-            let l = s.loaded.as_ref().unwrap();
-            let (f, p) = (&l.model.faces[face], &l.model.pictures[face]);
-            let at = |on: Vec2| p.place(&l.model.faces, face, on * f.size).unwrap().truncate();
-            assert!(
-                at(Vec2::ZERO).x.abs() < 0.1 && (at(Vec2::ONE).x - 40.0).abs() < 0.1,
-                "{}: {} {}",
-                f.name,
-                at(Vec2::ZERO),
-                at(Vec2::ONE)
-            );
-            assert!((at(Vec2::splat(0.5)).y - 10.0).abs() < 0.1 && at(Vec2::ONE).y > at(Vec2::ZERO).y, "{}", f.name);
-        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

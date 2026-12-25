@@ -197,7 +197,8 @@ fn look(p: &Picture, hits: &Hits, faces: &[Face], n: usize, on: Vec2, step: Vec2
     density(across.xy(), down.xy())?;
     let from = |on: Vec2| Some(p.back(n, place(on)?.xy()));
     let [density, _] = pixels(from, on, step)?;
-    let (pixel, color) = p.look(Some(n), at.xy()).filter(|l| l.1[3] > 0)?;
+    // A hair aside: just between two pixels it should not be chance which one it is.
+    let (pixel, color) = p.look(Some(n), at.xy() + 1e-3).filter(|l| l.1[3] > 0)?;
     let fine = at.xy() * FINE as f32;
     let hidden = hits.get(fine.x.floor() as i32, fine.y.floor() as i32).is_some_and(|h| {
         // Where faces meet, the other one may be there by a hair.

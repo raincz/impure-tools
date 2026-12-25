@@ -28,7 +28,7 @@ fn with(path: &[Step], more: impl Into<Step>) -> Vec<Step> {
 /// How much a value changes with a pixel of the mouse.
 fn speed(name: &str) -> f64 {
     match name {
-        "turn" => 1.0,
+        "turn" | "tilt" | "roll" => 0.5,
         "line" | "by" | "reach" | "fade" | "rect" | "middle" | "origin" | "from" | "to" | "places" | "sizes" | "pixels" | "focal"
         | "near" => 0.1,
         "steps" => 0.05,
@@ -428,7 +428,7 @@ pub fn picture(ui: &mut Ui, s: &mut State) {
 }
 
 /// Something round to pull at. The place it was pulled to.
-fn handle(ui: &Ui, painter: &Painter, at: Pos2, color: Color32, what: &str) -> Option<Pos2> {
+pub fn handle(ui: &Ui, painter: &Painter, at: Pos2, color: Color32, what: &str) -> Option<Pos2> {
     let r = ui.interact(Rect::from_center_size(at, vec2(16.0, 16.0)), ui.scope_id().with(("handle", what)), Sense::drag());
     painter.circle_filled(at, if r.hovered() || r.dragged() { 7.0 } else { 5.0 }, color);
     painter.circle_stroke(at, 5.0, Stroke::new(1.0, Color32::BLACK));

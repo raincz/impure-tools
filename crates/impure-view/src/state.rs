@@ -164,6 +164,12 @@ pub struct State {
     pub shift: [f32; 2],
     pub drag: Option<Drag>,
     pub matching: Matching,
+    /// Show the chosen picture floating, if it does.
+    pub float: bool,
+    /// While it is turned: how far the mouse has gone, before angles catch.
+    pub turning: Option<[f32; 2]>,
+    /// What of a picture is not empty: for a version of the model and a picture of it.
+    pub content: Option<(usize, usize, [usize; 4])>,
     /// The file is not there yet.
     pub new: bool,
     /// Choosing a picture to add.
@@ -208,6 +214,9 @@ impl State {
             shift: [0.0; 2],
             drag: None,
             matching: Matching { zoom: 1.0, ..Matching::default() },
+            float: true,
+            turning: None,
+            content: None,
             new: false,
             adding: None,
             pointed: None,

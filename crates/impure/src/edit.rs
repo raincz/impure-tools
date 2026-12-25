@@ -380,6 +380,10 @@ fn other_side(t: &mut Table, wide: f64, faces: &[String]) -> Result<()> {
     match p.get("kind").and_then(|k| k.as_str()) {
         // Laid on the face itself it is only turned over.
         Some("flat" | "steps" | "face") => {}
+        Some("plane") => {
+            change(p.get_mut("at").and_then(|v| v.get_mut(0)), minus);
+            ["turn", "roll"].into_iter().for_each(|k| change(p.get_mut(k), minus));
+        }
         Some("camera") => ["eye", "to"].into_iter().for_each(|k| change(p.get_mut(k).and_then(|v| v.get_mut(0)), minus)),
         // Of the ways along each axis: x itself is turned round, and so is what is to the right in the picture.
         Some("linear") => {
