@@ -1,5 +1,6 @@
 //! The three views, and what is around them.
 
+use crate::adding;
 use crate::knobs;
 use crate::paint::{self, color_of};
 use crate::state::{Colors, Drag, Large, Side, State};
@@ -31,10 +32,12 @@ pub fn show(ui: &mut Ui, s: &mut State) {
         }
     }
     egui::CentralPanel::default().show(ui, |ui| match s.large {
+        _ if s.loaded.is_none() => begin(ui, s),
         Large::Face => face(ui, s),
         Large::Match => crate::matching::show(ui, s),
         Large::Model => drop(model(ui, s)),
     });
+    adding::show(ui.ctx(), s);
     if s.pointed != s.pointing {
         ui.ctx().request_repaint();
     }
@@ -54,6 +57,21 @@ fn keys(ctx: &egui::Context, s: &mut State) {
     if pressed(Modifiers::COMMAND, Key::S) {
         s.save(false);
     }
+}
+
+/// Nothing can be shown: a new model, or a file that has something wrong.
+fn begin(ui: &mut Ui, s: &mut State) {
+    ui.add_space(ui.available_height() * 0.3);
+    ui.vertical_centered(|ui| {
+        if s.error.is_some() && !s.new {
+            ui.label("Nothing to show yet. The file is read again as soon as it changes.");
+            return;
+        }
+        ui.heading("A new model");
+        ui.label("What shape does it have? Its sizes can be changed at any time, and more shapes added.");
+        ui.add_space(8.0);
+        ui.allocate_ui(vec2(520.0, 30.0), |ui| ui.horizontal(|ui| knobs::shapes(ui, s)));
+    });
 }
 
 fn top(ui: &mut Ui, s: &mut State) {
@@ -171,15 +189,45 @@ fn bottom(ui: &mut Ui, s: &State) {
 }
 
 fn pictures(ui: &mut Ui, s: &mut State) {
+    // As wide as it is, also with little in it.
+    ui.set_min_width(ui.available_width());
     let before = s.picture;
+    let mut asked = None;
     let Some(l) = &s.loaded else { return };
     ui.horizontal_wrapped(|ui| {
+        let add = ui.button("Add picture").on_hover_text("From the folder of the pictures; or drop a file on the window").clicked();
+        if add {
+            s.adding = Some(adding::Adding::default());
+        }
         for (i, p) in l.model.pictures.iter().enumerate() {
             let name = if p.off { RichText::new(&p.name).strikethrough() } else { RichText::new(&p.name) };
             swatch(ui, color_of(i));
-            ui.selectable_value(&mut s.picture, i, name);
+            let r = ui.selectable_value(&mut s.picture, i, name).on_hover_text("The right button has more");
+            r.context_menu(|ui| {
+                for (n, what) in ["Duplicate", "Duplicate mirrored", "Remove"].into_iter().enumerate() {
+                    if ui.button(what).clicked() {
+                        asked = Some((i, n));
+                        ui.close();
+                    }
+                }
+            });
+            // Only at the chosen one, or it is easily hit by mistake.
+            if s.picture == i && ui.small_button("x").on_hover_text("Take it out of the model; its file stays").clicked() {
+                asked = Some((i, 2));
+            }
         }
     });
+    let faces: Vec<String> = l.model.faces.iter().map(|f| f.name.clone()).collect();
+    if let Some((i, what)) = asked {
+        let wide = l.model.pictures[i].image.w as f64;
+        s.picture = i;
+        match what {
+            0 => s.duplicate(None),
+            1 => s.duplicate(Some((wide, &faces))),
+            _ => s.remove_picture(),
+        }
+        return;
+    }
     if l.model.pictures.is_empty() {
         ui.weak("The model has no picture yet.");
         return;

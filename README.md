@@ -10,7 +10,7 @@ It knows no game. Any game's converter can use it, for faux 3D as well as for is
 
 ## Using it
 
-Try the sample first: `cargo run --release -p impure-view -- samples/cottage.toml`
+A file that does not exist yet begins a new model. Try the sample first: `cargo run --release -p impure-view -- samples/cottage.toml`
 
     cargo run --release -p impure-view -- MODEL.toml --art FOLDER       # look at a model and change it
     cargo run --release -p impure-cli -- show MODEL.toml --art FOLDER   # what each picture gives to each face

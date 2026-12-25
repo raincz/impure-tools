@@ -164,6 +164,10 @@ pub struct State {
     pub shift: [f32; 2],
     pub drag: Option<Drag>,
     pub matching: Matching,
+    /// The file is not there yet.
+    pub new: bool,
+    /// Choosing a picture to add.
+    pub adding: Option<crate::adding::Adding>,
     /// What the mouse was on in the last frame, and what it is on in this one: a face, and the place on it.
     pub pointed: Option<(usize, Vec2)>,
     pub pointing: Option<(usize, Vec2)>,
@@ -204,6 +208,8 @@ impl State {
             shift: [0.0; 2],
             drag: None,
             matching: Matching { zoom: 1.0, ..Matching::default() },
+            new: false,
+            adding: None,
             pointed: None,
             pointing: None,
             cache: Default::default(),
@@ -230,8 +236,15 @@ impl State {
                 // Now it is known which pictures belong to it.
                 self.stamps = self.now();
             }
+            // A new one: it begins empty, and is there when it is saved.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && self.loaded.is_none() => (self.error, self.new) = (None, true),
             Err(e) => self.error = Some(format!("{}: {e}", self.file.display())),
         }
+    }
+
+    /// The folder paths in the model begin in.
+    pub fn art(&self) -> PathBuf {
+        self.art.as_deref().or(self.file.parent()).unwrap_or(Path::new("")).to_path_buf()
     }
 
     /// The model out of the text.
@@ -267,7 +280,8 @@ impl State {
                 self.error = None;
                 self.version += 1;
             }
-            Err(e) => self.error = Some(e.to_string()),
+            // Of a new one that is still empty there is nothing to complain about.
+            Err(e) => self.error = Some(e.to_string()).filter(|_| !self.new || !self.text.is_empty()),
         }
     }
 
@@ -293,7 +307,12 @@ impl State {
             }
         } else if changed {
             self.stamps = self.now();
-            if std::fs::read_to_string(&self.file).is_ok_and(|t| t == self.saved) {
+            // One that was never saved is not there, and nobody has changed it.
+            let same = match std::fs::read_to_string(&self.file) {
+                Ok(t) => t == self.saved,
+                Err(e) => self.new && e.kind() == std::io::ErrorKind::NotFound,
+            };
+            if same {
                 // Only pictures.
                 self.images.clear();
                 self.build();
@@ -343,6 +362,15 @@ impl State {
         }
     }
 
+    /// The chosen picture, from the model. The one that takes its place is then the chosen one.
+    pub fn remove_picture(&mut self) {
+        let k = self.picture;
+        self.done();
+        self.edit("remove picture", |d| d.remove_picture(k));
+        let left = self.loaded.as_ref().map_or(0, |l| l.model.pictures.len());
+        (self.picture, self.filter) = (k.min(left.saturating_sub(1)), None);
+    }
+
     /// The mouse was let go: the next change is one of its own.
     pub fn done(&mut self) {
         self.editing = None;
@@ -377,6 +405,7 @@ impl State {
             Ok(()) => {
                 (self.saved, self.conflict) = (self.text.clone(), false);
                 self.stamps = self.now();
+                self.new = false;
                 self.note = Some("Saved.".into());
             }
             Err(e) => self.note = Some(format!("Not saved: {}: {e}", self.file.display())),
@@ -517,6 +546,27 @@ mod tests {
         assert!(s.error.is_some());
         s.save(false);
         assert!(s.changed() && on_disk().contains("[5, 1]"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_new_model_is_not_taken_for_one_that_somebody_changed() {
+        let dir = std::env::temp_dir().join(format!("impure-fresh-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        Image::new(8, 8, [9, 9, 9, 255]).save(&dir.join("a.png")).unwrap();
+        let mut s = State::new(dir.join("new.toml"), None);
+        s.edit("shape", |d| d.add_part("shape = { kind = \"block\", size = [1, 1, 1] }\n").map(|_| ()));
+        s.edit("picture", |d| d.add_picture("file = \"a.png\"\nprojection = { kind = \"face\" }\n").map(|_| ()));
+        let look = |s: &mut State| {
+            s.looked = Instant::now().checked_sub(Duration::from_secs(1)).unwrap();
+            s.look_for_changes();
+        };
+        look(&mut s);
+        assert!(!s.conflict && s.changed() && s.loaded.as_ref().unwrap().model.pictures.len() == 1);
+        // But if there is one all of a sudden, it is somebody else's.
+        std::fs::write(&s.file, "# theirs").unwrap();
+        s.save(false);
+        assert!(s.conflict && std::fs::read_to_string(&s.file).unwrap() == "# theirs");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

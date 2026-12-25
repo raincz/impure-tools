@@ -113,6 +113,41 @@ fn apply(s: &mut State, changes: Vec<Change>) {
     }
 }
 
+/// A button for each kind of shape, to add one.
+pub fn shapes(ui: &mut Ui, s: &mut State) {
+    for (name, what, shape) in [
+        ("Block", "A box", "{ kind = \"block\", size = [1.0, 1.0, 1.0] }"),
+        ("Plane", "One rectangle: a wall, or lying a floor", "{ kind = \"plane\", size = [1.0, 1.0], facing = \"front\" }"),
+        ("Gable", "A roof with a ridge from front to back", "{ kind = \"gable\", size = [1.0, 1.0], eaves = 0.05, ridge = 0.4 }"),
+        ("Cross-gable", "Two roofs that cross", "{ kind = \"cross-gable\", size = 1.0, eaves = 0.05, ridge = 0.4 }"),
+        (
+            "Arch",
+            "A wall with a round opening",
+            "{ kind = \"arch\", size = [1.0, 1.0], depth = 0.15, opening = [0.5, 0.8], rise = 0.25, steps = 16 }",
+        ),
+        (
+            "Sheets",
+            "Rock or leaves, as flat pieces one behind the other",
+            "{ kind = \"sheets\", size = [1.0, 1.0], depths = [0.0, 0.2, 0.4] }",
+        ),
+    ] {
+        if !ui.button(name).on_hover_text(what).clicked() {
+            continue;
+        }
+        let parts = s.table.get("part").and_then(Value::as_array).cloned().unwrap_or_default();
+        let taken = |n: &str| parts.iter().any(|p| p.get("name").and_then(Value::as_str) == Some(n));
+        let low = name.to_lowercase();
+        let free = std::iter::once(low.clone()).chain((2..).map(|k| format!("{low}-{k}"))).find(|n| !taken(n)).unwrap_or_default();
+        s.done();
+        s.edit("add shape", |d| d.add_part(&format!("name = {free:?}\nat = [0.0, 0.0, 0.0]\nshape = {shape}\n")).map(|_| ()));
+        // The new one, so that its sizes are there to be changed; and all of it to be seen.
+        let first = s.loaded.as_ref().and_then(|l| l.model.faces.iter().position(|f| f.name.starts_with(&format!("{free}."))));
+        s.face = first.unwrap_or(s.face);
+        s.reset_view();
+        ui.close();
+    }
+}
+
 /// The part of the file the chosen face is of.
 pub fn shape(ui: &mut Ui, s: &mut State) {
     let Some(name) = s.loaded.as_ref().map(|l| l.model.faces[s.face].name.clone()) else { return };
@@ -126,7 +161,25 @@ pub fn shape(ui: &mut Ui, s: &mut State) {
         let mut out = Vec::new();
         table(ui, &path!["part", n], part, &["name"], &mut out);
         apply(s, out);
-        ui.horizontal(|ui| cuts(ui, s, n));
+        ui.horizontal(|ui| {
+            cuts(ui, s, n);
+            ui.menu_button("Add shape", |ui| shapes(ui, s));
+            if parts.len() > 1 && ui.button("Remove").on_hover_text("This shape, from the model").clicked() {
+                s.done();
+                s.edit("remove shape", |d| d.remove_part(n));
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.weak("a pixel is so many times as high as wide");
+            let mut tall = s.table.get("tall").and_then(|t| t.as_float().or(t.as_integer().map(|n| n as f64))).unwrap_or(1.0);
+            let what = "1.2 for pictures of 320 x 200 made for an old screen";
+            if ui.add(DragValue::new(&mut tall).speed(0.005).range(0.1..=10.0).max_decimals(3)).on_hover_text(what).changed() {
+                s.edit("tall", |d| {
+                    d.put(&[], "tall", 1)?;
+                    d.set_number(&path!["tall"], tall)
+                });
+            }
+        });
     });
 }
 
@@ -280,9 +333,7 @@ pub fn picture(ui: &mut Ui, s: &mut State) {
             }
         }
         if ui.button("Remove").on_hover_text("From the model; the file with the picture stays").clicked() {
-            s.done();
-            s.edit("remove picture", |d| d.remove_picture(k));
-            s.filter = None;
+            s.remove_picture();
         }
     });
     if s.picture != k || s.loaded.as_ref().is_none_or(|l| l.model.pictures.get(k).is_none()) {

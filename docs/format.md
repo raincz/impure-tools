@@ -4,6 +4,8 @@ One TOML file says everything about a model: its shape, its pictures, how each w
 
 Not settled yet; it will change as more is built with it.
 
+A new model: give the viewer the name of a file that does not exist yet, and choose a shape. *Add picture* takes one from the folder of the pictures, or drop a file on the window; it begins about where the chosen face is. Its place is then for links, or for the numbers under *Settings*. More shapes are under *Shape*. A picture is taken out again with the x beside it, and its file stays. Nothing is written before it is saved.
+
 **Space**: x to the right, y up, z towards who looks at the front. A unit is what you like, such as a square of the game's map.
 **Pictures**: places are in pixels from the upper left corner. PNG files, looked for in the folder given with `--art`, or else beside the model.
 

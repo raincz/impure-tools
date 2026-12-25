@@ -1,6 +1,8 @@
 //! Looks at a model: its pictures, the thing itself, and the textures, side by side. What one points at in one lights up in the others.
+//! A file that is not there yet begins a new model.
 //! Values can be changed, places dragged, and all of it saved into the model's file, which may be edited as text as well.
 
+mod adding;
 mod knobs;
 mod matching;
 mod paint;
@@ -15,6 +17,8 @@ use std::time::Duration;
 
 const USAGE: &str = "\
 usage: impure-view MODEL.toml [--art FOLDER] [--size WxH] [--shot OUT.png [--click X,Y | --drag X,Y,X,Y]... [--point X,Y]]
+
+If there is no such file yet, a new model begins.
 
 --art: the folder the pictures are in; without it, that of the model
 --shot: write what the window shows to a file and end; --click and --drag: after these, in their order; --point: with the mouse there";

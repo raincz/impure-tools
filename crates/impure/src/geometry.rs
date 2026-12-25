@@ -133,6 +133,11 @@ impl Face {
         q.origin + q.right * (p.x - q.from) + q.down * p.y
     }
 
+    /// Which way it looks; a bent one at its beginning.
+    pub fn normal(&self) -> Vec3 {
+        self.panels[0].right.cross(-self.panels[0].down)
+    }
+
     /// A flat one cannot hide a part of itself.
     pub fn is_flat(&self) -> bool {
         self.panels.len() == 1

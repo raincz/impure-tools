@@ -199,16 +199,35 @@ impl Document {
 
     /// Another picture, after all others. `text`: what is said of it, line by line as in a model, without its heading.
     pub fn add_picture(&mut self, text: &str) -> Result<usize> {
+        self.add_table("picture", text)
+    }
+
+    /// The same for a part.
+    pub fn add_part(&mut self, text: &str) -> Result<usize> {
+        self.add_table("part", text)
+    }
+
+    fn add_table(&mut self, key: &str, text: &str) -> Result<usize> {
         let mut new = text.parse::<DocumentMut>()?.as_table().clone();
         new.set_implicit(false);
-        new.decor_mut().set_prefix("\n");
+        // The first thing in a file needs no space before it.
+        new.decor_mut().set_prefix(if self.0.is_empty() { "" } else { "\n" });
         anywhere(&mut new);
-        if !self.0.contains_key("picture") {
-            self.0.insert("picture", Item::ArrayOfTables(ArrayOfTables::new()));
+        if !self.0.contains_key(key) {
+            self.0.insert(key, Item::ArrayOfTables(ArrayOfTables::new()));
         }
-        let all = self.pictures()?;
+        let all = self.0.get_mut(key).and_then(|p| p.as_array_of_tables_mut()).ok_or_else(|| format!("not written as [[{key}]]"))?;
         all.push(new);
         Ok(all.len() - 1)
+    }
+
+    pub fn remove_part(&mut self, part: usize) -> Result<()> {
+        let all = self.0.get_mut("part").and_then(|p| p.as_array_of_tables_mut()).ok_or("the parts are not written as [[part]]")?;
+        if part >= all.len() {
+            return Err(format!("there is no part {part}").into());
+        }
+        all.remove(part);
+        Ok(())
     }
 
     /// Say something about a face, in an entry of its own if there is none yet. Without a value it is said no more.
@@ -467,5 +486,20 @@ file = \"b.png\"
         d.duplicate(0, None).unwrap();
         let order: Vec<_> = d.text().lines().filter(|l| l.starts_with('[')).map(String::from).collect();
         assert_eq!(order, ["[[picture]]", "[picture.projection]", "[[picture]]", "[picture.projection]"], "{}", d.text());
+    }
+
+    #[test]
+    fn a_model_can_begin_with_nothing() {
+        let mut d = Document::new("").unwrap();
+        d.add_part("name = \"box\"\nshape = { kind = \"block\", size = [1, 1, 1] }\n").unwrap();
+        d.add_picture("file = \"a.png\"\n").unwrap();
+        d.put(&[], "tall", 1.2).unwrap();
+        d.add_part("name = \"lid\"\n").unwrap();
+        let headings: Vec<_> = d.text().lines().filter(|l| l.starts_with('[') || l.starts_with("tall")).map(String::from).collect();
+        assert_eq!(headings[0], "tall = 1.2", "{}", d.text());
+        assert_eq!(headings.iter().filter(|h| *h == "[[part]]").count(), 2);
+        assert!(toml::from_str::<toml::Table>(&d.text()).is_ok_and(|t| t["part"].as_array().unwrap().len() == 2), "{}", d.text());
+        d.remove_part(1).unwrap();
+        assert!(!d.text().contains("lid"));
     }
 }
