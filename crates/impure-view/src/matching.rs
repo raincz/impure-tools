@@ -18,8 +18,10 @@ const CATCH: f32 = 10.0;
 const PENDING: Color32 = Color32::WHITE;
 
 pub fn show(ui: &mut Ui, s: &mut State, kind: &str) {
-    if s.matching.picture != s.picture {
-        (s.matching.on, s.matching.at) = (Vec::new(), Vec::new());
+    // The faces may have changed as well.
+    let faces = s.loaded.as_ref().map_or(0, |l| l.model.faces.len());
+    if s.matching.picture != s.picture || s.matching.on.iter().any(|on| on.0 >= faces) {
+        s.matching.forget();
         s.matching.picture = s.picture;
     }
     let points = kind == "links";
@@ -46,6 +48,10 @@ pub fn show(ui: &mut Ui, s: &mut State, kind: &str) {
     if s.editing().as_deref() != Some(kind) {
         return;
     }
+    if points {
+        // Always there: nothing may move below the mouse between two clicks.
+        ui.horizontal(|ui| status(ui, s));
+    }
     let all = ui.available_rect_before_wrap();
     let middle = all.center().x;
     let left = Rect::from_min_max(all.min, pos2(middle - 4.0, all.max.y));
@@ -58,7 +64,8 @@ pub fn show(ui: &mut Ui, s: &mut State, kind: &str) {
         },
     );
     if points {
-        tie(s);
+        let enter = !ui.ctx().text_edit_focused() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        tie(s, enter);
     }
 }
 
@@ -79,7 +86,7 @@ fn tools(ui: &mut Ui, s: &mut State) {
     for (lines, name) in [(false, "Points"), (true, "Lines")] {
         if ui.selectable_label(s.matching.lines == lines, name).clicked() {
             s.matching.lines = lines;
-            (s.matching.on, s.matching.at) = (Vec::new(), Vec::new());
+            s.matching.forget();
         }
     }
     ui.separator();
@@ -130,26 +137,46 @@ fn tools(ui: &mut Ui, s: &mut State) {
             None => d.add_filter(k, "{ kind = \"links\", reach = 0 }").map(|_| ()),
         });
     }
-    ui.separator();
-    // How well they fit without that help.
-    if let Some(l) = &s.loaded {
-        let far: Vec<(usize, f32)> = distances(&l.model, k).into_iter().enumerate().filter_map(|(i, d)| Some((i, d?))).collect();
-        if let Some(worst) = far.iter().max_by(|a, b| a.1.total_cmp(&b.1)) {
-            let mean = far.iter().map(|f| f.1).sum::<f32>() / far.len() as f32;
-            ui.label(format!("{links} points, {mean:.1} pixels apart, number {} most: {:.1}", worst.0 + 1, worst.1));
-        }
-    }
-    if links == 0 && s.matching.on.is_empty() && s.matching.at.is_empty() {
+}
+
+/// The link that is not finished yet, and how well the others fit.
+fn status(ui: &mut Ui, s: &mut State) {
+    drawing(ui, s);
+    let Some(l) = &s.loaded else { return };
+    // Without the help of the filter.
+    let far: Vec<(usize, f32)> = distances(&l.model, s.picture).into_iter().enumerate().filter_map(|(i, d)| Some((i, d?))).collect();
+    if let Some(worst) = far.iter().max_by(|a, b| a.1.total_cmp(&b.1)) {
+        let mean = far.iter().map(|f| f.1).sum::<f32>() / far.len() as f32;
+        ui.label(format!("{} matched, {mean:.1} pixels apart, number {} most: {:.1}", far.len(), worst.0 + 1, worst.1));
+    } else if s.matching.on.len() + s.matching.at.len() == 0 {
         ui.colored_label(PENDING, "Click a place in the picture, and the same place on the model");
     }
+}
+
+fn drawing(ui: &mut Ui, s: &mut State) {
     let m = &s.matching;
-    if m.on.len() + m.at.len() > 0 {
-        let (need, more) = (if m.lines { 2 } else { 1 }, |n: usize| if n == 0 { "that is all" } else { "more to click" });
-        ui.colored_label(PENDING, format!("picture: {}, model: {}", more(need - m.at.len().min(need)), more(need - m.on.len().min(need))));
-        if ui.small_button("Forget it").clicked() {
-            (s.matching.on, s.matching.at) = (Vec::new(), Vec::new());
+    let (on, at, least) = (m.on.len(), m.at.len(), least(s));
+    if on + at == 0 {
+        return;
+    }
+    ui.colored_label(PENDING, format!("picture: {at}, model: {on}"));
+    if m.lines {
+        let what = "As many places as one likes, but the same number on both sides, in the same order (Enter)";
+        if ui.add_enabled(on == at && on >= least, egui::Button::new("End the line")).on_hover_text(what).clicked() {
+            tie(s, true);
+            return;
         }
     }
+    let what = "For a place that is right already: what the model has there now stays there, whatever else is moved. Only the places on the \
+                model have to be clicked";
+    if ui.add_enabled(on > at && on >= least, egui::Button::new("Keep it as it is")).on_hover_text(what).clicked() {
+        keep(s);
+        return;
+    }
+    if ui.small_button("Forget it").clicked() {
+        s.matching.forget();
+    }
+    ui.separator();
 }
 
 /// How far apart the ends of each link are, in pixels.
@@ -158,54 +185,152 @@ fn distances(m: &Model, k: usize) -> Vec<Option<f32>> {
     ends.into_iter().map(|e| e.map(|(d, m)| apart(&d, &m).iter().map(|v| v.length()).fold(0.0, f32::max))).collect()
 }
 
-/// When both sides are complete they become a link.
-fn tie(s: &mut State) {
-    let need = if s.matching.lines { 2 } else { 1 };
-    if s.matching.on.len() < need || s.matching.at.len() < need {
+/// When both sides are complete they become a link: a point at once, a line when one says that it ends here.
+fn tie(s: &mut State, finish: bool) {
+    let m = &s.matching;
+    if m.on.len() != m.at.len() || m.at.len() < least(s) || m.lines && !finish {
         return;
     }
-    let (on, at) = (std::mem::take(&mut s.matching.on), std::mem::take(&mut s.matching.at));
     let Some(l) = &s.loaded else { return };
     let faces = &l.model.faces;
-    // The second end may be on a corner that belongs to the first one's face as well.
-    let face = on[0].0;
-    let there = |&(f, p): &(usize, Vec2)| {
-        if f == face {
-            return Some(p);
-        }
-        let place = faces[f].at(p);
-        faces[face].outline().iter().copied().find(|&q| faces[face].at(q).distance(place) < 1e-4)
-    };
-    let Some(on) = on.iter().map(there).collect::<Option<Vec<Vec2>>>() else {
-        s.note = Some("Both ends of a line have to be on one face.".into());
-        return;
-    };
+    let Some(runs) = runs(faces, &m.on) else { return };
     let text = |p: &[Vec2], round: f32| {
         let one = |p: &Vec2| format!("[{}, {}]", (p.x * round).round() / round, (p.y * round).round() / round);
-        if let [a, b] = p { format!("[{}, {}]", one(a), one(b)) } else { one(&p[0]) }
+        if let [p] = p { one(p) } else { format!("[{}]", p.iter().map(one).collect::<Vec<_>>().join(", ")) }
     };
-    let on: Vec<Vec2> = on.iter().map(|p| *p / faces[face].size).collect();
-    let link = format!("{{ face = {:?}, on = {}, at = {} }}", faces[face].name, text(&on, 1e4), text(&at, 10.0));
+    let link = |r: &Run| {
+        let on: Vec<Vec2> = r.on.iter().map(|p| *p / faces[r.face].size).collect();
+        format!("{{ face = {:?}, on = {}, at = {} }}", faces[r.face].name, text(&on, 1e4), text(&m.at[r.from..][..on.len()], 10.0))
+    };
+    let links: Vec<String> = runs.iter().map(link).collect();
     let k = s.picture;
     s.done();
-    s.edit("link", |d| d.add_link(k, &link).map(|_| ()));
+    s.edit("link", |d| links.iter().try_for_each(|l| d.add_link(k, l).map(|_| ())));
+    s.matching.forget();
 }
 
-/// Something round with a number to pull at: where to, and whether it was clicked away.
-fn mark(ui: &Ui, painter: &Painter, at: Pos2, color: Color32, name: &str, id: (usize, usize)) -> (Option<Pos2>, bool) {
+/// So many places a link needs.
+fn least(s: &State) -> usize {
+    if s.matching.lines { 2 } else { 1 }
+}
+
+/// What the rest of the places on the model have there now becomes their side in the picture, so that they stay as they are.
+fn keep(s: &mut State) {
+    let Some(l) = &s.loaded else { return };
+    let (p, faces) = (&l.model.pictures[s.picture], &l.model.faces);
+    let now = |&(f, on): &(usize, Vec2)| Some(p.filters.back(None, p.place(faces, f, on)?.truncate(), p.image.w as f32));
+    match s.matching.on.iter().skip(s.matching.at.len()).map(now).collect::<Option<Vec<_>>>() {
+        Some(rest) => {
+            s.matching.at.extend(rest);
+            tie(s, true);
+        }
+        None => s.note = Some("One of these places is not in the picture.".into()),
+    }
+}
+
+/// A piece of a line that is on one face, and which of its places is the first.
+struct Run {
+    face: usize,
+    from: usize,
+    on: Vec<Vec2>,
+}
+
+/// The same place on another face, if it is a corner of that one as well.
+fn same_place(faces: &[Face], (f, on): (usize, Vec2), face: usize) -> Option<Vec2> {
+    if f == face {
+        return Some(on);
+    }
+    let place = faces[f].at(on);
+    faces[face].outline().iter().copied().find(|&q| faces[face].at(q).distance(place) < 1e-4)
+}
+
+/// A link is on one face, so a line that goes on over a corner to another one becomes several. As few as can be. None if two places that
+/// follow each other are on no face together.
+fn runs(faces: &[Face], on: &[(usize, Vec2)]) -> Option<Vec<Run>> {
+    let mut out: Vec<Run> = Vec::new();
+    let mut from = 0;
+    while out.is_empty() || from + 1 < on.len() {
+        // Of those that go equally far the one that was clicked.
+        let first = [on.get(from)?.0, on.get(from + 1).unwrap_or(&on[from]).0];
+        let mut best: Option<Run> = None;
+        for face in first.into_iter().chain(0..faces.len()) {
+            let run: Vec<Vec2> = on[from..].iter().map_while(|&p| same_place(faces, p, face)).collect();
+            if best.as_ref().is_none_or(|b| b.on.len() < run.len()) {
+                best = Some(Run { face, from, on: run });
+            }
+        }
+        let best = best.filter(|b| b.on.len() > 1 || on.len() == 1)?;
+        from += best.on.len() - 1;
+        out.push(best);
+    }
+    Some(out)
+}
+
+/// Another place in the picture.
+fn click_picture(s: &mut State, at: Vec2) {
+    let m = &mut s.matching;
+    // Clicked again: that was meant.
+    if !m.lines {
+        m.at.clear();
+    }
+    // Two clicks at one place are no piece of a line.
+    if m.at.last().is_none_or(|l| l.distance(at) > 0.1) {
+        m.at.push(at);
+    }
+}
+
+/// And on the model.
+fn click_model(s: &mut State, on: (usize, Vec2)) {
+    let Some(l) = &s.loaded else { return };
+    let faces = &l.model.faces;
+    let m = &mut s.matching;
+    if !m.lines {
+        m.on.clear();
+    }
+    let place = |(f, on): (usize, Vec2)| faces[f].at(on);
+    if m.on.last().is_some_and(|&l| place(l).distance(place(on)) < 1e-3 * faces[on.0].size.max_element()) {
+        return;
+    }
+    m.on.push(on);
+    if runs(faces, &m.on).is_none() {
+        m.on.pop();
+        s.note = Some("No face has both this place and the one before it. A line goes on to another face over a corner of both.".into());
+    }
+}
+
+/// What was done to a [`mark`].
+struct Marked {
+    to: Option<Pos2>,
+    clicked: bool,
+    away: bool,
+}
+
+/// Something round with a number to pull at.
+fn mark(ui: &Ui, painter: &Painter, at: Pos2, color: Color32, name: &str, id: (usize, usize)) -> Marked {
     let r = ui.interact(Rect::from_center_size(at, vec2(16.0, 16.0)), ui.scope_id().with(("link", id)), Sense::click_and_drag());
     let wide = if r.hovered() || r.dragged() { 7.0 } else { 5.0 };
     painter.circle_stroke(at, wide, Stroke::new(3.5, Color32::BLACK));
     painter.circle_stroke(at, wide, Stroke::new(2.0, color));
     painter.circle_filled(at, 1.5, color);
     painter.text(at + vec2(8.0, -8.0), Align2::LEFT_BOTTOM, name, FontId::proportional(13.0), color);
-    (r.dragged_by(egui::PointerButton::Primary).then(|| r.interact_pointer_pos()).flatten(), r.secondary_clicked())
+    let to = r.dragged_by(egui::PointerButton::Primary).then(|| r.interact_pointer_pos()).flatten();
+    Marked { to, clicked: r.clicked(), away: r.secondary_clicked() }
 }
 
-fn remove(s: &mut State, n: usize) {
+/// One of its places, and with the last two the link.
+fn remove(s: &mut State, (n, end): (usize, usize)) {
     let k = s.picture;
     s.done();
-    s.edit("remove link", |d| d.remove_link(k, n));
+    s.edit("remove link", |d| d.remove_link_end(k, n, end));
+}
+
+/// All ends of links that are at the same place as this one, on the model and in the picture: they stay together when one is moved.
+fn together(m: &Model, k: usize, link: usize, end: usize) -> Vec<(usize, usize)> {
+    let links = &m.pictures[k].links;
+    let of = |i: usize, e: usize| (links[i].at[e], m.faces[links[i].face].at(links[i].on[e]));
+    let (at, place) = of(link, end);
+    let same = |&(i, e): &(usize, usize)| (i, e) == (link, end) || of(i, e).0.distance(at) < 0.05 && of(i, e).1.distance(place) < 1e-3;
+    (0..links.len()).flat_map(|i| (0..links[i].at.len()).map(move |e| (i, e))).filter(same).collect()
 }
 
 /// The numbers of one end of a link: `end` of a line, or the only one.
@@ -218,6 +343,28 @@ fn end_of(k: usize, link: usize, key: &str, line: bool, end: usize) -> [Vec<Step
         path.push(xy.into());
         path
     })
+}
+
+/// A line through all of these that are to be seen.
+fn through(painter: &Painter, places: &[Option<Pos2>], stroke: Stroke) {
+    for p in places.windows(2) {
+        if let [Some(a), Some(b)] = *p {
+            painter.line_segment([a, b], stroke);
+        }
+    }
+}
+
+/// What was clicked so far, to be moved and taken away as well. Which one was moved where to, was clicked, or is to go.
+fn pending(ui: &Ui, painter: &Painter, places: &[Option<Pos2>]) -> (Option<(usize, Pos2)>, Option<usize>, Option<usize>) {
+    through(painter, places, Stroke::new(2.0, PENDING));
+    let (mut moved, mut clicked, mut gone) = (None, None, None);
+    for (i, at) in places.iter().enumerate().filter_map(|(i, at)| Some((i, (*at)?))) {
+        let m = mark(ui, painter, at, PENDING, &(i + 1).to_string(), (usize::MAX, i));
+        moved = moved.or(m.to.map(|to| (i, to)));
+        clicked = clicked.or(m.clicked.then_some(i));
+        gone = gone.or(m.away.then_some(i));
+    }
+    (moved, clicked, gone)
 }
 
 fn picture(ui: &mut Ui, s: &mut State, kind: &str) {
@@ -289,19 +436,14 @@ fn picture(ui: &mut Ui, s: &mut State, kind: &str) {
         return;
     }
     let far = distances(&l.model, k);
-    let (mut gone, mut moved) = (None, None);
+    let (mut gone, mut moved, mut clicked) = (None, None, None);
     for (i, link) in p.links.iter().enumerate() {
         let color = color_of(i);
         let drawn: Vec<Pos2> = link.at.iter().map(|&a| screen(filters.forth(None, a, w))).collect();
         let on = |on: &Vec2| p.view.place(l.model.faces[link.face].at(*on), link.face, *on).map(|q| screen(q.truncate()));
         let model: Vec<Option<Pos2>> = link.on.iter().map(on).collect();
-        let line = drawn.len() == 2;
-        if line {
-            painter.line_segment([drawn[0], drawn[1]], Stroke::new(2.0, color));
-            if let [Some(a), Some(b)] = model[..] {
-                painter.line_segment([a, b], Stroke::new(1.0, color));
-            }
-        }
+        through(&painter, &drawn.iter().copied().map(Some).collect::<Vec<_>>(), Stroke::new(2.0, color));
+        through(&painter, &model, Stroke::new(1.0, color));
         for (e, (at, to)) in drawn.iter().zip(&model).enumerate() {
             // Where the model has it.
             if let Some(to) = to {
@@ -309,28 +451,33 @@ fn picture(ui: &mut Ui, s: &mut State, kind: &str) {
                 painter.line_segment([*to - vec2(5.0, 5.0), *to + vec2(5.0, 5.0)], Stroke::new(1.5, color));
                 painter.line_segment([*to - vec2(5.0, -5.0), *to + vec2(5.0, -5.0)], Stroke::new(1.5, color));
             }
-            let off = far[i].filter(|_| e == 0).map_or(String::new(), |d| format!("  {d:.1}"));
-            let (to, away) = mark(ui, &painter, *at, color, &format!("{}{off}", i + 1), (i, e));
-            if let Some(to) = to {
-                moved = Some((end_of(k, i, "at", line, e), file(to), format!("link {i} {e}")));
+            // The number once, or a line with many corners is hidden by them.
+            let name = far[i].map_or(format!("{}", i + 1), |d| format!("{}  {d:.1}", i + 1));
+            let m = mark(ui, &painter, *at, color, if e == 0 { &name } else { "" }, (i, e));
+            if let Some(to) = m.to {
+                let all = together(&l.model, k, i, e).into_iter();
+                let paths: Vec<_> = all.map(|(i, e)| end_of(k, i, "at", p.links[i].at.len() > 1, e)).collect();
+                moved = Some((paths, file(to), format!("link {i} {e}")));
             }
-            gone = gone.or(away.then_some(i));
+            // Another link may begin where this one is.
+            clicked = clicked.or(m.clicked.then(|| link.at[e]));
+            gone = gone.or(m.away.then_some((i, e)));
         }
     }
-    let pending: Vec<Pos2> = s.matching.at.iter().map(|&a| screen(filters.forth(None, a, w))).collect();
-    for &at in &pending {
-        painter.circle_stroke(at, 6.0, Stroke::new(2.0, PENDING));
+    let places: Vec<Option<Pos2>> = s.matching.at.iter().map(|&a| Some(screen(filters.forth(None, a, w)))).collect();
+    let (shifted, again, away) = pending(ui, &painter, &places);
+    let shifted = shifted.map(|(n, to)| (n, file(to)));
+    let clicked = again.map(|n| s.matching.at[n]).or(clicked).or(r.clicked().then(|| r.interact_pointer_pos()).flatten().map(file));
+    if let Some((n, to)) = shifted {
+        s.matching.at[n] = to;
+    } else if let Some(n) = away {
+        s.matching.at.remove(n);
+    } else if let Some(at) = clicked {
+        click_picture(s, at);
     }
-    let clicked = r.clicked().then(|| r.interact_pointer_pos()).flatten().map(file);
-    if let Some(at) = clicked.filter(|_| s.matching.at.len() < if s.matching.lines { 2 } else { 1 }) {
-        s.matching.at.push(at);
-    } else if let (Some(at), Some(last)) = (clicked, s.matching.at.last_mut()) {
-        // Clicked again: that was meant.
-        *last = at;
-    }
-    if let Some((paths, to, what)) = moved {
+    if let Some((all, to, what)) = moved {
         let to = [to.x, to.y].map(|v| f64::from((v * 10.0).round() / 10.0));
-        s.edit(&what, |d| paths.iter().zip(to).try_for_each(|(p, v)| d.set_number(p, v)));
+        s.edit(&what, |d| all.iter().flat_map(|paths| paths.iter().zip(to)).try_for_each(|(p, v)| d.set_number(p, v)));
     }
     if let Some(n) = gone {
         remove(s, n);
@@ -371,47 +518,88 @@ fn on_model(ui: &mut Ui, s: &mut State) {
         let best = near.min_by(|a, b| a.2.total_cmp(&b.2).then((own != Some(a.0)).cmp(&(own != Some(b.0)))));
         best.map(|(f, on, _)| (f, on)).or(hit(at).map(|h| (h.face, h.on)))
     };
-    let (mut gone, mut moved) = (None, None);
+    let (mut gone, mut moved, mut clicked) = (None, None, None);
     for (i, link) in l.model.pictures[k].links.iter().enumerate() {
         let ends: Vec<Option<Pos2>> = link.on.iter().map(|&on| place(link.face, on)).collect();
         let color = if seen[link.face] { color_of(i) } else { color_of(i).gamma_multiply(0.35) };
-        if let [Some(a), Some(b)] = ends[..] {
-            painter.line_segment([a, b], Stroke::new(2.0, color));
-        }
+        through(&painter, &ends, Stroke::new(2.0, color));
         for (e, at) in ends.iter().enumerate().filter_map(|(e, at)| Some((e, (*at)?))) {
-            let (to, away) = mark(ui, &painter, at, color, &(i + 1).to_string(), (i, e));
-            // A line stays on its face.
-            if let Some((f, on)) = to.and_then(there).filter(|t| ends.len() == 1 || t.0 == link.face) {
-                moved = Some((i, f, on / faces[f].size, ends.len() == 2, e));
+            let m = mark(ui, &painter, at, color, &if e == 0 { (i + 1).to_string() } else { String::new() }, (i, e));
+            if let Some(to) = m.to.and_then(there) {
+                // A line stays on its face, and with it all that is tied to the same place.
+                let links = &l.model.pictures[k].links;
+                let one = |(i, e): (usize, usize)| {
+                    let line = links[i].on.len() > 1;
+                    let (f, on) = if line { (links[i].face, same_place(faces, to, links[i].face)?) } else { to };
+                    Some((i, faces[f].name.clone(), on / faces[f].size, line, e))
+                };
+                let all: Option<Vec<_>> = together(&l.model, k, i, e).into_iter().map(one).collect();
+                moved = all.map(|all| (all, format!("place {i} {e}")));
             }
-            gone = gone.or(away.then_some(i));
+            clicked = clicked.or(m.clicked.then(|| (link.face, link.on[e])));
+            gone = gone.or(m.away.then_some((i, e)));
         }
     }
     let hover = r.hover_pos().filter(|_| !r.dragged()).and_then(there);
     if let Some(at) = hover.and_then(|(f, on)| place(f, on)) {
         painter.circle_stroke(at, 4.0, Stroke::new(1.5, PENDING));
     }
-    for at in s.matching.on.iter().filter_map(|&(f, on)| place(f, on)) {
-        painter.circle_stroke(at, 6.0, Stroke::new(2.0, PENDING));
-    }
-    let clicked = r.clicked().then(|| r.interact_pointer_pos()).flatten().and_then(there);
-    let name = moved.as_ref().map(|m| faces[m.1].name.clone());
-    if let Some(on) = clicked {
-        let need = if s.matching.lines { 2 } else { 1 };
-        if s.matching.on.len() < need {
-            s.matching.on.push(on);
-        } else if let Some(last) = s.matching.on.last_mut() {
-            *last = on;
+    let places: Vec<Option<Pos2>> = s.matching.on.iter().map(|&(f, on)| place(f, on)).collect();
+    let (shifted, again, away) = pending(ui, &painter, &places);
+    let clicked = again.map(|n| s.matching.on[n]).or(clicked).or(r.clicked().then(|| r.interact_pointer_pos()).flatten().and_then(there));
+    // Only to where the line still holds together, also without one of them.
+    let changed = match (shifted.and_then(|(n, to)| Some((n, there(to)?))), away) {
+        (Some((n, to)), _) => Some(s.matching.on.iter().enumerate().map(|(i, &on)| if i == n { to } else { on }).collect::<Vec<_>>()),
+        (_, Some(n)) => Some(s.matching.on.iter().enumerate().filter(|(i, _)| *i != n).map(|(_, &on)| on).collect()),
+        _ => None,
+    };
+    if let Some(on) = changed {
+        if on.is_empty() || runs(faces, &on).is_some() {
+            s.matching.on = on;
         }
+    } else if let Some(on) = clicked {
+        click_model(s, on);
     }
-    if let (Some((i, _, on, line, e)), Some(name)) = (moved, name) {
-        let paths = end_of(k, i, "on", line, e);
-        s.edit(&format!("place {i} {e}"), |d| {
-            d.set(&path!["picture", k, "links", i, "face"], name)?;
-            paths.iter().zip([on.x, on.y]).try_for_each(|(p, v)| d.set_number(p, v.into()))
+    if let Some((all, what)) = moved {
+        s.edit(&what, |d| {
+            all.into_iter().try_for_each(|(i, face, on, line, e)| {
+                d.set(&path!["picture", k, "links", i, "face"], face)?;
+                end_of(k, i, "on", line, e).iter().zip([on.x, on.y]).try_for_each(|(p, v)| d.set_number(p, v.into()))
+            })
         });
     }
     if let Some(n) = gone {
         remove(s, n);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use impure::image::Image;
+
+    #[test]
+    fn a_line_over_a_corner_becomes_one_for_each_face() {
+        let text =
+            "[[part]]\nshape = { kind = \"block\", size = [1, 1, 1] }\n[[picture]]\nfile = \"a.png\"\nprojection = { kind = \"face\" }\n";
+        let m = Model::new(impure_spec(text), |_| Ok(Image::new(8, 8, [9; 4]))).unwrap();
+        let face = |n: &str| m.faces.iter().position(|f| f.name == n).unwrap();
+        let (front, right) = (face("front"), face("right"));
+        let at = |f: usize, x: f32, y: f32| (f, Vec2::new(x, y));
+        let of = |on: &[(usize, Vec2)]| runs(&m.faces, on).map(|r| r.iter().map(|r| (r.face, r.from, r.on.len())).collect::<Vec<_>>());
+
+        assert_eq!(of(&[at(front, 0.2, 0.2)]), Some(vec![(front, 0, 1)]));
+        assert_eq!(of(&[at(front, 0.2, 0.2), at(front, 0.5, 0.2), at(front, 0.5, 0.7)]), Some(vec![(front, 0, 3)]));
+        // The upper right corner of the front is the upper left one of the side. It is an end of both.
+        let over = [at(front, 0.2, 0.2), at(front, 1.0, 0.0), at(right, 0.5, 0.5), at(right, 0.5, 0.9)];
+        assert_eq!(of(&over), Some(vec![(front, 0, 2), (right, 1, 3)]));
+        assert_eq!(runs(&m.faces, &over).unwrap()[1].on[0], Vec2::ZERO);
+        // Clicked as the corner of the other face it is still one line on the front.
+        assert_eq!(of(&[at(right, 0.0, 0.0), at(front, 0.5, 0.5)]), Some(vec![(front, 0, 2)]));
+        assert_eq!(of(&[at(front, 0.2, 0.2), at(right, 0.5, 0.5)]), None);
+    }
+
+    fn impure_spec(text: &str) -> impure::model::Spec {
+        toml::from_str(text).unwrap()
     }
 }

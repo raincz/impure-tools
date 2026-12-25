@@ -102,7 +102,7 @@ pub struct Stretch {
     pub soft: bool,
 }
 
-/// A point, or a line by its two ends: where it is in the picture before the filter, and where it is to be after it.
+/// A point, or a line by places all along it: where it is in the picture before the filter, and where it is to be after it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pull {
     pub from: Vec<Vec2>,
@@ -112,11 +112,24 @@ pub struct Pull {
 impl Pull {
     /// How far away it is, after the filter.
     fn far(&self, p: Vec2) -> f32 {
-        let (Some(&a), Some(&b)) = (self.to.first(), self.to.last()) else { return f32::MAX };
-        let along = b - a;
-        let t = if along == Vec2::ZERO { 0.0 } else { ((p - a).dot(along) / along.length_squared()).clamp(0.0, 1.0) };
-        p.distance(a + along * t)
+        let piece = |i: usize| {
+            let (a, b) = (self.to[i], self.to[(i + 1).min(self.to.len() - 1)]);
+            let along = b - a;
+            let t = if along == Vec2::ZERO { 0.0 } else { ((p - a).dot(along) / along.length_squared()).clamp(0.0, 1.0) };
+            p.distance(a + along * t)
+        };
+        (0..self.to.len().max(2) - 1).map(piece).fold(f32::MAX, f32::min)
     }
+}
+
+/// Places all along a line and the ones they are tied to: four to each piece of it, or fewer if that is short.
+fn along(from: &[Vec2], to: &[Vec2]) -> Vec<(Vec2, Vec2)> {
+    let mut out: Vec<(Vec2, Vec2)> = from.iter().copied().zip(to.iter().copied()).take(1).collect();
+    for (f, t) in from.windows(2).zip(to.windows(2)) {
+        let steps = (t[0].distance(t[1]) / 2.0).ceil().clamp(1.0, 4.0) as usize;
+        out.extend((1..=steps).map(|i| i as f32 / steps as f32).map(|part| (f[0].lerp(f[1], part), t[0].lerp(t[1], part))));
+    }
+    out
 }
 
 /// A thin sheet that is held at some places and bends as little as it can between them: for a place after the filter the way back to where it
@@ -133,18 +146,12 @@ pub struct Sheet {
 
 impl Sheet {
     fn new(pulls: &[Pull]) -> Sheet {
-        // A line is held at several places.
         let mut held: Vec<(DVec2, DVec2)> = Vec::new();
-        for l in pulls {
-            let steps = if l.to.len() > 1 { 4 } else { 0 };
-            for i in 0..=steps {
-                let t = i as f32 / steps.max(1) as f32;
-                let of = |p: &[Vec2]| p[0].lerp(p[p.len() - 1], t).as_dvec2();
-                let (from, to) = (of(&l.from), of(&l.to));
-                // Two at the same place cannot both be right; the first one is.
-                if held.iter().all(|h| h.0.distance(to) > 0.05) {
-                    held.push((to, from - to));
-                }
+        for (from, to) in pulls.iter().flat_map(|l| l.from.iter().zip(&l.to)) {
+            let (from, to) = (from.as_dvec2(), to.as_dvec2());
+            // Two at the same place cannot both be right; the first one is.
+            if held.iter().all(|h| h.0.distance(to) > 0.05) {
+                held.push((to, from - to));
             }
         }
         if held.is_empty() {
@@ -353,9 +360,11 @@ impl Chain {
             }
             let of = |r: std::ops::Range<usize>| Chain { filters: self.filters[r].to_vec() };
             let (before, after) = (of(0..n), of(n + 1..self.filters.len()));
-            let new = links.iter().map(|(from, to)| Pull {
-                from: from.iter().map(|&p| before.forth(None, p, wide)).collect(),
-                to: to.iter().map(|&p| after.back(None, p, wide)).collect(),
+            // Between its ends as well: the filters beside this one may bend a line.
+            let new = links.iter().map(|(from, to)| {
+                let all = along(from, to).into_iter().map(|(f, t)| (before.forth(None, f, wide), after.back(None, t, wide)));
+                let (from, to) = all.unzip();
+                Pull { from, to }
             });
             let new = new.collect();
             if let Filter::Links { pulls, sheet, .. } = &mut self.filters[n].0 {
@@ -562,6 +571,39 @@ mod tests {
         assert!(middle.distance(vec2(40.0, 30.0)) < 0.01, "along the line as well: {middle}");
         let far = c.back(None, vec2(1000.0, 1000.0), 100.0);
         assert!(far.distance(vec2(-900.0, 1000.0)) < 0.1, "{far}");
+    }
+
+    #[test]
+    fn a_line_with_corners_is_held_all_along_it() {
+        let mut c = chain(r#"{ kind = "links", reach = 10 }"#);
+        let from = [vec2(20.0, 20.0), vec2(60.0, 20.0), vec2(60.0, 60.0), vec2(63.0, 62.0)];
+        let to = [vec2(20.0, 23.0), vec2(64.0, 23.0), vec2(61.0, 60.0), vec2(64.0, 62.0)];
+        c.link(&[(from.to_vec(), to.to_vec())], 100.0);
+        for (f, t) in from.windows(2).zip(to.windows(2)) {
+            for part in [0.0, 0.25, 0.4, 0.5, 0.9, 1.0] {
+                let (f, t) = (f[0].lerp(f[1], part), t[0].lerp(t[1], part));
+                assert!(c.back(None, t, 100.0).distance(f) < 0.1, "{t}: {} and not {f}", c.back(None, t, 100.0));
+            }
+        }
+        // Not between its two ends, which are far from any piece of it.
+        assert_eq!(c.back(None, vec2(35.0, 50.0), 100.0), vec2(35.0, 50.0));
+    }
+
+    #[test]
+    fn a_guard_holds_against_the_other_links_and_against_filters_before_and_after() {
+        let guard = vec![vec2(10.0, 30.0), vec2(50.0, 30.0), vec2(90.0, 40.0)];
+        let stretch = r#"{ kind = "stretch", line = [[0, 36], [100, 36]], by = 5, reach = [20, 20] }"#;
+        let links = r#"{ kind = "links" }"#;
+        for text in [links.to_string(), format!("{links}, {stretch}"), format!("{stretch}, {links}")] {
+            let mut c = chain(&text);
+            c.link(&[(guard.clone(), guard.clone()), (vec![vec2(50.0, 80.0)], vec![vec2(56.0, 86.0)])], 100.0);
+            for t in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                for p in guard.windows(2).map(|g| g[0].lerp(g[1], t)) {
+                    assert!(c.back(None, p, 100.0).distance(p) < 0.6, "{text}: {p} is from {}", c.back(None, p, 100.0));
+                }
+            }
+            assert!(c.back(None, vec2(56.0, 86.0), 100.0).distance(vec2(50.0, 80.0)) < 0.05, "{text}");
+        }
     }
 
     #[test]

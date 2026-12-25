@@ -119,6 +119,31 @@ impl Document {
         Ok(())
     }
 
+    /// One corner or end of a line; what is on both sides of it is then joined. Nothing is left of a point, or of a line with only two ends.
+    pub fn remove_link_end(&mut self, picture: usize, n: usize, end: usize) -> Result<()> {
+        let link = path!["picture", picture, "links", n];
+        let mut lists = Vec::new();
+        for key in ["on", "at"] {
+            let path: Vec<Step> = link.iter().cloned().chain([key.into()]).collect();
+            lists.push(self.item(&path)?.as_array().ok_or_else(|| format!("{key} is no list"))?.clone());
+        }
+        if lists.iter().any(|l| l.len() < 3 || !l.iter().all(|v| v.is_array())) {
+            return self.remove_link(picture, n);
+        }
+        if lists.iter().any(|l| end >= l.len()) {
+            return Err(format!("link {n} has no end {end}").into());
+        }
+        for (key, mut list) in ["on", "at"].into_iter().zip(lists) {
+            list.remove(end);
+            // The space before the first one went with it.
+            if let Some(first) = list.get_mut(0) {
+                first.decor_mut().set_prefix("");
+            }
+            self.put(&link, key, Value::Array(list))?;
+        }
+        Ok(())
+    }
+
     fn add_to(&mut self, picture: usize, key: &str, entry: &str) -> Result<usize> {
         let mut value: Value = entry.parse()?;
         value.decor_mut().set_prefix("\n    ");
@@ -456,6 +481,20 @@ file = \"b.png\"
         assert!(d.swap_filters(1, 0).is_err() && d.remove_filter(1, 1).is_err());
         d.put(&path!["picture", 1, "filters", 0], "off", true).unwrap();
         assert!(d.text().contains("off = true"));
+    }
+
+    #[test]
+    fn a_line_loses_its_corners_one_by_one() {
+        let mut d = Document::new(TEXT).unwrap();
+        d.add_link(1, r#"{ face = "f", on = [0, 1], at = [5, 6] }"#).unwrap();
+        d.add_link(1, r#"{ face = "f", on = [[0, 0], [1, 0], [1, 1]], at = [[1, 1], [2, 2], [3, 3]] }"#).unwrap();
+        assert!(d.remove_link_end(1, 1, 3).is_err());
+        d.remove_link_end(1, 1, 0).unwrap();
+        assert!(d.text().contains(r#"on = [[1, 0], [1, 1]], at = [[2, 2], [3, 3]] }"#), "{}", d.text());
+        d.remove_link_end(1, 1, 0).unwrap();
+        assert!(d.text().contains("[5, 6]") && !d.text().contains("[3, 3]"), "{}", d.text());
+        d.remove_link_end(1, 0, 0).unwrap();
+        assert!(!d.text().contains("face = "), "{}", d.text());
     }
 
     #[test]

@@ -40,7 +40,7 @@ pub enum Side {
 pub struct Matching {
     /// Lines instead of points.
     pub lines: bool,
-    /// Clicked so far for the next link: on the model, a face and the place on it, and in the file of this picture.
+    /// Clicked so far for the next link, of a line one after the other: on the model, a face and the place on it, and in the file of this picture.
     pub on: Vec<(usize, Vec2)>,
     pub at: Vec<Vec2>,
     pub picture: usize,
@@ -49,6 +49,13 @@ pub struct Matching {
     /// Of the picture: how many times as large as fits, and how far moved.
     pub zoom: f32,
     pub shift: [f32; 2],
+}
+
+impl Matching {
+    /// What was clicked for a link that is not finished.
+    pub fn forget(&mut self) {
+        (self.on, self.at) = (Vec::new(), Vec::new());
+    }
 }
 
 /// Something is being dragged on a face.

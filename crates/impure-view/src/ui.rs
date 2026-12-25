@@ -166,7 +166,7 @@ fn bottom(ui: &mut Ui, s: &State) {
         ui.weak(match s.editing().as_deref() {
             _ if s.flat => "Drag a joint, or whatever is drawn in the wrong place, to where it belongs. Right button to move, wheel to come nearer.",
             Some("links") => {
-                "Click a place in the picture and the same one on the model. Drag either end; the right button takes a point away. Corners catch the mouse."
+                "Click a place in the picture and the same one on the model; a line goes on until Enter. Drag any point; the right button takes one away."
             }
             Some(_) => "Wheel to come nearer, right button to move. Esc goes back to the whole model.",
             None => "Point at a place to see where it is from. Model: drag to turn, right button to move, wheel to come nearer.",

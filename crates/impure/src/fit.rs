@@ -131,9 +131,11 @@ pub fn fit(table: &Table, picture: usize, knobs: &[Vec<Step>], size: [usize; 2])
             let l = Link::new(&faces, l)?;
             let Some((drawn, model)) = l.ends(&filters, &view, &faces, size[0] as f32) else { return Ok(None) };
             let of = apart(&drawn, &model);
-            if drawn.len() == 2 {
-                let across = (drawn[1] - drawn[0]).normalize_or_zero().perp();
-                out.extend(of.iter().map(|d| f64::from(d.dot(across))));
+            if drawn.len() > 1 {
+                for (piece, of) in drawn.windows(2).zip(of.chunks(2)) {
+                    let across = (piece[1] - piece[0]).normalize_or_zero().perp();
+                    out.extend(of.iter().map(|d| f64::from(d.dot(across))));
+                }
             } else {
                 out.extend(of.iter().flat_map(|d: &Vec2| [f64::from(d.x), f64::from(d.y)]));
             }
@@ -186,10 +188,16 @@ pub fn fit(table: &Table, picture: usize, knobs: &[Vec<Step>], size: [usize; 2])
             break;
         }
     }
-    // Two numbers for each point, and for a line one at each of its ends.
+    // Two numbers for each point, and for each piece of a line one at each of its ends.
     let kinds = whole.get("picture").and_then(|p| p.get(picture)?.get("links")?.as_array()).into_iter().flatten();
-    let line = kinds.map(|l| l.get("at").and_then(|a| a.get(0)).is_some_and(Value::is_array));
-    let links = line.zip(now.chunks(2)).map(|(line, r)| if line { r[0].abs().max(r[1].abs()) } else { r[0].hypot(r[1]) } as f32).collect();
+    let mut rest = &now[..];
+    let far = |l: &Value| {
+        let line = l.get("at").and_then(Value::as_array).filter(|a| a.iter().all(Value::is_array));
+        let (own, others) = rest.split_at(line.map_or(2, |a| 2 * (a.len() - 1)));
+        rest = others;
+        if line.is_some() { own.iter().fold(0.0, |far: f64, v| far.max(v.abs())) as f32 } else { own[0].hypot(own[1]) as f32 }
+    };
+    let links = kinds.map(far).collect();
     Ok(Fit { values, before, after: mean(&now), links, measured: now.len() })
 }
 

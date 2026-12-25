@@ -132,12 +132,12 @@ pub struct PictureSpec {
     pub off: bool,
 }
 
-/// A point, or a line by its two ends.
+/// A point, or a line by its two ends and all corners between them.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(untagged)]
 pub enum Spot {
     Point([f32; 2]),
-    Line([[f32; 2]; 2]),
+    Line(Vec<[f32; 2]>),
 }
 
 impl Spot {
@@ -256,9 +256,13 @@ impl Link {
         let [face] = named(faces, &l.face)?[..] else { return Err(format!("a link to {}, which are several", l.face).into()) };
         let (on, at) = (l.on.points(), l.at.points());
         if on.len() != at.len() {
-            return Err(format!("a link on {} ties a point to a line", l.face).into());
+            return Err(format!("a link on {} ties {} places to {}", l.face, on.len(), at.len()).into());
         }
-        if at.len() == 2 && at[0].distance(at[1]) < 1e-3 || on.len() == 2 && on[0].distance(on[1]) < 1e-6 {
+        if matches!(l.on, Spot::Line(_)) != matches!(l.at, Spot::Line(_)) || matches!(l.at, Spot::Line(_)) && at.len() < 2 {
+            return Err(format!("a link on {}: a line needs two ends, on both sides", l.face).into());
+        }
+        let short = |p: &[Vec2], least: f32| p.windows(2).any(|p| p[0].distance(p[1]) < least);
+        if short(&at, 1e-3) || short(&on, 1e-6) {
             return Err(format!("a link on {}: a line without a length", l.face).into());
         }
         Ok(Link { face, on: on.into_iter().map(|p| p * faces[face].size).collect(), at })
@@ -272,14 +276,16 @@ impl Link {
 }
 
 /// How far the ends of a link are apart. Of a line only how far the model's lies beside the drawn one: how long that was drawn says nothing.
+/// With corners each piece of it is a line of its own, so there are two for each, and a corner counts for both it belongs to.
 pub fn apart(drawn: &[Vec2], model: &[Vec2]) -> Vec<Vec2> {
-    match (drawn, model) {
-        ([a, b], [_, _]) => {
-            let across = (*b - *a).normalize_or_zero().perp();
-            model.iter().map(|p| across * (*p - *a).dot(across)).collect()
-        }
-        _ => drawn.iter().zip(model).map(|(d, m)| *m - *d).collect(),
+    if let ([d], [m]) = (drawn, model) {
+        return vec![*m - *d];
     }
+    let piece = |(d, m): (&[Vec2], &[Vec2])| {
+        let across = (d[1] - d[0]).normalize_or_zero().perp();
+        [m[0], m[1]].map(|p| across * (p - d[0]).dot(across))
+    };
+    drawn.windows(2).zip(model.windows(2)).flat_map(piece).collect()
 }
 
 /// The faces of all parts.

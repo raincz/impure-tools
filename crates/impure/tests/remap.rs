@@ -632,6 +632,30 @@ fn links_tell_where_a_picture_was_drawn_from() {
 }
 
 #[test]
+fn each_piece_of_a_line_tells_how_far_it_is_beside_its_own() {
+    // The front is drawn from 8 to 72; along the upper edge and down the right one, clicked where one likes on them.
+    let text = |more: &str| {
+        let front = FRONT.replace("origin = [40, 72]", "origin = [43, 70]");
+        assert_ne!(front, FRONT, "{FRONT}");
+        format!("{BLOCK}{front}links = [{more}{{ face = \"front\", on = [[0, 0], [1, 0], [1, 1]], at = [[14, 8], [72, 8], [72, 60]] }}]\n")
+    };
+    let table: toml::Table = toml::from_str(&text("")).unwrap();
+    let knobs: Vec<_> = groups(&table, 0).into_iter().filter(|g| g.name == "origin").flat_map(|g| g.knobs).collect();
+    let found = fit(&table, 0, &knobs, [80, 80]).unwrap();
+    assert_eq!((found.measured, found.links.len()), (4, 1));
+    assert!(found.after < 0.01 && (found.values[0] - 40.0).abs() < 0.01 && (found.values[1] - 72.0).abs() < 0.01, "{:?}", found.values);
+    // Each link has its own, however many numbers it takes.
+    let table: toml::Table = toml::from_str(&text("{ face = \"front\", on = [0, 1], at = [8, 72] }, ")).unwrap();
+    assert_eq!(fit(&table, 0, &knobs, [80, 80]).unwrap().links.len(), 2);
+
+    // As many places on both sides, and two at least.
+    for wrong in ["on = [[0, 0], [1, 0]], at = [[8, 8], [72, 8], [72, 72]]", "on = [[0, 0]], at = [[8, 8]]", "on = [0, 0], at = [[8, 8]]"] {
+        let text = format!("{BLOCK}{FRONT}links = [{{ face = \"front\", {wrong} }}]\n");
+        assert!(Model::new(toml::from_str(&text).unwrap(), |_| Ok(Image::new(80, 80, [0; 4]))).is_err(), "{wrong}");
+    }
+}
+
+#[test]
 fn links_find_a_camera_and_the_height_of_a_shape() {
     let look = |high: &str, camera: &str| {
         let block = BLOCK.replace("1.0, 1.0, 1.0", &format!("1.0, {high}, 1.0"));

@@ -74,12 +74,14 @@ Projections:
         { face = "lining", on = [[0.93, 0], [0.93, 1]], at = [[93.7, 115.1], [83.1, 115.1]] },
     ]
 
-"This place on the model is that one in the picture", as a point or as a line with two ends. `on` is on the face's texture, from 0 to 1 from the upper left corner, `at` in the picture's file in pixels, whatever its filters do. By themselves links change nothing. They are for two things, best in this order:
+"This place on the model is that one in the picture", as a point or as a line: two ends, and as many corners between them as one likes. Both sides have the same number of places, in the same order, and each piece from one place to the next is a line of its own. `on` is on the face's texture, from 0 to 1 from the upper left corner, `at` in the picture's file in pixels, whatever its filters do. By themselves links change nothing. They are for two things, best in this order:
 
 1. **To find where the picture was drawn from.** *Put it in place* in the viewer, or `impure fit MODEL PICTURE`, changes numbers until the links are as near to each other as can be. When the game's law is known (`steps`) that is only `at`, and two or three points will do. For a `camera` it takes four or more, not all on one flat face. Other numbers can be asked for, among them the sizes of a shape. Of a line only how far the model's lies beside the drawn one counts, not where on it its ends are. What remains is said for each link: one that is far off is a wrong click, or the shape is wrong.
 2. **To bend the picture** where it is not drawn as the shape is. The filter `links` brings each to where the model has it, all at once.
 
-In the viewer both are one thing, the filter *match points*: add it, or press *Match points* above the model. The picture lies flat beside the model. Click a place in one and the same in the other; corners of the model catch the mouse. The model shows at once what comes of it, unless the filter is off. *Put it in place* is the fit. Taking the filter out takes its points with it.
+In the viewer both are one thing, the filter *match points*: add it, or press *Match points* above the model. The picture lies flat beside the model. Click a place in one and the same in the other; corners of the model catch the mouse. With *Lines* one clicks on, place after place, until Enter or *End the line*. A point that is there already can be clicked for the next link: they then share that place, and move together when it is dragged. A click on the first place closes a line. A link is on one face, so a line that goes on over a corner to another face becomes several. The right button takes one place away. The model shows at once what comes of it, unless the filter is off. *Put it in place* is the fit. Taking the filter out takes its points with it.
+
+**What is right already** can be held where it is, so that nothing else warps it: click places on the model only, and press *Keep it as it is*. Such a guard is a link like any other, whose place in the picture is the one the model has there now. It also holds against stretches before and after the filter, along the whole of its line, unless these are for some `faces` only. Between guards the picture still gives way.
 
 ### Pictures that are made
 
