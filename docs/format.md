@@ -203,7 +203,7 @@ One object that is something else from each side. What it consists of are models
 | a figure drawn from eight sides | an upright plane for each, 45 degrees each, turned to its side. Where only five were drawn, the others are `mirror`ed |
 | a thing on a wall | the front picture, and one that stands out from the wall for who looks along it; at once, where both have their main feature in the same place |
 
-In the editor *Impure*, above everything else, is for what is shown from where. Beside it is each model, to be changed by itself, and + for another one. On the command line `FILE.toml:NAME` is one of them.
+In the editor *Impure*, above everything else, is for what is shown from where. Beside it is each model, to be changed by itself, and + for another one. A model can be duplicated there, to give it another picture. What was drawn from one side only needs no copy for the other: *repeat*, *mirrored, on the other side*, shows the same model once more, turned over. On the command line `FILE.toml:NAME` is one of them.
 
 In the library, `object::angles` gives the angles for the way from the object to the eye, and `Show::much` how much of a model is there.
 

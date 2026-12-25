@@ -1086,3 +1086,47 @@ fn one_looks_through_what_is_empty() {
     let first = |clear: bool| scene.of[scene.seen(&textures, &view, [0.0, 0.0], clear, 40, 40).get(15, 20).unwrap().face].show;
     assert_eq!((first(false), first(true)), (0, 1));
 }
+
+#[test]
+fn a_model_is_copied_and_what_is_shown_is_mirrored() {
+    let text = "format = 1\nname = \"m\"\n
+[[show]]\nmodel = \"side\"\nturn = 45\nat = [0.2, 0, 0.1]\naround = [22.5, 67.5]\nfade = 5\n
+# From the front.\n[[model]]\nname = \"front\"\n\n[[model.part]]\nshape = { kind = \"plane\", size = [1, 1], facing = \"front\" }\n
+# From aside.\n[[model]]\nname = \"side\"\n\n[[model.part]]\nshape = { kind = \"plane\", size = [1, 1], facing = \"front\" }\n
+[[model.picture]]\nfile = \"a.png\" # the first\nprojection = { kind = \"face\" }\n";
+    let load =
+        |t: &str| Impure::parse(t, std::path::Path::new("m.toml"), |_| Ok(Image::from_fn(8, 8, |x, _| [x as u8 * 30, 0, 0, 255]))).unwrap();
+    let names = |t: &str| load(t).models.iter().map(|m| m.name.clone()).collect::<Vec<_>>();
+    let mut d = Document::new(text).unwrap();
+    assert_eq!(d.duplicate_model(0).unwrap(), 1);
+    d.duplicate_model(1).unwrap();
+    assert_eq!(names(&d.text()), ["front", "front-2", "front-3", "side"]);
+    d.duplicate_model(3).unwrap();
+    let o = load(&d.text());
+    assert_eq!((o.models[4].name.as_str(), o.models[4].pictures.len()), ("side-2", 1));
+    // Shown where the old one is; the front was not shown at all.
+    assert_eq!(o.shows.len(), 2);
+    assert_eq!((o.shows[1].model, impure::object::Show { model: 3, ..o.shows[1].clone() }), (4, o.shows[0].clone()));
+    // What was there is as it was, with its comments, once each, and what is shown still comes first.
+    let made = d.text();
+    assert!(made.matches("# From aside.").count() == 1 && made.matches("# the first").count() == 2, "{made}");
+    assert!(made.find("[[show]]") < made.find("[[model]]"), "{made}");
+    // The copy is changed by itself.
+    let mut copy = Document::of(&made, Some(4)).unwrap();
+    copy.set(&path!["picture", 0, "file"], "b.png").unwrap();
+    assert!(copy.text().contains("\"a.png\" # the first") && copy.text().contains("\"b.png\""));
+
+    let mut d = Document::new(text).unwrap();
+    d.mirror_show(0).unwrap();
+    let o = load(&d.text());
+    assert!(o.shows[1].mirror && o.shows[1].turn == -45.0 && o.shows[1].around == [-67.5, -22.5] && o.shows[1].fade == 5.0);
+    // Every place is where its mirror image is.
+    let scene = o.scene();
+    let on = Vec2::new(0.2, 0.7);
+    let [a, b] = [0, 1].map(|n| scene.faces[n].at(on));
+    assert!((a * glam::Vec3::new(-1.0, 1.0, 1.0)).distance(b) < 1e-5, "{a} {b}");
+    // And twice is as before.
+    d.mirror_show(1).unwrap();
+    let o = load(&d.text());
+    assert_eq!(o.shows[2], o.shows[0]);
+}

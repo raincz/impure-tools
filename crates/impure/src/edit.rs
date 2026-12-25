@@ -373,6 +373,64 @@ impl Document {
         self.add_table("model", &format!("name = {name:?}\n"))
     }
 
+    /// The same model once more, right after it, under a name of its own. It is shown as the old one is first shown, right after that.
+    pub fn duplicate_model(&mut self, n: usize) -> Result<usize> {
+        let all = self.many("model")?;
+        let name = |m: &Table| m.get("name").and_then(|n| n.as_str()).unwrap_or_default().to_string();
+        let names: Vec<String> = all.iter().map(name).collect();
+        let mut new = all.get(n).cloned().ok_or_else(|| format!("there is no model {n}"))?;
+        // Of front-2 the next one is front-3, and not front-2-2.
+        let old = &names[n];
+        let stem = old.rsplit_once('-').filter(|(_, k)| k.parse::<usize>().is_ok()).map_or(old.as_str(), |s| s.0);
+        let free = (2..).map(|k| format!("{stem}-{k}")).find(|n| !names.contains(n)).unwrap_or_default();
+        new.insert("name", toml_edit::value(&free));
+        // A comment before it is about the old one.
+        new.decor_mut().set_prefix("\n");
+        all.insert(n + 1, new);
+        all.iter_mut().for_each(anywhere);
+        if self.all.contains_key("show") {
+            let shows = self.many("show")?;
+            let first = shows.iter().position(|s| s.get("model").and_then(|m| m.as_str()) == Some(old));
+            if let Some((k, mut show)) = first.and_then(|k| Some((k, shows.get(k)?.clone()))) {
+                show.insert("model", toml_edit::value(&free));
+                show.decor_mut().set_prefix("\n");
+                shows.insert(k + 1, show);
+                shows.iter_mut().for_each(anywhere);
+            }
+        }
+        Ok(n + 1)
+    }
+
+    /// What is shown on one side once more on the other one, as in a mirror: for what is even, or was drawn from one side only. It comes right
+    /// after it.
+    pub fn mirror_show(&mut self, n: usize) -> Result<usize> {
+        let all = self.many("show")?;
+        let mut new = all.get(n).cloned().ok_or("there is nothing to mirror")?;
+        let number = |v: Option<&Item>| v.and_then(|v| v.as_float().or(v.as_integer().map(|n| n as f64)));
+        let write = |v: f64| if v == v.trunc() { Value::from(v as i64) } else { Value::from(v) };
+        if let Some(turn) = number(new.get("turn")).filter(|t| *t != 0.0) {
+            new.insert("turn", Item::Value(write(-turn)));
+        }
+        if let Some(v) = new.get_mut("at").and_then(|a| a.get_mut(0))
+            && let Some(x) = number(Some(v)).filter(|x| *x != 0.0)
+        {
+            *v = Item::Value(write(-x));
+        }
+        if let Some(around) = new.get("around") {
+            let [a, b] = [0, 1].map(|i| number(around.get(i)).unwrap_or(0.0));
+            new.insert("around", Item::Value(Value::Array([write(-b), write(-a)].into_iter().collect())));
+        }
+        if new.get("mirror").and_then(|m| m.as_bool()) == Some(true) {
+            new.remove("mirror");
+        } else {
+            new.insert("mirror", toml_edit::value(true));
+        }
+        new.decor_mut().set_prefix("\n");
+        all.insert(n + 1, new);
+        all.iter_mut().for_each(anywhere);
+        Ok(n + 1)
+    }
+
     /// And wherever it is shown.
     pub fn remove_model(&mut self, n: usize) -> Result<()> {
         let all = self.many("model")?;

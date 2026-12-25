@@ -262,6 +262,11 @@ fn one(ui: &mut Ui, s: &mut State, n: usize, a: &Show, count: usize, from: [f32;
                     }
                 }
                 ui.menu_button("repeat", |ui| {
+                    let what = "The same model turned over and seen from the opposite side: from the left what this is from the right";
+                    if ui.button("mirrored, on the other side").on_hover_text(what).clicked() {
+                        change = Some(("mirror show", Box::new(move |d| d.mirror_show(n).map(|_| ()))));
+                        ui.close();
+                    }
                     for times in [2, 4, 8] {
                         if ui
                             .button(format!("{times} times around"))
@@ -380,6 +385,14 @@ fn models(ui: &mut Ui, s: &mut State) {
                 }
                 if ui.button("Change it").clicked() {
                     s.go(Some(n));
+                }
+                let what = "The same once more under another name, to change its picture for example. It is shown as this one is";
+                if ui.button("Duplicate").on_hover_text(what).clicked() {
+                    s.done();
+                    s.edit_whole("duplicate model", |d| d.duplicate_model(n).map(|_| ()));
+                    // Its entry is what one wants to change next.
+                    let new = shows(&s.file_table).ok().and_then(|all| all.iter().position(|a| a.model == n + 1));
+                    s.show = new.unwrap_or(s.show);
                 }
                 if ui
                     .add_enabled(all.len() > 1, egui::Button::new("x").small())
