@@ -343,8 +343,8 @@ pub fn picture(ui: &mut Ui, s: &mut State) {
         ui.strong("Filters");
         ui.menu_button("Add", |ui| {
             let what = "Places on the model tied to places in the picture, which is bent until they meet";
-            if ui.button("Match points").on_hover_text(what).clicked() {
-                s.match_points(false);
+            if ui.button("Anchors").on_hover_text(what).clicked() {
+                s.open_anchors(false);
                 ui.close();
             }
             for (name, what, text) in new_filters(w, h) {
@@ -378,9 +378,9 @@ pub fn picture(ui: &mut Ui, s: &mut State) {
             let kind = f.get("kind").and_then(Value::as_str).unwrap_or("?");
             let says = match (kind, f.get("by")) {
                 ("stretch", Some(by)) => format!("{}  stretch by {by}", i + 1),
-                ("links", _) => {
-                    let n = spec.get("links").and_then(Value::as_array).map_or(0, Vec::len);
-                    format!("{}  match points ({n})", i + 1)
+                ("anchors", _) => {
+                    let n = spec.get("anchors").and_then(Value::as_array).map_or(0, Vec::len);
+                    format!("{}  anchors ({n})", i + 1)
                 }
                 _ => format!("{}  {kind}", i + 1),
             };
@@ -392,8 +392,8 @@ pub fn picture(ui: &mut Ui, s: &mut State) {
                     s.done();
                     s.edit("remove", |d| {
                         // The points are the filter's, and go with it.
-                        if kind == "links" {
-                            d.clear_links(k)?;
+                        if kind == "anchors" {
+                            d.clear_anchors(k)?;
                         }
                         d.remove_filter(k, i)
                     });
@@ -426,12 +426,12 @@ pub fn picture(ui: &mut Ui, s: &mut State) {
             });
         }
     }
-    let points = spec.get("links").and_then(Value::as_array).map_or(0, Vec::len);
-    if points > 0 && !filters.iter().any(|f| f.get("kind").and_then(Value::as_str) == Some("links")) {
+    let points = spec.get("anchors").and_then(Value::as_array).map_or(0, Vec::len);
+    if points > 0 && !filters.iter().any(|f| f.get("kind").and_then(Value::as_str) == Some("anchors")) {
         ui.horizontal(|ui| {
-            ui.weak(format!("{points} points matched, and not used"));
+            ui.weak(format!("{points} anchors, and not used"));
             if ui.button("Open").clicked() {
-                s.match_points(true);
+                s.open_anchors(true);
             }
         });
     }

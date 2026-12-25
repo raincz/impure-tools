@@ -115,8 +115,8 @@ pub fn tools(ui: &mut Ui, s: &mut State) {
         let Some(plane) = Plane::of(s) else {
             let what = "The picture then floats beside the model, before the side you look at, and its pixels go straight from there onto whatever they \
                         meet. This takes the place of the way it is projected now";
-            if ui.button("Match points").on_hover_text(POINTS).clicked() {
-                s.match_points(false);
+            if ui.button("Anchors").on_hover_text(POINTS).clicked() {
+                s.open_anchors(false);
                 return;
             }
             if ui.button("Let it float").on_hover_text(what).clicked() {
@@ -156,8 +156,8 @@ pub fn tools(ui: &mut Ui, s: &mut State) {
         if ui.button("Look from there").on_hover_text("Turns the model so that one sees it as the picture does").clicked() {
             (s.orbit.yaw, s.orbit.pitch, s.orbit.to) = (plane.turn, plane.tilt.clamp(-89.0, 89.0), middle);
         }
-        if ui.button("Match points").on_hover_text(POINTS).clicked() {
-            s.match_points(false);
+        if ui.button("Anchors").on_hover_text(POINTS).clicked() {
+            s.open_anchors(false);
         }
     });
 }

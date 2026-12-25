@@ -1,10 +1,10 @@
-//! Finding numbers of a model from links: where a picture was drawn from, or how large a shape is, so that the places tied together meet.
+//! Finding numbers of a model from anchors: where a picture was drawn from, or how large a shape is, so that the places tied together meet.
 
 use crate::Result;
 use crate::edit::Step;
 use crate::filter::Chain;
 use crate::geometry::Face;
-use crate::model::{Link, PictureSpec, Spec, apart, faces_of, view_of};
+use crate::model::{Anchor, PictureSpec, Spec, apart, faces_of, view_of};
 use crate::projection::{Projection, axes};
 use crate::remap::each;
 use glam::{Quat, Vec2, Vec3};
@@ -13,11 +13,11 @@ use toml::{Table, Value};
 pub struct Fit {
     /// The new numbers, in the order they were asked for.
     pub values: Vec<f64>,
-    /// How far the links were apart, and are now, in pixels: the root of the mean square.
+    /// How far the anchors were apart, and are now, in pixels: the root of the mean square.
     pub before: f32,
     pub after: f32,
-    /// How far each link is apart now, by its worse end: to find the wrong click, or the wrong shape.
-    pub links: Vec<f32>,
+    /// How far each anchor is apart now, by its worse end: to find the wrong click, or the wrong shape.
+    pub anchors: Vec<f32>,
     /// How many things were measured. With fewer than there are numbers to find they are not all determined.
     pub measured: usize,
 }
@@ -30,7 +30,7 @@ pub struct Group {
     pub usual: bool,
 }
 
-/// What may be found for a picture: the numbers of its projection, and those of the shapes its links are on.
+/// What may be found for a picture: the numbers of its projection, and those of the shapes its anchors are on.
 pub fn groups(table: &Table, picture: usize) -> Vec<Group> {
     let mut table = table.clone();
     complete(&mut table, picture);
@@ -55,8 +55,8 @@ pub fn groups(table: &Table, picture: usize) -> Vec<Group> {
             "plane" if deep(&table, picture) => &["at", "pixels", "turn", "tilt", "roll"],
             "plane" => &["at", "pixels"],
             "linear" => &["origin", "x", "y", "z"],
-            // One that looks level goes on doing so: what it looks at is so far away that it stands for a direction.
-            "camera" if level(p) => &["eye", "focal", "middle"],
+            // From which side it looks is for a person to say: mostly it is straight from one of them.
+            "level" => &["eye", "focal", "middle"],
             "camera" => &["eye", "to", "focal"],
             _ => &[],
         };
@@ -64,8 +64,8 @@ pub fn groups(table: &Table, picture: usize) -> Vec<Group> {
             add(k.clone(), crate::path!["picture", picture, "projection", k.as_str()].to_vec(), v, usual.contains(&k.as_str()));
         }
     }
-    let links = p.get("links").and_then(Value::as_array).cloned().unwrap_or_default();
-    let faces: Vec<&str> = links.iter().filter_map(|l| l.get("face")?.as_str()).collect();
+    let anchors = p.get("anchors").and_then(Value::as_array).cloned().unwrap_or_default();
+    let faces: Vec<&str> = anchors.iter().filter_map(|l| l.get("face")?.as_str()).collect();
     for (n, part) in table.get("part").and_then(Value::as_array).into_iter().flatten().enumerate() {
         let name = part.get("name").and_then(Value::as_str).unwrap_or_default();
         let of = |f: &&str| if name.is_empty() { !f.contains('.') } else { f.strip_prefix(name).is_some_and(|r| r.starts_with('.')) };
@@ -79,19 +79,14 @@ pub fn groups(table: &Table, picture: usize) -> Vec<Group> {
     out
 }
 
-fn level(picture: &Value) -> bool {
-    let place = |k: &str| picture.get("projection")?.get(k)?.clone().try_into::<[f32; 3]>().ok().map(Vec3::from);
-    place("eye").zip(place("to")).is_some_and(|(eye, to)| eye.distance(to) > 1e3)
-}
-
-/// Whether the links of a picture are on places that do not all lie in one plane. Only then do they tell from which side it was drawn: on a
+/// Whether the anchors of a picture are on places that do not all lie in one plane. Only then do they tell from which side it was drawn: on a
 /// flat thing, turned to the left and turned to the right look the same.
 pub fn deep(table: &Table, picture: usize) -> bool {
     let places = || -> Option<Vec<Vec3>> {
         let faces = faces_of(&table.get("part")?.clone().try_into::<Vec<crate::model::Part>>().ok()?).ok()?;
-        let links: Vec<crate::model::LinkSpec> = table.get("picture")?.get(picture)?.get("links")?.clone().try_into().ok()?;
-        let links = links.iter().map(|l| Link::new(&faces, l).ok()).collect::<Option<Vec<_>>>()?;
-        Some(links.iter().flat_map(|l| l.on.iter().map(|&on| faces[l.face].at(on))).collect())
+        let anchors: Vec<crate::model::AnchorSpec> = table.get("picture")?.get(picture)?.get("anchors")?.clone().try_into().ok()?;
+        let anchors = anchors.iter().map(|l| Anchor::new(&faces, l).ok()).collect::<Option<Vec<_>>>()?;
+        Some(anchors.iter().flat_map(|l| l.on.iter().map(|&on| faces[l.face].at(on))).collect())
     };
     let Some(places) = places().filter(|p| p.len() > 3) else { return false };
     let from = |a: Vec3| places.iter().map(move |&p| p - a);
@@ -163,10 +158,10 @@ pub fn fit(table: &Table, picture: usize, knobs: &[Vec<Step>], size: [usize; 2])
         }
         // Such as a camera that sees nothing any more: not that way.
         let Ok(view) = view_of(&p, &faces, tall, size) else { return Ok(None) };
-        let filters = Chain::new(&p.filters, |_| Ok(Vec::new()))?.without_links();
+        let filters = Chain::new(&p.filters, |_| Ok(Vec::new()))?.without_anchors();
         let mut out = Vec::new();
-        for l in &p.links {
-            let l = Link::new(&faces, l)?;
+        for l in &p.anchors {
+            let l = Anchor::new(&faces, l)?;
             let Some((drawn, model)) = l.ends(&filters, &view, &faces, size[0] as f32) else { return Ok(None) };
             let of = apart(&drawn, &model);
             if drawn.len() > 1 {
@@ -180,9 +175,9 @@ pub fn fit(table: &Table, picture: usize, knobs: &[Vec<Step>], size: [usize; 2])
         }
         Ok(Some(out))
     };
-    let mut now = off(&values)?.ok_or("with the numbers as they are a link cannot be in the picture")?;
+    let mut now = off(&values)?.ok_or("with the numbers as they are an anchor cannot be in the picture")?;
     if now.is_empty() {
-        return Err("the picture has no links".into());
+        return Err("the picture has no anchors".into());
     }
     let room_now = |x: &[f64]| spec(x).and_then(|(parts, _, p)| Ok(room(&p, &faces_of(&parts)?)));
     let room_before = room_now(&values)?.0;
@@ -212,7 +207,7 @@ pub fn fit(table: &Table, picture: usize, knobs: &[Vec<Step>], size: [usize; 2])
         place.iter().zip(by.to_array()).for_each(|(&k, by)| values[k] += f64::from(by));
     }
     // Two numbers for each point, and for each piece of a line one at each of its ends.
-    let kinds = whole.get("picture").and_then(|p| p.get(picture)?.get("links")?.as_array()).into_iter().flatten();
+    let kinds = whole.get("picture").and_then(|p| p.get(picture)?.get("anchors")?.as_array()).into_iter().flatten();
     let mut rest = &now[..];
     let far = |l: &Value| {
         let line = l.get("at").and_then(Value::as_array).filter(|a| a.iter().all(Value::is_array));
@@ -220,16 +215,16 @@ pub fn fit(table: &Table, picture: usize, knobs: &[Vec<Step>], size: [usize; 2])
         rest = others;
         if line.is_some() { own.iter().fold(0.0, |far: f64, v| far.max(v.abs())) as f32 } else { own[0].hypot(own[1]) as f32 }
     };
-    let links = kinds.map(far).collect();
-    Ok(Fit { values, before, after: mean(&now), links, measured: now.len() })
+    let anchors = kinds.map(far).collect();
+    Ok(Fit { values, before, after: mean(&now), anchors, measured: now.len() })
 }
 
-/// A kind of projection, with the numbers that suit the links best.
+/// A kind of projection, with the numbers that suit the anchors best.
 pub struct Kind {
     pub name: &'static str,
     /// As it is written in a model.
     pub projection: String,
-    /// How far the links are still apart, as [`Fit::after`].
+    /// How far the anchors are still apart, as [`Fit::after`].
     pub after: f32,
     /// How many numbers were found, and from how many measurements.
     pub knobs: usize,
@@ -237,7 +232,7 @@ pub struct Kind {
 }
 
 /// Which kind of projection a picture may be drawn in: each is tried from several beginnings, and the best comes first. It has to be a
-/// [plane](Projection::Plane) or a [camera](Projection::Camera) now, which tells roughly from which side it was drawn. More numbers always
+/// [plane](Projection::Plane) or a camera now, which tells roughly from which side it was drawn. More numbers always
 /// fit a little better, so only a clear difference says anything.
 pub fn kinds(table: &Table, picture: usize, size: [usize; 2]) -> Result<Vec<Kind>> {
     let mut whole = table.clone();
@@ -251,6 +246,7 @@ pub fn kinds(table: &Table, picture: usize, size: [usize; 2]) -> Result<Vec<Kind
     let back = match spec.projection {
         Projection::Plane { turn, tilt, roll, .. } => axes(turn, tilt, roll)[2],
         Projection::Camera { eye, to, .. } => (Vec3::from(eye) - Vec3::from(to)).normalize_or(Vec3::Z),
+        Projection::Level { from, .. } => axes(from, 0.0, 0.0)[2],
         _ => return Err("only for a picture that is a plane or a camera now".into()),
     };
     // The nearest of the four sides.
@@ -258,9 +254,9 @@ pub fn kinds(table: &Table, picture: usize, size: [usize; 2]) -> Result<Vec<Kind
     let [w, h] = size.map(|v| v as f32);
     let pixels = w.max(h) / long;
     let numbers = |v: Vec3| format!("[{}, {}, {}]", v.x, v.y, v.z);
-    let camera = |away: f32, back: Vec3, far: f32| {
+    let camera = |away: f32| {
         let eye = middle + back * away * long;
-        let (to, focal) = (eye - back * far, pixels * away * long);
+        let (to, focal) = (middle, pixels * away * long);
         format!(
             "{{ kind = \"camera\", eye = {}, to = {}, focal = {focal}, middle = [{}, {}] }}",
             numbers(eye),
@@ -275,13 +271,15 @@ pub fn kinds(table: &Table, picture: usize, size: [usize; 2]) -> Result<Vec<Kind
         let at = numbers(middle + axes(turn, tilt, 0.0)[2] * long);
         format!("{{ kind = \"plane\", at = {at}, turn = {turn}, tilt = {tilt}, roll = 0.0, pixels = {pixels} }}")
     };
-    // So far ahead that the way it looks does not change when the eye moves.
-    let level = |away: f32| camera(away, side, 1e4 * long);
+    let level = |away: f32| {
+        let (eye, from) = (numbers(middle + side * away * long), side.x.atan2(side.z).to_degrees());
+        format!("{{ kind = \"level\", from = {from}, eye = {eye}, focal = {}, middle = [{}, {}] }}", pixels * away * long, w / 2.0, h / 2.0)
+    };
     let flat = !deep(&whole, picture);
     let tries: [(&'static str, &[&str], Vec<String>); 3] = [
         ("plane", if flat { &["at", "pixels"] } else { &["at", "pixels", "turn", "tilt", "roll"] }, vec![plane(tilt), plane(5.0)]),
         ("level camera", &["eye", "focal", "middle"], vec![level(2.0), level(4.0), level(8.0)]),
-        ("camera", &["eye", "to", "focal"], [2.0, 4.0, 8.0].map(|a| camera(a, back, a * long)).into()),
+        ("camera", &["eye", "to", "focal"], [2.0, 4.0, 8.0].map(camera).into()),
     ];
     let one = |_: usize, (name, keys, begins): &(&'static str, &[&str], Vec<String>)| -> Result<Option<Kind>> {
         let mut best: Option<Kind> = None;
@@ -313,10 +311,10 @@ pub fn kinds(table: &Table, picture: usize, size: [usize; 2]) -> Result<Vec<Kind
     };
     let mut out: Vec<Kind> = each(&tries, one).into_iter().collect::<Result<Vec<_>>>()?.into_iter().flatten().collect();
     out.sort_by(|a, b| a.after.total_cmp(&b.after));
-    if out.is_empty() { Err("no kind of projection fits: are there links?".into()) } else { Ok(out) }
+    if out.is_empty() { Err("no kind of projection fits: are there anchors?".into()) } else { Ok(out) }
 }
 
-/// Another kind of projection than the one it has, if that is clearly better than `after`, and the links can tell.
+/// Another kind of projection than the one it has, if that is clearly better than `after`, and the anchors can tell.
 pub fn another_kind(table: &Table, picture: usize, size: [usize; 2], after: f32) -> Option<Kind> {
     if !deep(table, picture) {
         return None;
@@ -341,7 +339,7 @@ fn stand(p: &mut PictureSpec, by: Vec3) {
     }
 }
 
-/// None if a link cannot be in the picture with these numbers.
+/// None if an anchor cannot be in the picture with these numbers.
 type Off<'a> = dyn Fn(&[f64]) -> Result<Option<Vec<f64>>> + 'a;
 
 /// Changes the values until what `off` makes of them is as small as can be, each of it with its weight. `now`: what it makes of them.

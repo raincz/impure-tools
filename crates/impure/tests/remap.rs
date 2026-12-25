@@ -356,6 +356,7 @@ fn a_mirrored_copy_shows_the_mirror_image_on_the_other_side() {
         r#"{ kind = "plane", at = [0.4, 1.3, 2], turn = 25, tilt = 30, roll = 10, pixels = 60 }"#,
         r#"{ kind = "linear", origin = [90, 150], x = [64, 32], y = [3, -80], z = [-60, 30] }"#,
         r#"{ kind = "camera", eye = [2.5, 2.0, 2.5], to = [0.1, 0.5, 0], focal = 300, middle = [90, 100] }"#,
+        r#"{ kind = "level", from = 10, eye = [2.2, 1.5, 2.5], focal = 200, middle = [230, 40] }"#,
     ];
     for projection in projections {
         let text = format!(
@@ -592,14 +593,14 @@ fn a_gradient_may_change_unevenly() {
     assert_eq!((gray("1"), gray("2"), gray("0.5")), (150, 125, 171));
 }
 
-/// The links of a picture, as somebody would click them: places on faces, and to a tenth of a pixel where they are drawn.
+/// The anchors of a picture, as somebody would click them: places on faces, and to a tenth of a pixel where they are drawn.
 fn clicked(m: &Model, places: &[(&str, [f32; 2])]) -> String {
     let one = |(face, on): &(&str, [f32; 2])| {
         let n = m.faces.iter().position(|f| f.name == *face).unwrap();
         let at = m.pictures[0].place(&m.faces, n, Vec2::from(*on) * m.faces[n].size).unwrap();
         format!("{{ face = {face:?}, on = [{}, {}], at = [{:.1}, {:.1}] }}", on[0], on[1], at.x, at.y)
     };
-    format!("links = [{}]", places.iter().map(one).collect::<Vec<_>>().join(", "))
+    format!("anchors = [{}]", places.iter().map(one).collect::<Vec<_>>().join(", "))
 }
 
 const CORNERS: [(&str, [f32; 2]); 7] = [
@@ -613,16 +614,16 @@ const CORNERS: [(&str, [f32; 2]); 7] = [
 ];
 
 #[test]
-fn links_tell_where_a_picture_was_drawn_from() {
+fn anchors_tell_where_a_picture_was_drawn_from() {
     let look = |at: &str| {
         format!(
             "{BLOCK}[[picture]]\nfile = \"p-300x300\"\n{at}
             projection = {{ kind = \"steps\", sizes = [100, 65, 43], middle = [240, 60], eye = 1.8 }}\n"
         )
     };
-    let links = clicked(&model(&look("at = [-1.5, 0, -0.5]"), None), &CORNERS);
+    let anchors = clicked(&model(&look("at = [-1.5, 0, -0.5]"), None), &CORNERS);
     // Nobody has said where it stands.
-    let table: toml::Table = toml::from_str(&(look("") + &links)).unwrap();
+    let table: toml::Table = toml::from_str(&(look("") + &anchors)).unwrap();
     let knobs: Vec<_> = groups(&table, 0).into_iter().filter(|g| g.usual).flat_map(|g| g.knobs).collect();
     assert_eq!(knobs.len(), 3, "only where it stands: the law is known");
     let found = fit(&table, 0, &knobs, [300, 300]).unwrap();
@@ -630,7 +631,7 @@ fn links_tell_where_a_picture_was_drawn_from() {
     for (v, right) in found.values.iter().zip([-1.5, 0.0, -0.5]) {
         assert!((v - right).abs() < 3e-3, "{:?}", found.values);
     }
-    let mut d = Document::new(&(look("") + &links)).unwrap();
+    let mut d = Document::new(&(look("") + &anchors)).unwrap();
     d.put_fit(0, &knobs, &found.values).unwrap();
     let m = Model::new(toml::from_str(&d.text()).unwrap(), |_| Ok(Image::new(300, 300, [0; 4]))).unwrap();
     assert!(m.pictures[0].ends(&m.faces).into_iter().flatten().all(|(a, b)| a[0].distance(b[0]) < 0.2));
@@ -642,51 +643,54 @@ fn each_piece_of_a_line_tells_how_far_it_is_beside_its_own() {
     let text = |more: &str| {
         let front = FRONT.replace("origin = [40, 72]", "origin = [43, 70]");
         assert_ne!(front, FRONT, "{FRONT}");
-        format!("{BLOCK}{front}links = [{more}{{ face = \"front\", on = [[0, 0], [1, 0], [1, 1]], at = [[14, 8], [72, 8], [72, 60]] }}]\n")
+        format!(
+            "{BLOCK}{front}anchors = [{more}{{ face = \"front\", on = [[0, 0], [1, 0], [1, 1]], at = [[14, 8], [72, 8], [72, 60]] }}]\n"
+        )
     };
     let table: toml::Table = toml::from_str(&text("")).unwrap();
     let knobs: Vec<_> = groups(&table, 0).into_iter().filter(|g| g.name == "origin").flat_map(|g| g.knobs).collect();
     let found = fit(&table, 0, &knobs, [80, 80]).unwrap();
-    assert_eq!((found.measured, found.links.len()), (4, 1));
+    assert_eq!((found.measured, found.anchors.len()), (4, 1));
     assert!(found.after < 0.01 && (found.values[0] - 40.0).abs() < 0.01 && (found.values[1] - 72.0).abs() < 0.01, "{:?}", found.values);
-    // Each link has its own, however many numbers it takes.
+    // Each anchor has its own, however many numbers it takes.
     let table: toml::Table = toml::from_str(&text("{ face = \"front\", on = [0, 1], at = [8, 72] }, ")).unwrap();
-    assert_eq!(fit(&table, 0, &knobs, [80, 80]).unwrap().links.len(), 2);
+    assert_eq!(fit(&table, 0, &knobs, [80, 80]).unwrap().anchors.len(), 2);
 
     // As many places on both sides, and two at least.
     for wrong in ["on = [[0, 0], [1, 0]], at = [[8, 8], [72, 8], [72, 72]]", "on = [[0, 0]], at = [[8, 8]]", "on = [0, 0], at = [[8, 8]]"] {
-        let text = format!("{BLOCK}{FRONT}links = [{{ face = \"front\", {wrong} }}]\n");
+        let text = format!("{BLOCK}{FRONT}anchors = [{{ face = \"front\", {wrong} }}]\n");
         assert!(Model::new(toml::from_str(&text).unwrap(), |_| Ok(Image::new(80, 80, [0; 4]))).is_err(), "{wrong}");
     }
 }
 
 #[test]
-fn links_tell_how_a_floating_picture_was_turned_even_if_one_is_wrong() {
+fn anchors_tell_how_a_floating_picture_was_turned_even_if_one_is_wrong() {
     let look = |plane: &str| format!("{BLOCK}[[picture]]\nfile = \"p-200x200\"\nprojection = {{ kind = \"plane\", {plane} }}\n");
     let right = model(&look("at = [1.2, 1.7, 1.6], pixels = 100, turn = 37, tilt = 32, roll = 5"), None);
-    let run = |links: &str| {
-        let table: toml::Table = toml::from_str(&(look("at = [0, 0.5, 2], pixels = 80, turn = 10, tilt = 10, roll = 0") + links)).unwrap();
+    let run = |anchors: &str| {
+        let table: toml::Table =
+            toml::from_str(&(look("at = [0, 0.5, 2], pixels = 80, turn = 10, tilt = 10, roll = 0") + anchors)).unwrap();
         let usual: Vec<_> = groups(&table, 0).into_iter().filter(|g| g.usual).collect();
         let names: Vec<String> = usual.iter().flat_map(|g| g.knobs.iter().map(|_| g.name.clone())).collect();
         let knobs: Vec<_> = usual.into_iter().flat_map(|g| g.knobs).collect();
         (names, fit(&table, 0, &knobs, [200, 200]).unwrap())
     };
-    let near = |links: &str, most: f64| {
-        let (names, found) = run(links);
+    let near = |anchors: &str, most: f64| {
+        let (names, found) = run(anchors);
         for (name, right) in [("turn", 37.0), ("tilt", 32.0), ("roll", 5.0), ("pixels", 100.0)] {
             let v = found.values[names.iter().position(|n| n == name).unwrap()];
             assert!((v - right).abs() < most, "{name} {v}");
         }
         found
     };
-    let links = clicked(&right, &CORNERS);
-    near(&links, 0.2);
+    let anchors = clicked(&right, &CORNERS);
+    near(&anchors, 0.2);
     // One of the clicks went 30 pixels wide. The others are right, and it is known which one was wrong.
-    let at = links.find("at = [").unwrap() + 6;
-    let end = at + links[at..].find(',').unwrap();
-    let wrong = format!("{}{}{}", &links[..at], links[at..end].parse::<f32>().unwrap() + 30.0, &links[end..]);
+    let at = anchors.find("at = [").unwrap() + 6;
+    let end = at + anchors[at..].find(',').unwrap();
+    let wrong = format!("{}{}{}", &anchors[..at], anchors[at..end].parse::<f32>().unwrap() + 30.0, &anchors[end..]);
     let found = near(&wrong, 1.0);
-    assert!(found.links[0] > 25.0 && found.links[1..].iter().all(|&l| l < 1.0), "{:?}", found.links);
+    assert!(found.anchors[0] > 25.0 && found.anchors[1..].iter().all(|&l| l < 1.0), "{:?}", found.anchors);
 
     // From one flat side nobody can tell, so it is not asked for.
     let (names, _) = run(&clicked(&right, &CORNERS[..4]));
@@ -694,14 +698,14 @@ fn links_tell_how_a_floating_picture_was_turned_even_if_one_is_wrong() {
 }
 
 #[test]
-fn links_find_a_camera_and_the_height_of_a_shape() {
+fn anchors_find_a_camera_and_the_height_of_a_shape() {
     let look = |high: &str, camera: &str| {
         let block = BLOCK.replace("1.0, 1.0, 1.0", &format!("1.0, {high}, 1.0"));
         format!("{block}[[picture]]\nfile = \"p-300x300\"\nprojection = {{ kind = \"camera\", middle = [150, 150], {camera} }}\n")
     };
-    let links = clicked(&model(&look("1.0", "eye = [2.4, 1.9, 2.6], to = [0.1, 0.4, 0], focal = 400"), None), &CORNERS);
+    let anchors = clicked(&model(&look("1.0", "eye = [2.4, 1.9, 2.6], to = [0.1, 0.4, 0], focal = 400"), None), &CORNERS);
     let run = |high: &str, camera: &str, more: &[&str]| {
-        let table: toml::Table = toml::from_str(&(look(high, camera) + &links)).unwrap();
+        let table: toml::Table = toml::from_str(&(look(high, camera) + &anchors)).unwrap();
         let knobs: Vec<_> = groups(&table, 0).into_iter().filter(|g| more.contains(&g.name.as_str())).flat_map(|g| g.knobs).collect();
         fit(&table, 0, &knobs, [300, 300]).unwrap()
     };
@@ -713,15 +717,15 @@ fn links_find_a_camera_and_the_height_of_a_shape() {
 }
 
 #[test]
-fn what_is_linked_is_brought_together() {
+fn what_is_anchored_is_brought_together() {
     // One line of the front lies 5 pixels too low in the picture, one point 4 too far to the right.
     let text = FRONT.to_string()
-        + r#"links = [
+        + r#"anchors = [
             { face = "front", on = [[0, 0.5], [1, 0.5]], at = [[8, 45], [72, 45]] },
             { face = "front", on = [0.25, 0.9], at = [28, 65.6] },
             { face = "front", on = [0.9, 0.1], at = [65.6, 14.4] },
         ]
-        filters = [{ kind = "links", reach = 12 }]"#;
+        filters = [{ kind = "anchors", reach = 12 }]"#;
     let image = Image::from_fn(80, 80, |x, y| [x as u8, y as u8, 50, 255]);
     let m = Model::new(toml::from_str(&[BLOCK, &text].concat()).unwrap(), |_| Ok(image.clone())).unwrap();
     let t = &remap(&m, None).textures[0];
@@ -769,7 +773,7 @@ fn a_floating_plane_draws_on_whatever_is_before_it() {
 
 #[test]
 fn what_one_looks_at_has_the_numbers_of_the_file() {
-    let text = format!("{BLOCK}{FRONT}links = [{{ face = \"front\", on = [0, 0], at = [20.5, 30.5] }}]\n");
+    let text = format!("{BLOCK}{FRONT}anchors = [{{ face = \"front\", on = [0, 0], at = [20.5, 30.5] }}]\n");
     let image = Image::from_fn(80, 80, |x, y| [x as u8 * 3, y as u8 * 3, 50, 255]);
     let m = Model::new(toml::from_str(&text).unwrap(), |_| Ok(image.clone())).unwrap();
     let part = Some([20.0, 30.0, 40.0, 45.0]);
@@ -778,7 +782,7 @@ fn what_one_looks_at_has_the_numbers_of_the_file() {
     assert_eq!((plain.w, plain.h), (20 * 40 + 44, 15 * 40 + 44));
     let middle = |x: usize, y: usize| plain.get(44 + (x - 20) * 40 + 11, 44 + (y - 30) * 40 + 11);
     assert_eq!((middle(20, 30), middle(33, 41)), ([60, 90, 50, 255], [99, 123, 50, 255]));
-    // The link is a ring around its place.
+    // The anchor is a ring around its place.
     let drawn = look::picture(&m, 0, Look { part, plain: false });
     assert_ne!(drawn.get(44 + 20 + 5, 44 + 20), plain.get(44 + 20 + 5, 44 + 20));
     assert_eq!(drawn.get(44 + 13 * 40 + 11, 44 + 11 * 40 + 11), [99, 123, 50, 255]);
@@ -792,8 +796,8 @@ fn what_one_looks_at_has_the_numbers_of_the_file() {
 
 #[test]
 fn a_judge_knows_a_face_that_is_elsewhere_and_a_fold() {
-    let judge = |links: &str| {
-        let text = format!("{BLOCK}{FRONT}filters = [{{ kind = \"links\" }}]\nlinks = [{links}]\n");
+    let judge = |anchors: &str| {
+        let text = format!("{BLOCK}{FRONT}filters = [{{ kind = \"anchors\" }}]\nanchors = [{anchors}]\n");
         let image =
             Image::from_fn(80, 80, |x, y| [x as u8, y as u8, 50, if (8..72).contains(&x) && (8..72).contains(&y) { 255 } else { 0 }]);
         let m = Model::new(toml::from_str(&text).unwrap(), |_| Ok(image.clone())).unwrap();
@@ -801,27 +805,27 @@ fn a_judge_knows_a_face_that_is_elsewhere_and_a_fold() {
     };
     let all = "{ face = \"front\", on = [[0, 0], [1, 0], [1, 1]], at = [[8, 8], [72, 8], [72, 72]] }";
     let right = judge(all);
-    assert!(right.links[0].unwrap() < 0.01 && right.faces[0].2 == 4 && right.folded == 0.0 && right.missing + right.extra < 0.01);
+    assert!(right.anchors[0].unwrap() < 0.01 && right.faces[0].2 == 4 && right.folded == 0.0 && right.missing + right.extra < 0.01);
     // Two places that are side by side on the model, and the other way round in the picture.
     let wrong = judge(&format!(
         "{all}, {{ face = \"front\", on = [0.45, 0.5], at = [50, 40] }}, {{ face = \"front\", on = [0.55, 0.5], at = [30, 40] }}"
     ));
-    assert!(wrong.folded > 0.02 && wrong.links[1].unwrap() > 10.0, "{}", wrong.folded);
+    assert!(wrong.folded > 0.02 && wrong.anchors[1].unwrap() > 10.0, "{}", wrong.folded);
 }
 
 #[test]
-fn the_kind_of_projection_is_told_by_the_links() {
+fn the_kind_of_projection_is_told_by_the_anchors() {
     let look = |p: &str| format!("{BLOCK}[[picture]]\nfile = \"p-200x200\"\nprojection = {{ {p} }}\n");
     let begin = look("kind = \"plane\", at = [0, 0.5, 2], pixels = 80, turn = 10, tilt = 10, roll = 0");
     let best = |drawn: &str| {
-        let links = clicked(&model(&look(drawn), None), &CORNERS);
-        fit::kinds(&toml::from_str(&(begin.clone() + &links)).unwrap(), 0, [200, 200]).unwrap()
+        let anchors = clicked(&model(&look(drawn), None), &CORNERS);
+        fit::kinds(&toml::from_str(&(begin.clone() + &anchors)).unwrap(), 0, [200, 200]).unwrap()
     };
     let error = |k: &[fit::Kind], name: &str| k.iter().find(|k| k.name == name).unwrap().after;
     // From the front, but aside and above, so that the picture is cut out far from where the lines meet.
     let level = best("kind = \"camera\", eye = [0.9, 1.5, 3], to = [0.9, 1.5, -1000], focal = 300, middle = [190, -20]");
     assert!(error(&level, "level camera") < 0.1 && error(&level, "plane") > 1.0, "{}", error(&level, "plane"));
-    assert!(level[0].projection.contains("camera"));
+    assert!(level[0].projection.contains("\"level\"") && level[0].projection.contains("from = 0"), "{}", level[0].projection);
     // It is taken by itself only if it is clearly better, and never from one flat side.
     let table = |drawn: &str, places: &[(&str, [f32; 2])]| -> toml::Table {
         toml::from_str(&(begin.clone() + &clicked(&model(&look(drawn), None), places))).unwrap()
@@ -836,7 +840,7 @@ fn the_kind_of_projection_is_told_by_the_links() {
     let new: toml::Table = toml::from_str(&format!("p = {}", found.projection)).unwrap();
     t["picture"][0].as_table_mut().unwrap().insert("projection".into(), new["p"].clone());
     let usual: Vec<String> = groups(&t, 0).into_iter().filter(|g| g.usual).map(|g| g.name).collect();
-    assert!(usual.contains(&"middle".to_string()) && !usual.contains(&"to".to_string()), "{usual:?}");
+    assert!(usual.contains(&"middle".to_string()) && !usual.contains(&"from".to_string()), "{usual:?}");
     let plane = best("kind = \"plane\", at = [1.2, 1.7, 1.6], pixels = 100, turn = 25, tilt = 20, roll = 0");
     assert!(error(&plane, "plane") < 0.1 && error(&plane, "level camera") > 1.0);
 }
@@ -864,7 +868,7 @@ fn what_is_tied_to_a_lid_is_mirrored_across_it() {
         file = "p-100x100"
         shows = ["right"]
         projection = { kind = "camera", eye = [4, 1, 0.2], to = [0, 0.7, 0], focal = 250, middle = [50, 50] }
-        links = [
+        anchors = [
             { face = "lid", on = [0.25, 1], at = [30, 20] },
             { face = "right", on = [[0, 0], [0.75, 0.5]], at = [[20, 30], [70, 50]] },
         ]"#;
@@ -874,8 +878,8 @@ fn what_is_tied_to_a_lid_is_mirrored_across_it() {
     d.duplicate(0, Some((100.0, &faces))).unwrap();
     let m = load(&d.text());
     assert_eq!(m.pictures[1].shows, Some(vec![2]));
-    let place = |l: &impure::model::Link, i: usize| faces[l.face].at(l.on[i]);
-    for (a, b) in m.pictures[0].links.iter().zip(&m.pictures[1].links) {
+    let place = |l: &impure::model::Anchor, i: usize| faces[l.face].at(l.on[i]);
+    for (a, b) in m.pictures[0].anchors.iter().zip(&m.pictures[1].anchors) {
         for i in 0..a.on.len() {
             let (a, b) = (place(a, i), place(b, i));
             assert!((a.x + b.x).abs() + (a.y - b.y).abs() + (a.z - b.z).abs() < 1e-3, "{a} {b}");
@@ -908,7 +912,7 @@ fn a_figure_with_a_picture_from_each_of_eight_sides() {
         // Nothing on its left half: there one must not see another one.
         Ok(Image::from_fn(32, 32, |x, _| if x < 16 { [0; 4] } else { [50 + k * 30, 0, 0, 255] }))
     };
-    let o = Impure::parse(&(text + &models), std::path::Path::new("figure.toml"), load).unwrap();
+    let o = Impure::parse(&(String::from("format = 1\n") + &text + &models), std::path::Path::new("figure.toml"), load).unwrap();
     let r: Vec<Remap> = o.models.iter().map(|m| remap(m, None)).collect();
     // Which picture one sees, how wide it is, and on which side of the middle.
     let see = |yaw: f32| {
@@ -940,7 +944,7 @@ fn what_is_shown_later_lies_on_top_and_else_the_nearer_one_is_seen() {
     };
     let red = |shows: [&str; 2]| {
         let shows: String = shows.iter().map(|s| format!("[[show]]\n{s}\n")).collect();
-        let text = shows + &plane("moss", 0.5) + &plane("floor", 1.0);
+        let text = String::from("format = 1\n") + &shows + &plane("moss", 0.5) + &plane("floor", 1.0);
         let load = |f: &std::path::Path| Ok(Image::new(8, 8, if f.ends_with("moss") { [255, 0, 0, 255] } else { [0, 0, 255, 255] }));
         let o = Impure::parse(&text, std::path::Path::new("a.toml"), load).unwrap();
         let r: Vec<Remap> = o.models.iter().map(|m| remap(m, None)).collect();
@@ -958,17 +962,14 @@ fn what_is_shown_later_lies_on_top_and_else_the_nearer_one_is_seen() {
 }
 
 #[test]
-fn a_file_becomes_an_object_and_its_models_are_changed_one_by_one() {
-    let text =
-        format!("# Mine.\nname = \"thing\"\ntall = 1.2\ndensity = 20\n{BLOCK}{FRONT}\n[[face]]\nname = \"back\"\nsame = \"front\"\n");
+fn the_models_of_a_file_are_changed_one_by_one() {
+    let near = format!("{BLOCK}{FRONT}").replace("[[", "[[model.");
+    let text = format!("# Mine.\nformat = 1\nname = \"thing\"\ntall = 1.2\n\n[[model]]\nname = \"near\"\ndensity = 20\n{near}");
     let load = |t: &str| Impure::parse(t, std::path::Path::new("thing.toml"), |_| Ok(Image::new(80, 80, [9, 9, 9, 255])));
     let mut d = Document::new(&text).unwrap();
-    d.wrap("near").unwrap();
-    let o = load(&d.text()).unwrap_or_else(|e| panic!("{e}\n{}", d.text()));
-    assert!(d.text().starts_with("# Mine.\nname = \"thing\"\ntall = 1.2\n"), "{}", d.text());
-    assert_eq!((o.models[0].faces.len(), o.models[0].pictures.len(), o.models[0].tall, o.shows.len()), (6, 1, 1.2, 1));
-    assert_eq!((o.models[0].wishes[0].density, o.models[0].wishes[2].same), (Some(20.0), Some(0)));
-    assert!(d.wrap("again").is_err());
+    let o = load(&text).unwrap();
+    assert_eq!((o.models[0].pictures.len(), o.models[0].tall, o.models[0].wishes[0].density, o.shows.len()), (1, 1.2, Some(20.0), 1));
+    d.add_show("near").unwrap();
 
     // Another one beside it. What is done to one leaves the other as it is.
     let n = d.add_model("far").unwrap();

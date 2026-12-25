@@ -24,13 +24,13 @@ pub fn show(ui: &mut Ui, s: &mut State, kind: &str) {
         s.matching.forget();
         s.matching.picture = s.picture;
     }
-    let points = kind == "links";
+    let points = kind == "anchors";
     ui.horizontal_wrapped(|ui| {
         if !header(ui, s, kind) {
             return;
         }
         match kind {
-            "links" => tools(ui, s),
+            "anchors" => tools(ui, s),
             "stretch" => {
                 ui.weak("yellow: the line, pink: where it goes, orange: how far the picture gives way");
                 let what = "The face large, with its neighbours: drag a joint there to where it belongs, and a stretch is made of it";
@@ -76,7 +76,7 @@ pub fn header(ui: &mut Ui, s: &mut State, kind: &str) -> bool {
         return false;
     }
     let name = s.loaded.as_ref().and_then(|l| l.model.pictures.get(s.picture)).map_or("", |p| p.name.as_str());
-    ui.strong(format!("{name}: {}", if kind == "links" { "match points" } else { kind }));
+    ui.strong(format!("{name}: {}", if kind == "anchors" { "anchors" } else { kind }));
     ui.separator();
     true
 }
@@ -116,10 +116,10 @@ fn tools(ui: &mut Ui, s: &mut State) {
         }
     });
     let Some(p) = s.loaded.as_ref().and_then(|l| l.model.pictures.get(k)) else { return };
-    let (links, size) = (p.links.len(), [p.image.w, p.image.h]);
+    let (anchors, size) = (p.anchors.len(), [p.image.w, p.image.h]);
     let what = "Moves the whole picture so that all points are as near to each other as can be, by changing these numbers";
     let button = egui::Button::new(format!("Put it in place ({})", chosen.join(", ")));
-    if ui.add_enabled(links > 0 && !chosen.is_empty(), button).on_hover_text(what).clicked() {
+    if ui.add_enabled(anchors > 0 && !chosen.is_empty(), button).on_hover_text(what).clicked() {
         let knobs: Vec<Vec<Step>> = all.iter().filter(|g| chosen.contains(&g.name)).flat_map(|g| g.knobs.iter().cloned()).collect();
         match fit(&s.table, k, &knobs, size) {
             Ok(f) if let Some(other) = (!s.matching.same_kind).then(|| another_kind(&s.table, k, size, f.after)).flatten() => {
@@ -142,21 +142,21 @@ fn tools(ui: &mut Ui, s: &mut State) {
         }
     }
     let filters = s.table.get("picture").and_then(|p| p.get(k)?.get("filters")?.as_array()).cloned().unwrap_or_default();
-    let there = filters.iter().position(|f| f.get("kind").and_then(|k| k.as_str()) == Some("links"));
+    let there = filters.iter().position(|f| f.get("kind").and_then(|k| k.as_str()) == Some("anchors"));
     let off = there.is_some_and(|n| filters[n].get("off").and_then(|o| o.as_bool()).unwrap_or(false));
     let mut on = there.is_some() && !off;
     let what = "Bends the picture until all points meet. Put it in place first: what is left then is what it has in the wrong place. The same as the \
                 filter being on";
     if ui.checkbox(&mut on, "Bend it to the points").on_hover_text(what).changed() {
         s.done();
-        s.edit("stretch to links", |d| match there {
+        s.edit("stretch to anchors", |d| match there {
             Some(n) => d.put(&path!["picture", k, "filters", n], "off", !on),
-            None => d.add_filter(k, "{ kind = \"links\", reach = 0 }").map(|_| ()),
+            None => d.add_filter(k, "{ kind = \"anchors\", reach = 0 }").map(|_| ()),
         });
     }
 }
 
-/// The link that is not finished yet, and how well the others fit.
+/// The anchor that is not finished yet, and how well the others fit.
 fn status(ui: &mut Ui, s: &mut State) {
     drawing(ui, s);
     let Some(l) = &s.loaded else { return };
@@ -164,7 +164,7 @@ fn status(ui: &mut Ui, s: &mut State) {
     let far: Vec<(usize, f32)> = distances(&l.model, s.picture).into_iter().enumerate().filter_map(|(i, d)| Some((i, d?))).collect();
     if let Some(worst) = far.iter().max_by(|a, b| a.1.total_cmp(&b.1)) {
         let mean = far.iter().map(|f| f.1).sum::<f32>() / far.len() as f32;
-        ui.label(format!("{} matched, {mean:.1} pixels apart, number {} most: {:.1}", far.len(), worst.0 + 1, worst.1));
+        ui.label(format!("{} anchors, {mean:.1} pixels apart, number {} most: {:.1}", far.len(), worst.0 + 1, worst.1));
     } else if s.matching.on.len() + s.matching.at.len() == 0 {
         ui.colored_label(PENDING, "Click a place in the picture, and the same place on the model");
     }
@@ -196,13 +196,13 @@ fn drawing(ui: &mut Ui, s: &mut State) {
     ui.separator();
 }
 
-/// How far apart the ends of each link are, in pixels.
+/// How far apart the ends of each anchor are, in pixels.
 fn distances(m: &Model, k: usize) -> Vec<Option<f32>> {
     let ends = m.pictures[k].ends(&m.faces);
     ends.into_iter().map(|e| e.map(|(d, m)| apart(&d, &m).iter().map(|v| v.length()).fold(0.0, f32::max))).collect()
 }
 
-/// When both sides are complete they become a link: a point at once, a line when one says that it ends here.
+/// When both sides are complete they become an anchor: a point at once, a line when one says that it ends here.
 fn tie(s: &mut State, finish: bool) {
     let m = &s.matching;
     if m.on.len() != m.at.len() || m.at.len() < least(s) || m.lines && !finish {
@@ -215,18 +215,18 @@ fn tie(s: &mut State, finish: bool) {
         let one = |p: &Vec2| format!("[{}, {}]", (p.x * round).round() / round, (p.y * round).round() / round);
         if let [p] = p { one(p) } else { format!("[{}]", p.iter().map(one).collect::<Vec<_>>().join(", ")) }
     };
-    let link = |r: &Run| {
+    let anchor = |r: &Run| {
         let on: Vec<Vec2> = r.on.iter().map(|p| *p / faces[r.face].size).collect();
         format!("{{ face = {:?}, on = {}, at = {} }}", faces[r.face].name, text(&on, 1e4), text(&m.at[r.from..][..on.len()], 10.0))
     };
-    let links: Vec<String> = runs.iter().map(link).collect();
+    let anchors: Vec<String> = runs.iter().map(anchor).collect();
     let k = s.picture;
     s.done();
-    s.edit("link", |d| links.iter().try_for_each(|l| d.add_link(k, l).map(|_| ())));
+    s.edit("anchor", |d| anchors.iter().try_for_each(|l| d.add_anchor(k, l).map(|_| ())));
     s.matching.forget();
 }
 
-/// So many places a link needs.
+/// So many places an anchor needs.
 fn least(s: &State) -> usize {
     if s.matching.lines { 2 } else { 1 }
 }
@@ -261,7 +261,7 @@ fn same_place(faces: &[Face], (f, on): (usize, Vec2), face: usize) -> Option<Vec
     faces[face].outline().iter().copied().find(|&q| faces[face].at(q).distance(place) < 1e-4)
 }
 
-/// A link is on one face, so a line that goes on over a corner to another one becomes several. As few as can be. None if two places that
+/// An anchor is on one face, so a line that goes on over a corner to another one becomes several. As few as can be. None if two places that
 /// follow each other are on no face together.
 fn runs(faces: &[Face], on: &[(usize, Vec2)]) -> Option<Vec<Run>> {
     let mut out: Vec<Run> = Vec::new();
@@ -324,7 +324,7 @@ struct Marked {
 
 /// Something round with a number to pull at.
 fn mark(ui: &Ui, painter: &Painter, at: Pos2, color: Color32, name: &str, id: (usize, usize)) -> Marked {
-    let r = ui.interact(Rect::from_center_size(at, vec2(16.0, 16.0)), ui.scope_id().with(("link", id)), Sense::click_and_drag());
+    let r = ui.interact(Rect::from_center_size(at, vec2(16.0, 16.0)), ui.scope_id().with(("anchor", id)), Sense::click_and_drag());
     let wide = if r.hovered() || r.dragged() { 7.0 } else { 5.0 };
     painter.circle_stroke(at, wide, Stroke::new(3.5, Color32::BLACK));
     painter.circle_stroke(at, wide, Stroke::new(2.0, color));
@@ -334,26 +334,26 @@ fn mark(ui: &Ui, painter: &Painter, at: Pos2, color: Color32, name: &str, id: (u
     Marked { to, clicked: r.clicked(), away: r.secondary_clicked() }
 }
 
-/// One of its places, and with the last two the link.
+/// One of its places, and with the last two the anchor.
 fn remove(s: &mut State, (n, end): (usize, usize)) {
     let k = s.picture;
     s.done();
-    s.edit("remove link", |d| d.remove_link_end(k, n, end));
+    s.edit("remove anchor", |d| d.remove_anchor_end(k, n, end));
 }
 
-/// All ends of links that are at the same place as this one, on the model and in the picture: they stay together when one is moved.
-fn together(m: &Model, k: usize, link: usize, end: usize) -> Vec<(usize, usize)> {
-    let links = &m.pictures[k].links;
-    let of = |i: usize, e: usize| (links[i].at[e], m.faces[links[i].face].at(links[i].on[e]));
-    let (at, place) = of(link, end);
-    let same = |&(i, e): &(usize, usize)| (i, e) == (link, end) || of(i, e).0.distance(at) < 0.05 && of(i, e).1.distance(place) < 1e-3;
-    (0..links.len()).flat_map(|i| (0..links[i].at.len()).map(move |e| (i, e))).filter(same).collect()
+/// All ends of anchors that are at the same place as this one, on the model and in the picture: they stay together when one is moved.
+fn together(m: &Model, k: usize, anchor: usize, end: usize) -> Vec<(usize, usize)> {
+    let anchors = &m.pictures[k].anchors;
+    let of = |i: usize, e: usize| (anchors[i].at[e], m.faces[anchors[i].face].at(anchors[i].on[e]));
+    let (at, place) = of(anchor, end);
+    let same = |&(i, e): &(usize, usize)| (i, e) == (anchor, end) || of(i, e).0.distance(at) < 0.05 && of(i, e).1.distance(place) < 1e-3;
+    (0..anchors.len()).flat_map(|i| (0..anchors[i].at.len()).map(move |e| (i, e))).filter(same).collect()
 }
 
-/// The numbers of one end of a link: `end` of a line, or the only one.
-fn end_of(k: usize, link: usize, key: &str, line: bool, end: usize) -> [Vec<Step>; 2] {
+/// The numbers of one end of an anchor: `end` of a line, or the only one.
+fn end_of(k: usize, anchor: usize, key: &str, line: bool, end: usize) -> [Vec<Step>; 2] {
     [0, 1].map(|xy| {
-        let mut path = path!["picture", k, "links", link, key].to_vec();
+        let mut path = path!["picture", k, "anchors", anchor, key].to_vec();
         if line {
             path.push(end.into());
         }
@@ -386,12 +386,12 @@ fn pending(ui: &Ui, painter: &Painter, places: &[Option<Pos2>]) -> (Option<(usiz
 
 fn picture(ui: &mut Ui, s: &mut State, kind: &str) {
     let k = s.picture;
-    let Some(id) = (if kind == "links" { paint::still(ui.ctx(), s) } else { paint::matched(ui.ctx(), s) }) else { return };
+    let Some(id) = (if kind == "anchors" { paint::still(ui.ctx(), s) } else { paint::matched(ui.ctx(), s) }) else { return };
     let (rect, r) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
     let Some(l) = &s.loaded else { return };
     let (p, tall) = (&l.model.pictures[k], l.model.tall);
     let (w, h) = (p.image.w as f32, p.image.h as f32);
-    let filters = if kind == "links" { p.filters.without_links() } else { p.filters.clone() };
+    let filters = if kind == "anchors" { p.filters.without_anchors() } else { p.filters.clone() };
     // What there is of it, with a little around.
     let there = (0..p.image.px.len()).filter(|&i| p.image.px[i][3] > 0).map(|i| Vec2::new((i % p.image.w) as f32, (i / p.image.w) as f32));
     let there = there.map(|q| filters.forth(None, q + 0.5, w));
@@ -428,7 +428,7 @@ fn picture(ui: &mut Ui, s: &mut State, kind: &str) {
     }
 
     let file = |at: Pos2| filters.back(None, back(at), w);
-    if kind != "links" {
+    if kind != "anchors" {
         // What is below the mouse, also on the model.
         let below = r.hover_pos().map(&back).and_then(|q| l.checks.as_ref()?.1.hits.get(q.x.floor() as i32, q.y.floor() as i32));
         let clicked = r.clicked().then(|| r.interact_pointer_pos()).flatten().map(file);
@@ -454,11 +454,11 @@ fn picture(ui: &mut Ui, s: &mut State, kind: &str) {
     }
     let far = distances(&l.model, k);
     let (mut gone, mut moved, mut clicked) = (None, None, None);
-    for (i, link) in p.links.iter().enumerate() {
+    for (i, anchor) in p.anchors.iter().enumerate() {
         let color = color_of(i);
-        let drawn: Vec<Pos2> = link.at.iter().map(|&a| screen(filters.forth(None, a, w))).collect();
-        let on = |on: &Vec2| p.view.place(l.model.faces[link.face].at(*on), link.face, *on).map(|q| screen(q.truncate()));
-        let model: Vec<Option<Pos2>> = link.on.iter().map(on).collect();
+        let drawn: Vec<Pos2> = anchor.at.iter().map(|&a| screen(filters.forth(None, a, w))).collect();
+        let on = |on: &Vec2| p.view.place(l.model.faces[anchor.face].at(*on), anchor.face, *on).map(|q| screen(q.truncate()));
+        let model: Vec<Option<Pos2>> = anchor.on.iter().map(on).collect();
         through(&painter, &drawn.iter().copied().map(Some).collect::<Vec<_>>(), Stroke::new(2.0, color));
         through(&painter, &model, Stroke::new(1.0, color));
         for (e, (at, to)) in drawn.iter().zip(&model).enumerate() {
@@ -473,11 +473,11 @@ fn picture(ui: &mut Ui, s: &mut State, kind: &str) {
             let m = mark(ui, &painter, *at, color, if e == 0 { &name } else { "" }, (i, e));
             if let Some(to) = m.to {
                 let all = together(&l.model, k, i, e).into_iter();
-                let paths: Vec<_> = all.map(|(i, e)| end_of(k, i, "at", p.links[i].at.len() > 1, e)).collect();
-                moved = Some((paths, file(to), format!("link {i} {e}")));
+                let paths: Vec<_> = all.map(|(i, e)| end_of(k, i, "at", p.anchors[i].at.len() > 1, e)).collect();
+                moved = Some((paths, file(to), format!("anchor {i} {e}")));
             }
-            // Another link may begin where this one is.
-            clicked = clicked.or(m.clicked.then(|| link.at[e]));
+            // Another anchor may begin where this one is.
+            clicked = clicked.or(m.clicked.then(|| anchor.at[e]));
             gone = gone.or(m.away.then_some((i, e)));
         }
     }
@@ -529,24 +529,24 @@ fn on_model(ui: &mut Ui, s: &mut State) {
         best.map(|(f, on, _)| (f, on)).or(hit(at).map(|h| (h.face, h.on)))
     };
     let (mut gone, mut moved, mut clicked) = (None, None, None);
-    for (i, link) in l.model.pictures[k].links.iter().enumerate() {
-        let ends: Vec<Option<Pos2>> = link.on.iter().map(|&on| place(link.face, on)).collect();
-        let color = if seen[link.face] { color_of(i) } else { color_of(i).gamma_multiply(0.35) };
+    for (i, anchor) in l.model.pictures[k].anchors.iter().enumerate() {
+        let ends: Vec<Option<Pos2>> = anchor.on.iter().map(|&on| place(anchor.face, on)).collect();
+        let color = if seen[anchor.face] { color_of(i) } else { color_of(i).gamma_multiply(0.35) };
         through(&painter, &ends, Stroke::new(2.0, color));
         for (e, at) in ends.iter().enumerate().filter_map(|(e, at)| Some((e, (*at)?))) {
             let m = mark(ui, &painter, at, color, &if e == 0 { (i + 1).to_string() } else { String::new() }, (i, e));
             if let Some(to) = m.to.and_then(there) {
                 // A line stays on its face, and with it all that is tied to the same place.
-                let links = &l.model.pictures[k].links;
+                let anchors = &l.model.pictures[k].anchors;
                 let one = |(i, e): (usize, usize)| {
-                    let line = links[i].on.len() > 1;
-                    let (f, on) = if line { (links[i].face, same_place(faces, to, links[i].face)?) } else { to };
+                    let line = anchors[i].on.len() > 1;
+                    let (f, on) = if line { (anchors[i].face, same_place(faces, to, anchors[i].face)?) } else { to };
                     Some((i, faces[f].name.clone(), on / faces[f].size, line, e))
                 };
                 let all: Option<Vec<_>> = together(&l.model, k, i, e).into_iter().map(one).collect();
                 moved = all.map(|all| (all, format!("place {i} {e}")));
             }
-            clicked = clicked.or(m.clicked.then(|| (link.face, link.on[e])));
+            clicked = clicked.or(m.clicked.then(|| (anchor.face, anchor.on[e])));
             gone = gone.or(m.away.then_some((i, e)));
         }
     }
@@ -573,7 +573,7 @@ fn on_model(ui: &mut Ui, s: &mut State) {
     if let Some((all, what)) = moved {
         s.edit(&what, |d| {
             all.into_iter().try_for_each(|(i, face, on, line, e)| {
-                d.set(&path!["picture", k, "links", i, "face"], face)?;
+                d.set(&path!["picture", k, "anchors", i, "face"], face)?;
                 end_of(k, i, "on", line, e).iter().zip([on.x, on.y]).try_for_each(|(p, v)| d.set_number(p, v.into()))
             })
         });

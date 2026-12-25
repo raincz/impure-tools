@@ -147,7 +147,7 @@ pub fn still(ctx: &egui::Context, s: &mut State) -> Option<egui::TextureId> {
     let key = Key::Still { version: s.version, picture: s.picture };
     let p = s.loaded.as_ref()?.model.pictures.get(s.picture)?;
     let draw = || {
-        let filters = p.filters.without_links();
+        let filters = p.filters.without_anchors();
         let look = |i: usize| filters.look(&p.image, None, Vec2::new((i % p.image.w) as f32 + 0.5, (i / p.image.w) as f32 + 0.5));
         let color = |c: Rgba| Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3]);
         image(p.image.w, p.image.h, (0..p.image.px.len()).map(|i| look(i).map_or(Color32::TRANSPARENT, |l| color(l.1))).collect())

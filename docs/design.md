@@ -81,7 +81,7 @@ Only what does not exist before pictures are put together belongs to the face: w
 
 **Two pictures may not agree.** The densest one wins on each face by itself, so neighbouring faces often come from different ones: the same number of stones, but not of the same size. No measure we have sees it, neither density nor the outline. It is a matter for the eye and the hand: the face with its neighbours folded flat, and a joint dragged to where it belongs. What a drag does is a line moved square to itself, with a reach on both sides. That is simple, can be turned round exactly, and says what it does. Something cleverer may come when this turns out to be too little.
 
-**Links** do the same for many places at once, and more: a place on the model tied to one in the picture first tells where the picture was drawn from, and what then still does not meet is what the picture has in the wrong place. Which of the two it is, the tool cannot know: a wrong click and a wrong shape leave a distance as well. So it says how far off each link is, and bends only when asked.
+**Anchors** do the same for many places at once, and more: a place on the model tied to one in the picture first tells where the picture was drawn from, and what then still does not meet is what the picture has in the wrong place. Which of the two it is, the tool cannot know: a wrong click and a wrong shape leave a distance as well. So it says how far off each anchor is, and bends only when asked.
 
 Perhaps later: a proposal by the tool, from the dark lines on both sides of an edge.
 
@@ -119,7 +119,7 @@ The other way round, `impure vary` tries values for one number of the model and 
 - One texture per face, or one sheet for all, and the mesh with its texture coordinates.
 - For every texel: which picture, from where, how dense. For the user interface, and for finding faults.
 - Sheets, as faces of their own.
-- Impures: several models in one, with the angles where one takes the place of another (built, see [format.md](format.md#an-impure-several-models-in-one)).
+- Impures: several models in one, with the angles where one takes the place of another (built, see [format.md](format.md#several-models-in-one)).
 
 Plain data. How a renderer shows it is not our business, but [lessons.md](lessons.md) says what it has to mind.
 
@@ -164,7 +164,7 @@ Still open: trees. What stands behind the first ones may have to come from elsew
 
 ## Open
 
-- Tiles between two quarters. The same picture laid a quarter further has its stones in other places, so two of them at once look double. Perhaps tied together by links, stones could wander from one to the other.
+- Tiles between two quarters. The same picture laid a quarter further has its stones in other places, so two of them at once look double. Perhaps tied together by anchors, stones could wander from one to the other.
 - Walking past in the viewer: what is wrong with an impure is seen in motion.
 - What is near the eye or seen from its edge should fade as well. That goes by the distance and by each part, not by the side of the object.
 - Which numbers can be found together: how high the eye is, the vanishing point and how high the model stands in a picture can stand in for each other. A fit then ends somewhere, and looks right.

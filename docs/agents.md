@@ -20,18 +20,18 @@ A file with several models is worked on one by one: `FILE.toml:NAME` wherever MO
 ## A way that works
 
 1. **Look at each picture**, plain and enlarged, and at the model from the same side. Which corners of the shape are to be seen, and where exactly? Places are measured from the upper left corner of the first pixel, so the middle of pixel 7 is 7.5, and an outline runs between pixels.
-2. **Set the first [links](format.md#links)**: around each face one sees, as one line with corners. Take what is the same on the model and in the picture: corners of the shape, edges, bends.
-3. **Ask which kind of projection it is**, with `kinds`. Is what is further away drawn smaller, or do level edges run towards one point? Then it is a camera, however flat it looks. Often that looks level, and its `middle`, where these edges meet, lies outside the picture, as sprites are cut out of a larger scene. Believe a clear difference only, and none from links on one flat face. **Fit** again with `--write` when links have changed, and read what remains for each link. One that is far off alone is a wrong place: look again. If a whole face is far off, or many, the art is in no true projection, and the links have to stay.
-4. If something remains, **add the filter** `{ kind = "links" }`. It bends the picture to the links. It holds them exactly at their places and along straight lines, and does what is smoothest between. So two that are close to each other must agree, to a few tenths of a pixel; and one on the very edge of the picture leaves holes beside it, so stay 0.3 pixels inside.
-5. **Look at the faces and at the model.** What should be straight, even or in the middle, and is not, needs another link there. Hold what is right already with links on places that are right.
-6. **A face no picture sees well** is smeared from those that see it aslant; `judge` calls it thin. If you know that the thing is even, finish the picture of the opposite face first, and then `duplicate` it with `--mirrored`: links, filters and projection come along. If you do not know it, say so instead.
+2. **Set the first [anchors](format.md#anchors)**: around each face one sees, as one line with corners. Take what is the same on the model and in the picture: corners of the shape, edges, bends.
+3. **Ask which kind of projection it is**, with `kinds`. Is what is further away drawn smaller, or do level edges run towards one point? Then it is a camera, however flat it looks. Often it is a `level` one, and its `middle`, where these edges meet, lies outside the picture, as sprites are cut out of a larger scene. Believe a clear difference only, and none from anchors on one flat face. **Fit** again with `--write` when anchors have changed, and read what remains for each anchor. One that is far off alone is a wrong place: look again. If a whole face is far off, or many, the art is in no true projection, and the anchors have to stay.
+4. If something remains, **add the filter** `{ kind = "anchors" }`. It bends the picture to the anchors. It holds them exactly at their places and along straight lines, and does what is smoothest between. So two that are close to each other must agree, to a few tenths of a pixel; and one on the very edge of the picture leaves holes beside it, so stay 0.3 pixels inside.
+5. **Look at the faces and at the model.** What should be straight, even or in the middle, and is not, needs another anchor there. Hold what is right already with anchors on places that are right.
+6. **A face no picture sees well** is smeared from those that see it aslant; `judge` calls it thin. If you know that the thing is even, finish the picture of the opposite face first, and then `duplicate` it with `--mirrored`: anchors, filters and projection come along. If you do not know it, say so instead.
 7. Again from 3, until `judge` and the eye find nothing more.
 
-If a true projection was found, the links and their filter can be taken out again, and nothing should change.
+If a true projection was found, the anchors and their filter can be taken out again, and nothing should change.
 
 ## What not to trust
 
 - **How well a picture agrees with itself.** `redraw` compares it with a model that was made from it. That is best where nothing was done at all.
 - **One number alone.** Few pixels apart with a wrong outline is still wrong.
-- **A fold**, which `judge` reports: two links close to each other pull in different ways. One of them is wrong.
-- **Links on one flat face** cannot tell from which side it was drawn. `fit` leaves the angles alone then.
+- **A fold**, which `judge` reports: two anchors close to each other pull in different ways. One of them is wrong.
+- **Anchors on one flat face** cannot tell from which side it was drawn. `fit` leaves the angles alone then.

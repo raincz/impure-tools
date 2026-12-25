@@ -126,7 +126,7 @@ pub struct PictureSpec {
     pub weight: f32,
     /// Places on the model tied to places in the picture.
     #[serde(default)]
-    pub links: Vec<LinkSpec>,
+    pub anchors: Vec<AnchorSpec>,
     /// Not used at all.
     #[serde(default)]
     pub off: bool,
@@ -151,7 +151,7 @@ impl Spot {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct LinkSpec {
+pub struct AnchorSpec {
     pub face: String,
     /// On its texture, from 0 to 1, from the upper left corner.
     pub on: Spot,
@@ -161,7 +161,7 @@ pub struct LinkSpec {
 
 /// Ready to be used: `on` is measured in space.
 #[derive(Debug, Clone)]
-pub struct Link {
+pub struct Anchor {
     pub face: usize,
     pub on: Vec<Vec2>,
     pub at: Vec<Vec2>,
@@ -211,16 +211,16 @@ pub struct Picture {
     /// The numbers of the faces it is for, if not all.
     pub shows: Option<Vec<usize>>,
     pub weight: f32,
-    pub links: Vec<Link>,
+    pub anchors: Vec<Anchor>,
     pub off: bool,
 }
 
 impl Picture {
-    /// Where each link ends in the picture without the help of the [links filter](crate::filter::Filter::Links): the ends in the picture,
+    /// Where each anchor ends in the picture without the help of the [anchors filter](crate::filter::Filter::Anchors): the ends in the picture,
     /// and those on the model. None if one of these cannot be in it.
     pub fn ends(&self, faces: &[Face]) -> Vec<Option<(Vec<Vec2>, Vec<Vec2>)>> {
-        let plain = self.filters.without_links();
-        self.links.iter().map(|l| l.ends(&plain, &self.view, faces, self.image.w as f32)).collect()
+        let plain = self.filters.without_anchors();
+        self.anchors.iter().map(|l| l.ends(&plain, &self.view, faces, self.image.w as f32)).collect()
     }
 
     /// Where a point of a face is in the picture as its filters leave it, and how far away.
@@ -251,21 +251,21 @@ impl Picture {
     }
 }
 
-impl Link {
-    pub(crate) fn new(faces: &[Face], l: &LinkSpec) -> Result<Link> {
-        let [face] = named(faces, &l.face)?[..] else { return Err(format!("a link to {}, which are several", l.face).into()) };
+impl Anchor {
+    pub(crate) fn new(faces: &[Face], l: &AnchorSpec) -> Result<Anchor> {
+        let [face] = named(faces, &l.face)?[..] else { return Err(format!("an anchor to {}, which are several", l.face).into()) };
         let (on, at) = (l.on.points(), l.at.points());
         if on.len() != at.len() {
-            return Err(format!("a link on {} ties {} places to {}", l.face, on.len(), at.len()).into());
+            return Err(format!("an anchor on {} ties {} places to {}", l.face, on.len(), at.len()).into());
         }
         if matches!(l.on, Spot::Line(_)) != matches!(l.at, Spot::Line(_)) || matches!(l.at, Spot::Line(_)) && at.len() < 2 {
-            return Err(format!("a link on {}: a line needs two ends, on both sides", l.face).into());
+            return Err(format!("an anchor on {}: a line needs two ends, on both sides", l.face).into());
         }
         let short = |p: &[Vec2], least: f32| p.windows(2).any(|p| p[0].distance(p[1]) < least);
         if short(&at, 1e-3) || short(&on, 1e-6) {
-            return Err(format!("a link on {}: a line without a length", l.face).into());
+            return Err(format!("an anchor on {}: a line without a length", l.face).into());
         }
-        Ok(Link { face, on: on.into_iter().map(|p| p * faces[face].size).collect(), at })
+        Ok(Anchor { face, on: on.into_iter().map(|p| p * faces[face].size).collect(), at })
     }
 
     pub(crate) fn ends(&self, filters: &Chain, view: &View, faces: &[Face], wide: f32) -> Option<(Vec<Vec2>, Vec<Vec2>)> {
@@ -275,7 +275,7 @@ impl Link {
     }
 }
 
-/// How far the ends of a link are apart. Of a line only how far the model's lies beside the drawn one: how long that was drawn says nothing.
+/// How far the ends of an anchor are apart. Of a line only how far the model's lies beside the drawn one: how long that was drawn says nothing.
 /// With corners each piece of it is a line of its own, so there are two for each, and a corner counts for both it belongs to.
 pub fn apart(drawn: &[Vec2], model: &[Vec2]) -> Vec<Vec2> {
     if let ([d], [m]) = (drawn, model) {
@@ -348,23 +348,6 @@ pub struct Model {
 }
 
 impl Model {
-    /// `art`: the folder the pictures and patches are in; that of the file itself if None.
-    pub fn load(file: &Path, art: Option<&Path>) -> Result<Model> {
-        let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
-        let art = art.or(file.parent()).unwrap_or(Path::new("")).to_path_buf();
-        Model::parse(&text, file, |f| Image::load(&art.join(f)))
-    }
-
-    /// Out of the text of a file that may not be written yet. The model is called like the file, if the text does not say otherwise.
-    pub fn parse(text: &str, file: &Path, picture: impl FnMut(&Path) -> Result<Image>) -> Result<Model> {
-        let spec: Spec = toml::from_str(text).map_err(|e| format!("{}: {e}", file.display()))?;
-        let mut model = Model::new(spec, picture)?;
-        if model.name.is_empty() {
-            model.name = file.file_stem().unwrap_or_default().to_string_lossy().into();
-        }
-        Ok(model)
-    }
-
     /// Out of what a file says about one of its models.
     pub fn of(t: toml::Table, picture: impl FnMut(&Path) -> Result<Image>) -> Result<Model> {
         Model::new(t.try_into::<Spec>().map_err(|e| e.message().to_string())?, picture)
@@ -392,15 +375,26 @@ impl Model {
             }
             let mut filters = Chain::new(&p.filters, |n| named(&faces, n)).map_err(|e| format!("picture {name}: {e}"))?;
             let shows = p.shows.map(|of| of.iter().map(|n| named(&faces, n)).collect::<Result<Vec<_>>>()).transpose()?.map(|n| n.concat());
-            let links =
-                p.links.iter().map(|l| Link::new(&faces, l)).collect::<Result<Vec<_>>>().map_err(|e| format!("picture {name}: {e}"))?;
+            let anchors =
+                p.anchors.iter().map(|l| Anchor::new(&faces, l)).collect::<Result<Vec<_>>>().map_err(|e| format!("picture {name}: {e}"))?;
             // What the model says goes, so the picture has to come there.
-            let to = |l: &Link| {
+            let to = |l: &Anchor| {
                 l.on.iter().map(|&on| Some(view.place(faces[l.face].at(on), l.face, on)?.truncate())).collect::<Option<Vec<_>>>()
             };
-            let pulls: Vec<_> = links.iter().filter_map(|l| Some((l.at.clone(), to(l)?))).collect();
-            filters.link(&pulls, image.w as f32);
-            pictures.push(Picture { name, file: p.file, image, view, filters, piece: p.piece, shows, weight: p.weight, links, off: p.off });
+            let pulls: Vec<_> = anchors.iter().filter_map(|l| Some((l.at.clone(), to(l)?))).collect();
+            filters.anchor(&pulls, image.w as f32);
+            pictures.push(Picture {
+                name,
+                file: p.file,
+                image,
+                view,
+                filters,
+                piece: p.piece,
+                shows,
+                weight: p.weight,
+                anchors,
+                off: p.off,
+            });
         }
         // Their numbers must fit into a byte, with some left for other things.
         if pictures.len() > 200 {

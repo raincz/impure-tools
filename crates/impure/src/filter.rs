@@ -49,9 +49,9 @@ pub enum Filter {
     /// Turned over, left and right.
     Mirror {},
     Stretch(Stretch),
-    /// Brings what the picture's links tie together to the same place, all at once, and what lies between evenly with it, like a sheet that is
-    /// held there. `reach`: only so many pixels around the links, and fading over as many again; 0 is the whole picture.
-    Links {
+    /// Brings what the picture's anchors tie together to the same place, all at once, and what lies between evenly with it, like a sheet that is
+    /// held there. `reach`: only so many pixels around the anchors, and fading over as many again; 0 is the whole picture.
+    Anchors {
         #[serde(default)]
         reach: f32,
         /// Known when the model is put together.
@@ -133,7 +133,7 @@ fn along(from: &[Vec2], to: &[Vec2]) -> Vec<(Vec2, Vec2)> {
 }
 
 /// A thin sheet that is held at some places and bends as little as it can between them: for a place after the filter the way back to where it
-/// was before. One link moves all of it alike, two or more in a line stretch it along that, three turn and shear it; only more bend it.
+/// was before. One anchor moves all of it alike, two or more in a line stretch it along that, three turn and shear it; only more bend it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Sheet {
     /// Where it is held, and how strongly each place bends it.
@@ -306,7 +306,7 @@ impl Filter {
                 Ok(())
             }
             Filter::Trim { line } if line.len() < 2 || line.first() == line.last() => Err("the line of a trim needs two ends".into()),
-            Filter::Links { reach, .. } if *reach < 0.0 || !reach.is_finite() => Err("reach cannot be less than 0".into()),
+            Filter::Anchors { reach, .. } if *reach < 0.0 || !reach.is_finite() => Err("reach cannot be less than 0".into()),
             Filter::Gain { color } => positive(color, "gain"),
             Filter::Gamma { value } => positive(&[*value], "gamma"),
             Filter::Gradient { gain, curve, .. } => positive(gain, "gain").and(positive(&[*curve], "curve")),
@@ -324,6 +324,10 @@ pub struct Chain {
 
 impl Chain {
     pub fn new(specs: &[FilterSpec], named: impl Fn(&str) -> Result<Vec<usize>>) -> Result<Chain> {
+        // The first one brings everything to its place. A second one could only do the same again.
+        if specs.iter().filter(|f| matches!(f.kind, Filter::Anchors { .. })).count() > 1 {
+            return Err("there can be only one filter for the anchors".into());
+        }
         let one = |f: &FilterSpec| -> Result<_> {
             let faces = f.faces.as_ref().map(|of| of.iter().map(|n| named(n)).collect::<Result<Vec<_>>>()).transpose()?;
             Ok((f.kind.clone(), faces.map(|f| f.concat())))
@@ -347,27 +351,27 @@ impl Chain {
         self.of(face).fold(p, |p, f| step_forth(f, p, wide))
     }
 
-    /// Without what the links do: to see how well they fit without help.
-    pub fn without_links(&self) -> Chain {
-        Chain { filters: self.filters.iter().filter(|f| !matches!(f.0, Filter::Links { .. })).cloned().collect() }
+    /// Without what the anchors do: to see how well they fit without help.
+    pub fn without_anchors(&self) -> Chain {
+        Chain { filters: self.filters.iter().filter(|f| !matches!(f.0, Filter::Anchors { .. })).cloned().collect() }
     }
 
-    /// Say what the links tie together: places in the file, and where they are to be in the finished picture.
-    pub(crate) fn link(&mut self, links: &[(Vec<Vec2>, Vec<Vec2>)], wide: f32) {
+    /// Say what the anchors tie together: places in the file, and where they are to be in the finished picture.
+    pub(crate) fn anchor(&mut self, anchors: &[(Vec<Vec2>, Vec<Vec2>)], wide: f32) {
         for n in 0..self.filters.len() {
-            if !matches!(self.filters[n].0, Filter::Links { .. }) {
+            if !matches!(self.filters[n].0, Filter::Anchors { .. }) {
                 continue;
             }
             let of = |r: std::ops::Range<usize>| Chain { filters: self.filters[r].to_vec() };
             let (before, after) = (of(0..n), of(n + 1..self.filters.len()));
             // Between its ends as well: the filters beside this one may bend a line.
-            let new = links.iter().map(|(from, to)| {
+            let new = anchors.iter().map(|(from, to)| {
                 let all = along(from, to).into_iter().map(|(f, t)| (before.forth(None, f, wide), after.back(None, t, wide)));
                 let (from, to) = all.unzip();
                 Pull { from, to }
             });
             let new = new.collect();
-            if let Filter::Links { pulls, sheet, .. } = &mut self.filters[n].0 {
+            if let Filter::Anchors { pulls, sheet, .. } = &mut self.filters[n].0 {
                 *pulls = new;
                 *sheet = Sheet::new(pulls);
             }
@@ -445,7 +449,7 @@ fn step_back(f: &Filter, p: Vec2, wide: f32) -> Vec2 {
     match f {
         Filter::Mirror {} => vec2(wide - p.x, p.y),
         Filter::Stretch(s) => s.back(p),
-        Filter::Links { reach, pulls, sheet } => pulled(pulls, sheet, *reach, p),
+        Filter::Anchors { reach, pulls, sheet } => pulled(pulls, sheet, *reach, p),
         _ => p,
     }
 }
@@ -455,7 +459,7 @@ fn step_forth(f: &Filter, p: Vec2, wide: f32) -> Vec2 {
         Filter::Mirror {} => vec2(wide - p.x, p.y),
         Filter::Stretch(s) => s.forth(p),
         // There is no formula for this way round: look for the place that comes from here, along the slopes.
-        Filter::Links { reach, pulls, sheet } => {
+        Filter::Anchors { reach, pulls, sheet } => {
             let from = |q: Vec2| pulled(pulls, sheet, *reach, q);
             let mut to = p;
             for _ in 0..40 {
@@ -553,16 +557,16 @@ mod tests {
     }
 
     #[test]
-    fn links_meet_exactly_and_let_go_far_away() {
-        let mut c = chain(r#"{ kind = "links", reach = 15 }, { kind = "mirror" }"#);
+    fn anchors_meet_exactly_and_let_go_far_away() {
+        let mut c = chain(r#"{ kind = "anchors", reach = 15 }, { kind = "mirror" }"#);
         // Two level lines that move by different ways, and a point; as they are to be after the mirror.
-        let links = [
+        let anchors = [
             (vec![vec2(20.0, 30.0), vec2(60.0, 30.0)], vec![vec2(80.0, 34.0), vec2(40.0, 34.0)]),
             (vec![vec2(20.0, 50.0), vec2(60.0, 50.0)], vec![vec2(80.0, 49.0), vec2(40.0, 49.0)]),
             (vec![vec2(70.0, 90.0)], vec![vec2(27.0, 88.0)]),
         ];
-        c.link(&links, 100.0);
-        for (from, to) in &links {
+        c.anchor(&anchors, 100.0);
+        for (from, to) in &anchors {
             for (f, t) in from.iter().zip(to) {
                 assert!(c.back(None, *t, 100.0).distance(*f) < 0.01 && c.forth(None, *f, 100.0).distance(*t) < 0.05, "{f} {t}");
             }
@@ -575,10 +579,10 @@ mod tests {
 
     #[test]
     fn a_line_with_corners_is_held_all_along_it() {
-        let mut c = chain(r#"{ kind = "links", reach = 10 }"#);
+        let mut c = chain(r#"{ kind = "anchors", reach = 10 }"#);
         let from = [vec2(20.0, 20.0), vec2(60.0, 20.0), vec2(60.0, 60.0), vec2(63.0, 62.0)];
         let to = [vec2(20.0, 23.0), vec2(64.0, 23.0), vec2(61.0, 60.0), vec2(64.0, 62.0)];
-        c.link(&[(from.to_vec(), to.to_vec())], 100.0);
+        c.anchor(&[(from.to_vec(), to.to_vec())], 100.0);
         for (f, t) in from.windows(2).zip(to.windows(2)) {
             for part in [0.0, 0.25, 0.4, 0.5, 0.9, 1.0] {
                 let (f, t) = (f[0].lerp(f[1], part), t[0].lerp(t[1], part));
@@ -590,13 +594,13 @@ mod tests {
     }
 
     #[test]
-    fn a_guard_holds_against_the_other_links_and_against_filters_before_and_after() {
+    fn a_guard_holds_against_the_other_anchors_and_against_filters_before_and_after() {
         let guard = vec![vec2(10.0, 30.0), vec2(50.0, 30.0), vec2(90.0, 40.0)];
         let stretch = r#"{ kind = "stretch", line = [[0, 36], [100, 36]], by = 5, reach = [20, 20] }"#;
-        let links = r#"{ kind = "links" }"#;
-        for text in [links.to_string(), format!("{links}, {stretch}"), format!("{stretch}, {links}")] {
+        let anchors = r#"{ kind = "anchors" }"#;
+        for text in [anchors.to_string(), format!("{anchors}, {stretch}"), format!("{stretch}, {anchors}")] {
             let mut c = chain(&text);
-            c.link(&[(guard.clone(), guard.clone()), (vec![vec2(50.0, 80.0)], vec![vec2(56.0, 86.0)])], 100.0);
+            c.anchor(&[(guard.clone(), guard.clone()), (vec![vec2(50.0, 80.0)], vec![vec2(56.0, 86.0)])], 100.0);
             for t in [0.0, 0.25, 0.5, 0.75, 1.0] {
                 for p in guard.windows(2).map(|g| g[0].lerp(g[1], t)) {
                     assert!(c.back(None, p, 100.0).distance(p) < 0.6, "{text}: {p} is from {}", c.back(None, p, 100.0));
@@ -608,24 +612,31 @@ mod tests {
 
     #[test]
     fn what_is_held_at_its_corners_is_even_between_them() {
-        let mut c = chain(r#"{ kind = "links" }"#);
+        let mut c = chain(r#"{ kind = "anchors" }"#);
         // Four corners of something 40 x 30 brought to those of a square of 52: all of it is only stretched.
         let from = [vec2(5.0, 5.0), vec2(45.0, 5.0), vec2(45.0, 35.0), vec2(5.0, 35.0)];
         let to = [vec2(0.0, 0.0), vec2(52.0, 0.0), vec2(52.0, 52.0), vec2(0.0, 52.0)];
-        let links: Vec<_> = from.iter().zip(to).map(|(f, t)| (vec![*f], vec![t])).collect();
-        c.link(&links, 60.0);
+        let anchors: Vec<_> = from.iter().zip(to).map(|(f, t)| (vec![*f], vec![t])).collect();
+        c.anchor(&anchors, 60.0);
         for (x, y) in [(26.0, 0.0), (26.0, 26.0), (13.0, 39.0), (52.0, 20.0), (60.0, 60.0)] {
             let right = vec2(5.0 + x / 52.0 * 40.0, 5.0 + y / 52.0 * 30.0);
             assert!(c.back(None, vec2(x, y), 60.0).distance(right) < 0.01, "{x} {y}: {}", c.back(None, vec2(x, y), 60.0));
             assert!(c.forth(None, right, 60.0).distance(vec2(x, y)) < 0.02, "and back: {}", c.forth(None, right, 60.0));
         }
         // One moves all alike, and two stretch along the way between them.
-        c.link(&links[..1], 60.0);
+        c.anchor(&anchors[..1], 60.0);
         assert!(c.back(None, vec2(30.0, 40.0), 60.0).distance(vec2(35.0, 45.0)) < 1e-3);
-        c.link(&links[..2], 60.0);
+        c.anchor(&anchors[..2], 60.0);
         assert!(c.back(None, vec2(26.0, 40.0), 60.0).distance(vec2(25.0, 45.0)) < 0.01, "{}", c.back(None, vec2(26.0, 40.0), 60.0));
-        c.link(&[], 60.0);
+        c.anchor(&[], 60.0);
         assert_eq!(c.back(None, vec2(7.0, 8.0), 60.0), vec2(7.0, 8.0));
+    }
+
+    #[test]
+    fn a_picture_is_brought_to_its_anchors_only_once() {
+        let two =
+            |more: &str| Chain::new(&filters(&format!(r#"{{ kind = "anchors" }}, {{ kind = "mirror" }}{more}"#)).unwrap(), |_| Ok(vec![]));
+        assert!(two("").is_ok() && two(r#", { kind = "anchors", off = true }"#).is_err());
     }
 
     #[test]

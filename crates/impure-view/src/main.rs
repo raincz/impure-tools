@@ -129,6 +129,10 @@ fn run() -> impure::Result<()> {
                 clicks.push([[a, b].into(), [c, d].into()]);
             }
             "--size" => size = two(&next()?, 'x').ok_or("--size needs WxH")?,
+            "--version" => {
+                println!("impure-view {}, format {}", impure::object::VERSION, impure::object::FORMAT);
+                return Ok(());
+            }
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return Ok(());

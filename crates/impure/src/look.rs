@@ -207,8 +207,8 @@ impl Sheet {
         }
     }
 
-    /// The places of a link, all joined, and its number at the first one.
-    fn link(&mut self, n: usize, places: &[Vec2]) {
+    /// The places of an anchor, all joined, and its number at the first one.
+    fn anchor(&mut self, n: usize, places: &[Vec2]) {
         places.windows(2).for_each(|p| self.line(p[0], p[1], 2, color_of(n)));
         for (e, &p) in places.iter().enumerate() {
             let at = self.at(p);
@@ -232,9 +232,9 @@ pub struct Look {
 /// How large the longer sides may become.
 const LARGE: Vec2 = Vec2::new(1300.0, 950.0);
 
-/// A picture's file, whatever its filters do, with its own pixels as numbers, as `at` of a link wants them. Drawn over it: in cyan the edges
-/// of the faces it is laid on, where they are taken from the file; the links as rings with their numbers; and for each a cross where the
-/// model has that place without the help of the links, with a red line to it.
+/// A picture's file, whatever its filters do, with its own pixels as numbers, as `at` of an anchor wants them. Drawn over it: in cyan the edges
+/// of the faces it is laid on, where they are taken from the file; the anchors as rings with their numbers; and for each a cross where the
+/// model has that place without the help of the anchors, with a red line to it.
 pub fn picture(m: &Model, n: usize, look: Look) -> Image {
     let p = &m.pictures[n];
     let size = vec2(p.image.w as f32, p.image.h as f32);
@@ -257,16 +257,16 @@ pub fn picture(m: &Model, n: usize, look: Look) -> Image {
             }
         }
     }
-    let plain = p.filters.without_links();
-    for (i, link) in p.links.iter().enumerate() {
-        for (&at, &on) in link.at.iter().zip(&link.on) {
-            if let Some(q) = p.place(&m.faces, link.face, on) {
+    let plain = p.filters.without_anchors();
+    for (i, anchor) in p.anchors.iter().enumerate() {
+        for (&at, &on) in anchor.at.iter().zip(&anchor.on) {
+            if let Some(q) = p.place(&m.faces, anchor.face, on) {
                 let q = plain.back(None, q.truncate(), size.x);
                 s.line(at, q, 1, OFF);
                 s.cross(q, color_of(i));
             }
         }
-        s.link(i, &link.at);
+        s.anchor(i, &anchor.at);
     }
     for &f in &faces {
         let all: Vec<Vec2> = m.faces[f].outline().iter().filter_map(|&on| taken(m, n, f, on)).collect();
@@ -288,7 +288,7 @@ pub fn taken(m: &Model, picture: usize, face: usize, on: Vec2) -> Option<Vec2> {
     Some(p.back(face, p.place(&m.faces, face, on)?.truncate()))
 }
 
-/// The texture of a face as it is now, from 0 to 1 each way, as `on` of a link wants it, with its edge in cyan and the links of a picture.
+/// The texture of a face as it is now, from 0 to 1 each way, as `on` of an anchor wants it, with its edge in cyan and the anchors of a picture.
 pub fn face(m: &Model, r: &Remap, n: usize, picture: Option<usize>, look: Look) -> Image {
     let (f, t) = (&m.faces[n], &r.textures[n]);
     let [l, top, right, b] = look.part.unwrap_or([-0.03, -0.03, 1.03, 1.03]);
@@ -301,9 +301,9 @@ pub fn face(m: &Model, r: &Remap, n: usize, picture: Option<usize>, look: Look) 
     let mut s = Sheet::new(from, to, scale, &[0.01, 0.02, 0.05, 0.1, 0.25, 0.5, 1.0], color);
     if !look.plain {
         edge(f).for_each(|[a, b]| s.line(a / f.size, b / f.size, 1, OUTLINE));
-        let links = picture.iter().flat_map(|&p| m.pictures[p].links.iter().enumerate()).filter(|(_, l)| l.face == n);
-        for (i, l) in links {
-            s.link(i, &l.on.iter().map(|&on| on / f.size).collect::<Vec<_>>());
+        let anchors = picture.iter().flat_map(|&p| m.pictures[p].anchors.iter().enumerate()).filter(|(_, l)| l.face == n);
+        for (i, l) in anchors {
+            s.anchor(i, &l.on.iter().map(|&on| on / f.size).collect::<Vec<_>>());
         }
     }
     s.image

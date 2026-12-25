@@ -114,7 +114,7 @@ impl Document {
         self.list(picture, "filters")
     }
 
-    /// `filters` or `links` of a picture, which may not be there yet.
+    /// `filters` or `anchors` of a picture, which may not be there yet.
     fn list(&mut self, picture: usize, key: &str) -> Result<&mut Array> {
         let table = self.item(&path!["picture", picture])?.as_table_like_mut().ok_or("the picture is no table")?;
         if table.get(key).is_none() {
@@ -128,40 +128,40 @@ impl Document {
         self.add_to(picture, "filters", filter)
     }
 
-    /// The same for a link: `{ face = "front", on = [0, 1], at = [20, 60] }`.
-    pub fn add_link(&mut self, picture: usize, link: &str) -> Result<usize> {
-        self.add_to(picture, "links", link)
+    /// The same for an anchor: `{ face = "front", on = [0, 1], at = [20, 60] }`.
+    pub fn add_anchor(&mut self, picture: usize, anchor: &str) -> Result<usize> {
+        self.add_to(picture, "anchors", anchor)
     }
 
     /// All of them.
-    pub fn clear_links(&mut self, picture: usize) -> Result<()> {
+    pub fn clear_anchors(&mut self, picture: usize) -> Result<()> {
         let table = self.item(&path!["picture", picture])?.as_table_like_mut().ok_or("the picture is no table")?;
-        table.remove("links");
+        table.remove("anchors");
         Ok(())
     }
 
-    pub fn remove_link(&mut self, picture: usize, n: usize) -> Result<()> {
-        let all = self.list(picture, "links")?;
+    pub fn remove_anchor(&mut self, picture: usize, n: usize) -> Result<()> {
+        let all = self.list(picture, "anchors")?;
         if n >= all.len() {
-            return Err(format!("there is no link {n}").into());
+            return Err(format!("there is no anchor {n}").into());
         }
         all.remove(n);
         Ok(())
     }
 
     /// One corner or end of a line; what is on both sides of it is then joined. Nothing is left of a point, or of a line with only two ends.
-    pub fn remove_link_end(&mut self, picture: usize, n: usize, end: usize) -> Result<()> {
-        let link = path!["picture", picture, "links", n];
+    pub fn remove_anchor_end(&mut self, picture: usize, n: usize, end: usize) -> Result<()> {
+        let anchor = path!["picture", picture, "anchors", n];
         let mut lists = Vec::new();
         for key in ["on", "at"] {
-            let path: Vec<Step> = link.iter().cloned().chain([key.into()]).collect();
+            let path: Vec<Step> = anchor.iter().cloned().chain([key.into()]).collect();
             lists.push(self.item(&path)?.as_array().ok_or_else(|| format!("{key} is no list"))?.clone());
         }
         if lists.iter().any(|l| l.len() < 3 || !l.iter().all(|v| v.is_array())) {
-            return self.remove_link(picture, n);
+            return self.remove_anchor(picture, n);
         }
         if lists.iter().any(|l| end >= l.len()) {
-            return Err(format!("link {n} has no end {end}").into());
+            return Err(format!("anchor {n} has no end {end}").into());
         }
         for (key, mut list) in ["on", "at"].into_iter().zip(lists) {
             list.remove(end);
@@ -169,7 +169,7 @@ impl Document {
             if let Some(first) = list.get_mut(0) {
                 first.decor_mut().set_prefix("");
             }
-            self.put(&link, key, Value::Array(list))?;
+            self.put(&anchor, key, Value::Array(list))?;
         }
         Ok(())
     }
@@ -198,7 +198,7 @@ impl Document {
     }
 
     fn pictures(&mut self) -> Result<&mut ArrayOfTables> {
-        self.item(&path!["picture"])?.as_array_of_tables_mut().ok_or_else(|| "the pictures are not written as [[picture]]".into())
+        self.item(&path!["picture"])?.as_array_of_tables_mut().ok_or_else(|| "the pictures are not written as [[model.picture]]".into())
     }
 
     /// The same picture once more, right after it, with all that is said of it. Where a face lists the pictures it may be made from, the new
@@ -285,7 +285,8 @@ impl Document {
     }
 
     pub fn remove_part(&mut self, part: usize) -> Result<()> {
-        let all = self.top()?.get_mut("part").and_then(|p| p.as_array_of_tables_mut()).ok_or("the parts are not written as [[part]]")?;
+        let all =
+            self.top()?.get_mut("part").and_then(|p| p.as_array_of_tables_mut()).ok_or("the parts are not written as [[model.part]]")?;
         if part >= all.len() {
             return Err(format!("there is no part {part}").into());
         }
@@ -299,7 +300,7 @@ impl Document {
         if !top.contains_key("face") {
             top.insert("face", Item::ArrayOfTables(ArrayOfTables::new()));
         }
-        let all = top.get_mut("face").and_then(|f| f.as_array_of_tables_mut()).ok_or("the faces are not written as [[face]]")?;
+        let all = top.get_mut("face").and_then(|f| f.as_array_of_tables_mut()).ok_or("the faces are not written as [[model.face]]")?;
         let at = all.iter().position(|f| f.get("name").and_then(|n| n.as_str()) == Some(name));
         match (at, to) {
             (Some(at), Some(to)) => self.put(&path!["face", at], key, to)?,
@@ -366,29 +367,6 @@ impl Document {
 
 /// What is said about a whole [object](crate::object), and not about one of its models.
 impl Document {
-    /// A file that is one model becomes one with a model of that name in it, which is shown from everywhere.
-    pub fn wrap(&mut self, name: &str) -> Result<()> {
-        if self.all.contains_key("model") {
-            return Err("there are models in it already".into());
-        }
-        let mut model = Table::new();
-        model.insert("name", toml_edit::value(name));
-        // How a pixel looks, and what it is called, may be common to all.
-        let own: Vec<String> = self.all.iter().map(|(k, _)| k.to_string()).filter(|k| k != "name" && k != "tall").collect();
-        for k in own {
-            if let Some((key, v)) = self.all.remove_entry(&k) {
-                model.insert_formatted(&key, v);
-            }
-        }
-        anywhere(&mut model);
-        model.decor_mut().set_prefix("\n");
-        self.add_show(name)?;
-        let mut all = ArrayOfTables::new();
-        all.push(model);
-        self.all.insert("model", Item::ArrayOfTables(all));
-        Ok(())
-    }
-
     /// Another one, still without anything in it.
     pub fn add_model(&mut self, name: &str) -> Result<usize> {
         self.root.clear();
@@ -542,8 +520,8 @@ fn other_side(t: &mut Table, wide: f64, faces: &[Face]) -> Result<()> {
         }
     }
     // On the other face everything is as in a mirror. In the file it is where it was.
-    let links = t.get_mut("links").and_then(|f| f.as_array_mut());
-    for l in links.into_iter().flat_map(|f| f.iter_mut()).filter_map(|f| f.as_inline_table_mut()) {
+    let anchors = t.get_mut("anchors").and_then(|f| f.as_array_mut());
+    for l in anchors.into_iter().flat_map(|f| f.iter_mut()).filter_map(|f| f.as_inline_table_mut()) {
         let Some(old) = l.get("face").and_then(|n| n.as_str()).map(String::from) else { continue };
         let new = swapped(&old);
         l.insert("face", new.as_str().into());
@@ -588,6 +566,10 @@ fn other_side(t: &mut Table, wide: f64, faces: &[Face]) -> Result<()> {
             ["turn", "roll"].into_iter().for_each(|k| change(p.get_mut(k), minus));
         }
         Some("camera") => ["eye", "to"].into_iter().for_each(|k| change(p.get_mut(k).and_then(|v| v.get_mut(0)), minus)),
+        Some("level") => {
+            change(p.get_mut("eye").and_then(|v| v.get_mut(0)), minus);
+            change(p.get_mut("from"), minus);
+        }
         // Of the ways along each axis: x itself is turned round, and so is what is to the right in the picture.
         Some("linear") => {
             for (k, n) in [("x", 1), ("y", 0), ("z", 0)] {
@@ -657,14 +639,14 @@ file = \"b.png\"
     #[test]
     fn a_line_loses_its_corners_one_by_one() {
         let mut d = Document::new(TEXT).unwrap();
-        d.add_link(1, r#"{ face = "f", on = [0, 1], at = [5, 6] }"#).unwrap();
-        d.add_link(1, r#"{ face = "f", on = [[0, 0], [1, 0], [1, 1]], at = [[1, 1], [2, 2], [3, 3]] }"#).unwrap();
-        assert!(d.remove_link_end(1, 1, 3).is_err());
-        d.remove_link_end(1, 1, 0).unwrap();
+        d.add_anchor(1, r#"{ face = "f", on = [0, 1], at = [5, 6] }"#).unwrap();
+        d.add_anchor(1, r#"{ face = "f", on = [[0, 0], [1, 0], [1, 1]], at = [[1, 1], [2, 2], [3, 3]] }"#).unwrap();
+        assert!(d.remove_anchor_end(1, 1, 3).is_err());
+        d.remove_anchor_end(1, 1, 0).unwrap();
         assert!(d.text().contains(r#"on = [[1, 0], [1, 1]], at = [[2, 2], [3, 3]] }"#), "{}", d.text());
-        d.remove_link_end(1, 1, 0).unwrap();
+        d.remove_anchor_end(1, 1, 0).unwrap();
         assert!(d.text().contains("[5, 6]") && !d.text().contains("[3, 3]"), "{}", d.text());
-        d.remove_link_end(1, 0, 0).unwrap();
+        d.remove_anchor_end(1, 0, 0).unwrap();
         assert!(!d.text().contains("face = "), "{}", d.text());
     }
 

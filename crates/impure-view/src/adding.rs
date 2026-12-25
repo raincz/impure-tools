@@ -1,4 +1,4 @@
-//! Choosing a picture for the model, and where it begins: near enough to be seen, for links and a fit to put it right.
+//! Choosing a picture for the model, and where it begins: near enough to be seen, for anchors and a fit to put it right.
 
 use crate::floating::{Plane, side_of};
 use crate::state::{Loaded, Orbit, State};
@@ -76,7 +76,7 @@ fn look(dir: &Path) -> Folder {
     let Ok(all) = std::fs::read_dir(dir) else { return out };
     for e in all.flatten().filter(|e| !e.file_name().to_string_lossy().starts_with('.')) {
         let path = e.path();
-        // Through links as well.
+        // Through anchors as well.
         if path.is_dir() {
             out.folders.push(path);
         } else if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("png")) {
@@ -269,7 +269,7 @@ fn thumb(
     r.on_hover_text(file.display().to_string()).clicked()
 }
 
-/// Into the model, chosen, and beside it for the first links.
+/// Into the model, chosen, and beside it for the first anchors.
 pub fn put(s: &mut State, file: &Path, image: &Image, drawn: Drawn) {
     let Some(l) = &s.loaded else { return };
     let last = l.model.pictures.len();
@@ -297,7 +297,7 @@ pub fn put(s: &mut State, file: &Path, image: &Image, drawn: Drawn) {
             Drawn::Plane => crate::floating::step_back(s),
             Drawn::Face => {}
             // Where these were drawn from is only a guess, and points say it better.
-            _ => s.match_points(true),
+            _ => s.open_anchors(true),
         }
     }
 }
@@ -395,7 +395,7 @@ mod tests {
             let l = s.loaded.as_ref().unwrap();
             assert!(s.error.is_none() && l.model.pictures.len() == left && s.picture <= left.saturating_sub(1), "{:?}", s.error);
         }
-        assert!(!s.text.contains("[[picture]]"), "{}", s.text);
+        assert!(!s.text.contains("[[model.picture]]"), "{}", s.text);
         for _ in 0..KINDS.len() {
             s.undo(false);
         }

@@ -1,0 +1,12 @@
+# Changes
+
+The version is that of all three crates together. Before 1.0 the second number goes up when something has to be changed in what uses the library, the third one otherwise. The [format of the files](docs/format.md) has a number of its own, which changes far more rarely; `impure --version` tells both.
+
+## 0.1.0, format 1
+
+The first version with a number.
+
+- A file is an impure: one model or several, and what is seen from where.
+- Models: shapes with flat and bent faces, sheets; pictures with projections, filters and anchors; textures out of these.
+- Found from anchors: where a picture was drawn from, and in which kind of projection.
+- A viewer, a command line that does the same without a window, and the library both are made of.

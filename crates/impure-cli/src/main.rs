@@ -9,7 +9,7 @@ use impure::glam::Vec2;
 use impure::image::Image;
 use impure::look::{self, Look, shown, taken};
 use impure::model::{Model, Spec};
-use impure::object::{Impure, models};
+use impure::object::{FORMAT, Impure, VERSION, models};
 use impure::remap::{Remap, Sight, Source, lost, patch, remap, with_neighbours};
 use impure::slice::propose;
 use std::path::{Path, PathBuf};
@@ -17,33 +17,34 @@ use std::path::{Path, PathBuf};
 const USAGE: &str = "\
 usage: impure COMMAND MODEL.toml ... [--art FOLDER]
 
-A file may have several models in it, wired together to one object. FILE.toml:NAME is then one of them. show, export, look from and judge
-take the whole file as well.
+A file is one object, made of one model or of several that are wired together. If there are several, FILE.toml:NAME is one of them; show,
+export, look from and judge take the whole file as well.
 
   show MODEL                          what each picture gives to each face
   export MODEL FOLDER [--mesh]        a texture for each face, where it is from, model.json; with --mesh also model.obj
   unfold MODEL FACE OUT.png           a face with its neighbours folded flat around it: do lines go on across the edge?
   look MODEL OUT.png [WHAT] [--plain] a picture to work by, enlarged and with a grid whose numbers are those of the file. WHAT:
       from YAW PITCH                    the model from there, in degrees: 0 0 is the front, 90 0 its right, 0 90 from above (30 20)
-      picture NAME [L T R B]            a picture's file, in pixels as `at` of a link has them, or only that part of it: where the faces
-                                        are taken from (cyan), its links (rings), and where the model has these places by itself (crosses)
-      face NAME [PICTURE]               the texture of a face from 0 to 1, as `on` of a link has it, with the links of that picture
+      picture NAME [L T R B]            a picture's file, in pixels as `at` of an anchor has them, or only that part of it: where the faces
+                                        are taken from (cyan), its anchors (rings), and where the model has these places by itself (crosses)
+      face NAME [PICTURE]               the texture of a face from 0 to 1, as `on` of an anchor has it, with the anchors of that picture
     --plain: nothing drawn over it but the grid
   where MODEL PICTURE X Y             on which place of which face a pixel is laid
   where MODEL PICTURE FACE U V        where in the picture's file a place on a face, from 0 to 1, is taken from
-  judge MODEL                         how good it is: where links, outlines and other pictures do not agree
+  judge MODEL                         how good it is: where anchors, outlines and other pictures do not agree
   redraw MODEL FOLDER                 the model as each picture would show it, beside the picture and what differs
   vary MODEL WHAT FROM TO STEP        try values for a number of the model, such as part.0.shape.ridge, and say which fits best
   fit MODEL PICTURE [WHAT ...] [--write]
-                                      find where a picture was drawn from by its links; WHAT: other numbers than the usual ones, such as
+                                      find where a picture was drawn from by its anchors; WHAT: other numbers than the usual ones, such as
                                       at, eye, sizes or size of a shape; --write: put it into the model
-  kinds MODEL PICTURE [--write]       which kind of projection suits its links best: a plane, a camera that looks level, or any camera
+  kinds MODEL PICTURE [--write]       which kind of projection suits its anchors best: a plane, a camera that looks level, or any camera
   duplicate MODEL PICTURE [--mirrored] the picture once more in the model, with all that is said of it; --mirrored: turned over and from the
                                       other side, for the other half of what is known to be even
   cut MODEL PICTURE PART [--turned]   where to cut a picture for the sheets of a part, and how far back each stands: a proposal, to be
                                       put into the model by hand; --turned: the near end is on the right
   patch MODEL FACE EDITED.png OUT.png what was changed by hand in an exported texture, as a patch
 
+--version: that of this program, and of the format of its files
 --art: only for a model whose pictures were moved: where its paths begin, instead of where it is itself";
 
 fn main() -> std::process::ExitCode {
@@ -70,6 +71,10 @@ fn run() -> Result<()> {
             "--mirrored" => mirrored = true,
             "-h" | "--help" => {
                 println!("{USAGE}");
+                return Ok(());
+            }
+            "--version" => {
+                println!("impure {VERSION}, format {FORMAT}");
                 return Ok(());
             }
             // Numbers may begin with a minus as well.
@@ -122,7 +127,7 @@ fn run() -> Result<()> {
                 _ => None,
             };
             let image = match from {
-                Some([yaw, pitch]) if o.name.is_none() && !o.all.is_plain() => {
+                Some([yaw, pitch]) if o.name.is_none() => {
                     let r: Vec<Remap> = o.all.models.iter().map(|m| remap(m, None)).collect();
                     let there = o.all.shows.iter().map(|s| (&o.all.models[s.model].name, s.much([yaw, pitch]))).filter(|s| s.1 > 0.0);
                     there.for_each(|(name, much)| println!("{name} {:.0} %", much * 100.0));
@@ -155,14 +160,14 @@ fn run() -> Result<()> {
             let image = &m.pictures[n].image;
             let found = kinds(&open(file)?.table()?, n, [image.w, image.h])?;
             for k in &found {
-                let few = if k.measured < 2 * k.knobs { "   (few links for so many numbers: says little)" } else { "" };
+                let few = if k.measured < 2 * k.knobs { "   (few anchors for so many numbers: says little)" } else { "" };
                 println!(
                     "{:13} {:.2} pixels apart, {} numbers from {}{few}\n    projection = {}",
                     k.name, k.after, k.knobs, k.measured, k.projection
                 );
             }
             if !deep(&open(file)?.table()?, n) {
-                println!("\nAll links lie in one plane, so this cannot be told from them: tie places on another face as well");
+                println!("\nAll anchors lie in one plane, so this cannot be told from them: tie places on another face as well");
             }
             if write {
                 let (o, mut d) = open(file)?.document()?;
@@ -209,7 +214,7 @@ fn run() -> Result<()> {
                 println!("\nwritten into {file}");
             }
             println!("\n{:.2} pixels apart before, {:.2} now", found.before, found.after);
-            for (i, (l, off)) in m.pictures[n].links.iter().zip(&found.links).enumerate() {
+            for (i, (l, off)) in m.pictures[n].anchors.iter().zip(&found.anchors).enumerate() {
                 let on: Vec<String> = l.on.iter().map(|p| *p / m.faces[l.face].size).map(|p| format!("{:.3}, {:.3}", p.x, p.y)).collect();
                 println!("  {:3}  {off:5.2}  {} {}", i + 1, m.faces[l.face].name, on.join(" - "));
             }
@@ -241,7 +246,7 @@ fn run() -> Result<()> {
             let changed = p.px.iter().filter(|c| c[3] > 0).count();
             p.save(Path::new(out))?;
             println!("{changed} texels changed. For the model, with the path as seen from the folder of the pictures:\n");
-            println!("[[patch]]\nface = {:?}\nfile = {:?}\nmade_for = {:?}", face, out, t.made_for);
+            println!("[[model.patch]]\nface = {:?}\nfile = {:?}\nmade_for = {:?}", face, out, t.made_for);
         }
         _ => return Err(USAGE.into()),
     }
@@ -305,12 +310,12 @@ fn judge(m: &Model) {
     for v in impure::judge::pictures(m, &r) {
         let p = &m.pictures[v.picture];
         println!("{}", p.name);
-        let known: Vec<(usize, f32)> = v.links.iter().enumerate().filter_map(|(i, l)| Some((i + 1, (*l)?))).collect();
+        let known: Vec<(usize, f32)> = v.anchors.iter().enumerate().filter_map(|(i, l)| Some((i + 1, (*l)?))).collect();
         if let Some(worst) = known.iter().max_by(|a, b| a.1.total_cmp(&b.1)) {
             let mean = known.iter().map(|l| l.1).sum::<f32>() / known.len() as f32;
             println!(
-                "  links     {} of them, {mean:.1} pixels apart before they bend it, number {} most: {:.1}",
-                v.links.len(),
+                "  anchors     {} of them, {mean:.1} pixels apart before they bend it, number {} most: {:.1}",
+                v.anchors.len(),
                 worst.0,
                 worst.1
             );
@@ -319,15 +324,15 @@ fn judge(m: &Model) {
                 println!("            {:20} {off:.1}{says}", m.faces[f].name);
             }
         } else {
-            println!("  links     none");
+            println!("  anchors     none");
         }
         println!("  outline   {} drawn where there is no shape, {} shape where nothing is drawn", percent(v.missing), percent(v.extra));
         if v.folded > 0.0 {
             let by = v.fold.iter().map(|(at, by)| {
                 let by: Vec<String> = by.iter().map(|l| (l + 1).to_string()).collect();
-                format!(", most near [{:.1}, {:.1}], by links {}", at.x, at.y, by.join(" and "))
+                format!(", most near [{:.1}, {:.1}], by anchors {}", at.x, at.y, by.join(" and "))
             });
-            println!("  folded    {} of it: links pull in different ways{}", percent(v.folded), by.collect::<String>());
+            println!("  folded    {} of it: anchors pull in different ways{}", percent(v.folded), by.collect::<String>());
         }
         if v.others.1 > 0 {
             println!("  others    {} apart from what other pictures make of the same {} pixels", percent(v.others.0), v.others.1);
@@ -405,7 +410,7 @@ impl Target {
     /// To change it, and the file it is in.
     fn document(&self) -> Result<(PathBuf, Document)> {
         let n = self.number()?;
-        let d = Document::of(&std::fs::read_to_string(&self.file)?, (!self.all.is_plain()).then_some(n))?;
+        let d = Document::of(&std::fs::read_to_string(&self.file)?, Some(n))?;
         Ok((self.file.clone(), d))
     }
 }

@@ -65,6 +65,16 @@ pub enum Projection {
     Linear { origin: [f32; 2], x: [f32; 2], y: [f32; 2], z: [f32; 2] },
     /// A true camera. `focal`: how many pixels wide something of width 1 is at distance 1.
     Camera { eye: [f32; 3], to: [f32; 3], focal: f32, middle: [f32; 2] },
+    /// A true camera that looks level, neither up nor down. `from`: the side it looks from, in degrees around the upright axis: 0 is the front,
+    /// 90 the right. All that goes straight away from it meets at `middle`, which need not be in the picture: sprites are often cut out of a
+    /// larger scene.
+    Level {
+        #[serde(default)]
+        from: f32,
+        eye: [f32; 3],
+        focal: f32,
+        middle: [f32; 2],
+    },
     /// Laid straight onto each face it is for: the whole picture on the whole texture, whatever way that looks.
     Face {},
     /// One face only, by the places of its four corners, in the order of the face's own.
@@ -150,6 +160,12 @@ impl View {
                 let right = ahead.cross(Vec3::Y).try_normalize().unwrap_or(Vec3::X);
                 let axes = Mat3::from_cols(right, ahead.cross(right), ahead).transpose();
                 Kind::Camera { eye, axes, focal: positive(*focal, "focal")?, middle: (*middle).into() }
+            }
+            Projection::Level { from, eye, focal, middle } => {
+                let ahead = -axes(*from, 0.0, 0.0)[2];
+                let right = ahead.cross(Vec3::Y);
+                let axes = Mat3::from_cols(right, ahead.cross(right), ahead).transpose();
+                Kind::Camera { eye: (*eye).into(), axes, focal: positive(*focal, "focal")?, middle: (*middle).into() }
             }
             Projection::Plane { .. } => return Err("needs to know how large the picture is".into()),
             Projection::Face {} => return Err("needs to know the faces".into()),
@@ -310,6 +326,23 @@ mod tests {
         assert!(v.place(vec3(0.0, 0.0, 6.0), 0, Vec2::ZERO).is_none());
         let away = |z: f32| v.place(vec3(0.0, 0.0, z), 0, Vec2::ZERO).unwrap().z;
         assert!(away(1.0) < away(0.0));
+    }
+
+    #[test]
+    fn a_level_camera_is_one_that_looks_at_something_as_high_as_itself() {
+        let (eye, middle) = ([1.0, 2.0, 5.0], [80.0, -10.0]);
+        for (from, to) in
+            [(0.0, [1.0, 2.0, -9.0]), (90.0, [-9.0, 2.0, 5.0]), (180.0, [1.0, 2.0, 9.0]), (30.0, [0.0, 2.0, 5.0 - 3f32.sqrt()])]
+        {
+            let level = view(Projection::Level { from, eye, focal: 90.0, middle }, 1.2);
+            let camera = view(Projection::Camera { eye, to, focal: 90.0, middle }, 1.2);
+            for p in [vec3(0.3, 0.1, 0.2), vec3(-1.0, 3.0, 9.0), vec3(-4.0, 1.0, 4.0)] {
+                match (level.place(p, 0, Vec2::ZERO), camera.place(p, 0, Vec2::ZERO)) {
+                    (Some(a), Some(b)) => assert!(a.distance(b) < 0.01, "{from}: {a} {b}"),
+                    (a, b) => assert!(a.is_none() && b.is_none()),
+                }
+            }
+        }
     }
 
     #[test]

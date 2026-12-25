@@ -76,7 +76,7 @@ fn keys(ctx: &egui::Context, s: &mut State) {
 fn begin(ui: &mut Ui, s: &mut State) {
     ui.add_space(ui.available_height() * 0.3);
     ui.vertical_centered(|ui| {
-        if s.error.is_some() && !s.new {
+        if s.error.is_some() {
             ui.label("Nothing to show yet. The file is read again as soon as it changes.");
             return;
         }
@@ -118,12 +118,6 @@ fn top(ui: &mut Ui, s: &mut State) {
             .on_hover_text("Around each texture what lies beyond its edges, folded flat: do lines go on?");
         if ui.button("Reset view").clicked() {
             s.reset_view();
-        }
-        if s.names.is_empty() && s.loaded.is_some() {
-            let what = "Then it can have several models in it, and show others from other sides. This one becomes the first of them";
-            if ui.button("Make an impure").on_hover_text(what).clicked() {
-                wiring::wrap(s);
-            }
         }
         if let Some(n) = &s.note {
             ui.separator();
@@ -179,7 +173,7 @@ fn bottom(ui: &mut Ui, s: &State) {
     let Some((l, (face, on))) = s.loaded.as_ref().zip(s.pointed) else {
         ui.weak(match s.editing().as_deref() {
             _ if s.flat => "Drag a joint, or whatever is drawn in the wrong place, to where it belongs. Right button to move, wheel to come nearer.",
-            Some("links") => {
+            Some("anchors") => {
                 "Click a place in the picture and the same one on the model; a line goes on until Enter. Drag any point; the right button takes one away."
             }
             Some(_) => "Wheel to come nearer, right button to move. Esc goes back to the whole model.",
@@ -636,7 +630,7 @@ pub fn model(ui: &mut Ui, s: &mut State) -> Option<Shown> {
     if s.edges {
         outline(&painter, s, &view, s.face, screen, Color32::from_rgba_unmultiplied(0, 255, 255, 160));
     }
-    if s.editing().as_deref() != Some("links")
+    if s.editing().as_deref() != Some("anchors")
         && let Some((face, on)) = s.pointed
         && let Some(at) = view.place(l.model.faces[face].at(on), face, on)
     {

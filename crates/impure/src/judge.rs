@@ -11,17 +11,17 @@ use glam::{Vec2, vec2};
 
 pub struct Verdict {
     pub picture: usize,
-    /// For each link how far apart its ends are without the help of the links, in pixels, by the worst of them. None: not in the picture.
-    pub links: Vec<Option<f32>>,
-    /// For each face with links how far apart these are on average, and how many things were measured there: one for each point, two for each
+    /// For each anchor how far apart its ends are without the help of the anchors, in pixels, by the worst of them. None: not in the picture.
+    pub anchors: Vec<Option<f32>>,
+    /// For each face with anchors how far apart these are on average, and how many things were measured there: one for each point, two for each
     /// piece of a line.
     pub faces: Vec<(usize, f32, usize)>,
     /// Pixels that are drawn where there is no shape, and the other way round, in parts of all there are.
     pub missing: f32,
     pub extra: f32,
-    /// How much of what the shape covers is folded over or squeezed to nothing by the links, which pull in ways that cannot all be.
+    /// How much of what the shape covers is folded over or squeezed to nothing by the anchors, which pull in ways that cannot all be.
     pub folded: f32,
-    /// The middle of what is folded, in the picture's file, and the two links nearest to it.
+    /// The middle of what is folded, in the picture's file, and the two anchors nearest to it.
     pub fold: Option<(Vec2, Vec<usize>)>,
     /// How far the colours are from what the other pictures make of the same places, from 0 to 1, and how many pixels could be compared.
     pub others: (f32, usize),
@@ -36,10 +36,10 @@ pub fn pictures(m: &Model, r: &Remap) -> Vec<Verdict> {
 fn one(m: &Model, r: &Remap, sight: &Sight, n: usize) -> Verdict {
     let p = &m.pictures[n];
     let mut faces: Vec<(usize, f32, usize)> = Vec::new();
-    let mut links = Vec::new();
-    for (l, ends) in p.links.iter().zip(p.ends(&m.faces)) {
+    let mut anchors = Vec::new();
+    for (l, ends) in p.anchors.iter().zip(p.ends(&m.faces)) {
         let of = ends.map(|(drawn, model)| apart(&drawn, &model).iter().map(|v| v.length()).collect::<Vec<f32>>());
-        links.push(of.as_ref().map(|v| v.iter().copied().fold(0.0, f32::max)));
+        anchors.push(of.as_ref().map(|v| v.iter().copied().fold(0.0, f32::max)));
         let Some(of) = of else { continue };
         let k = faces.iter().position(|f| f.0 == l.face).unwrap_or_else(|| {
             faces.push((l.face, 0.0, 0));
@@ -53,7 +53,7 @@ fn one(m: &Model, r: &Remap, sight: &Sight, n: usize) -> Verdict {
     let own = Check::new(m, r, p);
     let sum = own.sum();
     let all = (sum.compared + sum.bare + sum.missing + sum.extra).max(1) as f32;
-    let plain = p.filters.without_links();
+    let plain = p.filters.without_anchors();
     let covered: Vec<(usize, Vec2)> = own
         .hits
         .px
@@ -75,7 +75,7 @@ fn one(m: &Model, r: &Remap, sight: &Sight, n: usize) -> Verdict {
     let near = |a: Vec2| folds.iter().filter(move |b| b.distance(a) < 4.0);
     let fold = folds.iter().max_by_key(|&&a| near(a).count()).map(|&a| {
         let at = near(a).sum::<Vec2>() / near(a).count() as f32;
-        let far = |l: &crate::model::Link| {
+        let far = |l: &crate::model::Anchor| {
             let piece = |i: usize| {
                 let (a, b) = (l.at[i], l.at[(i + 1).min(l.at.len() - 1)]);
                 let along = b - a;
@@ -83,14 +83,14 @@ fn one(m: &Model, r: &Remap, sight: &Sight, n: usize) -> Verdict {
             };
             (0..l.at.len().max(2) - 1).map(piece).fold(f32::MAX, f32::min)
         };
-        let mut by: Vec<(f32, usize)> = p.links.iter().map(far).zip(0..).collect();
+        let mut by: Vec<(f32, usize)> = p.anchors.iter().map(far).zip(0..).collect();
         by.sort_by(|a, b| a.0.total_cmp(&b.0));
         (at, by.into_iter().take(2).map(|l| l.1).collect())
     });
     let others = Check::by_the_others(m, sight, n).sum();
     Verdict {
         picture: n,
-        links,
+        anchors,
         faces,
         missing: sum.missing as f32 / all,
         extra: sum.extra as f32 / all,

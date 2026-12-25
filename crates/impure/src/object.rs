@@ -5,12 +5,12 @@
 //! the player stands or which way they look, and which way it turns the object, is its own business; [`angles`] and [`Show::much`] are all
 //! it needs.
 //!
-//! A file with a single model and nothing more is an object as well: that model, shown from everywhere.
+//! Very often there is only one model, shown from everywhere, and then nothing needs to be said about that.
 
 use crate::Result;
 use crate::geometry::Face;
 use crate::image::Image;
-use crate::model::Model;
+use crate::model::{Model, Spec};
 use crate::projection::View;
 use crate::raster::{Hits, hits_in_order};
 use crate::remap::Texture;
@@ -18,6 +18,20 @@ use glam::{Quat, Vec2, Vec3};
 use serde::Deserialize;
 use std::path::Path;
 use toml::{Table, Value};
+
+/// A whole file, only to find what is wrong in it, and in which line.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct FileSpec {
+    format: u32,
+    name: Option<String>,
+    tall: Option<f32>,
+    #[serde(default)]
+    show: Vec<ShowSpec>,
+    #[serde(default)]
+    model: Vec<Spec>,
+}
 
 /// As it is written in a file.
 #[derive(Debug, Clone, Deserialize)]
@@ -109,18 +123,35 @@ impl Show {
     }
 }
 
-/// The models of a file, each with its name and all that is said of it, as if it were a file of its own. A file that is a single model has
-/// one without a name.
-pub fn models(file: &Table) -> Result<Vec<(String, Table)>> {
-    let Some(all) = file.get("model") else {
-        if file.contains_key("show") {
-            return Err("[[show]] is for files with a [[model]]".into());
+/// The format of files that is written here. It counts up only when an older file would be read wrongly or not at all; what is merely added
+/// leaves it as it is. That of the library follows its own [version](VERSION).
+pub const FORMAT: i64 = 1;
+
+/// The version of this library.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// What a file says. The error tells the line, where that is known.
+pub fn read(text: &str) -> Result<Table> {
+    let file: Table = toml::from_str(text)?;
+    // First of all, as nothing else can be relied on.
+    match file.get("format").map(Value::as_integer) {
+        Some(Some(FORMAT)) => {}
+        Some(Some(n)) if n > FORMAT => {
+            return Err(format!("it is of format {n}, and impure {VERSION} knows only up to {FORMAT}: a newer one is needed").into());
         }
-        return Ok(vec![(String::new(), file.clone())]);
-    };
-    if let Some(k) = file.keys().find(|k| !["name", "tall", "model", "show"].contains(&k.as_str())) {
-        return Err(format!("{k} belongs into a [[model]], as there are some").into());
+        Some(_) => return Err("there is no such format".into()),
+        None => return Err(format!("it does not say its format: `format = {FORMAT}` belongs at its top").into()),
     }
+    if let Some(k) = ["part", "picture", "face", "patch", "density", "pick"].into_iter().find(|k| file.contains_key(*k)) {
+        return Err(format!("{k} is said of a model: it belongs below a [[model]] with a name, as [[model.part]] and so on").into());
+    }
+    toml::from_str::<FileSpec>(text)?;
+    Ok(file)
+}
+
+/// The models of a file, each with its name and all that is said of it.
+pub fn models(file: &Table) -> Result<Vec<(String, Table)>> {
+    let all = file.get("model").ok_or("there is no [[model]] in it")?;
     let mut out: Vec<(String, Table)> = Vec::new();
     for m in all.as_array().ok_or("the models are written as [[model]]")? {
         let mut m = m.as_table().cloned().ok_or("the models are written as [[model]]")?;
@@ -154,7 +185,6 @@ pub struct Impure {
     pub models: Vec<Model>,
     /// Later ones lie on top of earlier ones where both are in the same place; everywhere else the nearer one is seen.
     pub shows: Vec<Show>,
-    plain: bool,
 }
 
 impl Impure {
@@ -166,27 +196,16 @@ impl Impure {
     }
 
     pub fn parse(text: &str, file: &Path, mut picture: impl FnMut(&Path) -> Result<Image>) -> Result<Impure> {
-        let table: Table = toml::from_str(text).map_err(|e| format!("{}: {e}", file.display()))?;
+        let table = read(text).map_err(|e| format!("{}: {e}", file.display()))?;
         let stem = || file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let name = table.get("name").and_then(Value::as_str).map_or_else(stem, String::from);
         let shows = shows(&table)?;
         let own = models(&table)?;
-        if let [(none, _)] = &own[..]
-            && none.is_empty()
-        {
-            // With the lines of the file, if something is wrong in it.
-            return Ok(Impure { name, models: vec![Model::parse(text, file, picture)?], shows, plain: true });
-        }
         let mut models = Vec::new();
         for (name, t) in own {
             models.push(Model::of(t, &mut picture).map_err(|e| format!("model {name}: {e}"))?);
         }
-        Ok(Impure { name, models, shows, plain: false })
-    }
-
-    /// Nothing but one model as it is.
-    pub fn is_plain(&self) -> bool {
-        self.plain
+        Ok(Impure { name, models, shows })
     }
 
     pub fn scene(&self) -> Scene {
@@ -305,12 +324,11 @@ mod tests {
 
     #[test]
     fn a_file_says_what_is_shown() {
-        let read = |t: &str| shows(&toml::from_str(t).unwrap());
-        // Without anything about it, all of them, always. And one model that is the whole file.
-        assert_eq!(read("[[model]]\nname = \"a\"\n[[model]]\nname = \"b\"").unwrap(), [Show::always(0), Show::always(1)]);
-        assert_eq!(read("name = \"x\"\n[[part]]\nshape = 1").unwrap(), [Show::always(0)]);
+        let said = |t: &str| read(&format!("format = 1\n{t}")).and_then(|t| shows(&t));
+        // Without anything about it, all of them, always.
+        assert_eq!(said("[[model]]\nname = \"a\"\n[[model]]\nname = \"b\"").unwrap(), [Show::always(0), Show::always(1)]);
         let b = "tall = 1.2\n[[show]]\nmodel = \"b\"\nturn = 90\naround = [45, 135]\n[[model]]\nname = \"a\"\n[[model]]\nname = \"b\"\ntall = 1";
-        assert_eq!(read(b).unwrap(), [Show { model: 1, turn: 90.0, around: [45.0, 135.0], ..Show::always(1) }]);
+        assert_eq!(said(b).unwrap(), [Show { model: 1, turn: 90.0, around: [45.0, 135.0], ..Show::always(1) }]);
         let own = models(&toml::from_str(b).unwrap()).unwrap();
         assert_eq!(
             (own[0].1["tall"].as_float(), own[1].1["tall"].as_integer()),
@@ -319,7 +337,7 @@ mod tests {
         );
         let one = "[[model]]\nname = \"a\"\n[[show]]\nmodel = \"a\"\n";
         for wrong in ["around = [90, -90]", "around = [0, 400]", "fade = -1", "above = [0, 100]", "colour = 1"] {
-            assert!(read(&format!("{one}{wrong}")).is_err(), "{wrong}");
+            assert!(said(&format!("{one}{wrong}")).is_err(), "{wrong}");
         }
         for wrong in [
             "[[show]]\nmodel = \"a\"",
@@ -329,7 +347,21 @@ mod tests {
             "[[model]]\nname = \"a:b\"",
             "[[model]]\nname = \"a\"\n[[model]]\nname = \"a\"",
         ] {
-            assert!(read(wrong).is_err(), "{wrong}");
+            assert!(said(wrong).is_err(), "{wrong}");
         }
+    }
+
+    #[test]
+    fn what_is_wrong_in_a_file_is_told_with_its_line() {
+        let error = |t: &str| read(&format!("format = 1\n{t}")).unwrap_err().to_string();
+        assert!(error("name = \"a\"\n[[part]]\nname = \"b\"\n").contains("[[model.part]]"));
+        let wrong = "[[model]]\nname = \"a\"\n[[model.part]]\nshape = { kind = \"block\", size = [1, 1, 1] }\nturnn = 3\n";
+        assert!(error(wrong).contains("line 6") && error(wrong).contains("turnn"), "{}", error(wrong));
+        assert!(error("[[show]]\nmodel = \"a\"\naroud = [0, 1]\n").contains("line 4"));
+        assert!(models(&read("format = 1\nname = \"a\"").unwrap()).is_err());
+        // Whatever else may be in it.
+        let format = |t: &str| read(t).unwrap_err().to_string();
+        assert!(format("format = 2\nnew = 3").contains("newer") && format("name = \"a\"").contains("format = 1"));
+        assert!(format("format = \"one\"").contains("no such") && format("format = 0").contains("no such"));
     }
 }

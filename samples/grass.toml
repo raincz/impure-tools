@@ -1,6 +1,7 @@
 # A square of high grass: three layers one behind the other, so that they move against each other when one passes by. Seen along them layers
 # are nothing but lines, so they are there again for each quarter, and one set comes as the other goes. The ground is always there.
 # The pictures are made by crates/impure/tests/samples.rs.
+format = 1
 name = "grass"
 
 [[show]]

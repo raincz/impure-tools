@@ -42,7 +42,7 @@ pub enum Side {
 pub struct Matching {
     /// Lines instead of points.
     pub lines: bool,
-    /// Clicked so far for the next link, of a line one after the other: on the model, a face and the place on it, and in the file of this picture.
+    /// Clicked so far for the next anchor, of a line one after the other: on the model, a face and the place on it, and in the file of this picture.
     pub on: Vec<(usize, Vec2)>,
     pub at: Vec<Vec2>,
     pub picture: usize,
@@ -56,7 +56,7 @@ pub struct Matching {
 }
 
 impl Matching {
-    /// What was clicked for a link that is not finished.
+    /// What was clicked for an anchor that is not finished.
     pub fn forget(&mut self) {
         (self.on, self.at) = (Vec::new(), Vec::new());
     }
@@ -150,7 +150,7 @@ pub struct State {
     /// All of it to read values from, and what it says of the model that is being worked on.
     pub file_table: toml::Table,
     pub table: toml::Table,
-    /// The models of the file by their names; none if it is a single one itself.
+    /// The models of the file by their names.
     pub names: Vec<String>,
     /// The one that is being worked on.
     pub model: usize,
@@ -270,7 +270,8 @@ impl State {
             stamps: Vec::new(),
         };
         s.read();
-        if !s.names.is_empty() {
+        // With a single model there is nothing to wire.
+        if s.names.len() > 1 || s.file_table.contains_key("show") {
             s.go(None);
         }
         s
@@ -293,7 +294,15 @@ impl State {
                 self.stamps = self.now();
             }
             // A new one: it begins empty, and is there when it is saved.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound && self.loaded.is_none() => (self.error, self.new) = (None, true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && self.loaded.is_none() => {
+                let stem = self.file.file_stem().unwrap_or_default().to_string_lossy();
+                let name: String = stem.chars().filter(|c| ![':', '.', '\\'].contains(c)).collect();
+                self.text =
+                    format!("format = {}\n\n[[model]]\nname = {:?}\n", object::FORMAT, if name.is_empty() { "model" } else { &name });
+                // Nothing that would have to be saved.
+                (self.saved, self.new) = (self.text.clone(), true);
+                self.build();
+            }
             Err(e) => self.error = Some(format!("{}: {e}", self.file.display())),
         }
     }
@@ -306,14 +315,13 @@ impl State {
     /// The model out of the text.
     fn build(&mut self) {
         let read = || -> impure::Result<_> {
-            let t: toml::Table = toml::from_str(&self.text).map_err(|e| format!("{}: {e}", self.file.display()))?;
+            let t = object::read(&self.text).map_err(|e| format!("{}: {e}", self.file.display()))?;
             Ok((object::models(&t)?, object::shows(&t)?, t))
         };
         match read() {
             Ok((own, shows, t)) => {
-                self.names = if t.contains_key("model") { own.iter().map(|m| m.0.clone()).collect() } else { Vec::new() };
+                self.names = own.iter().map(|m| m.0.clone()).collect();
                 self.model = self.model.min(own.len().saturating_sub(1));
-                self.whole &= !self.names.is_empty();
                 self.show = self.show.min(shows.len().saturating_sub(1));
                 self.table = own.into_iter().nth(self.model).map(|m| m.1).unwrap_or_default();
                 self.file_table = t;
@@ -325,7 +333,7 @@ impl State {
         }
         // Only the wiring has changed.
         let now = (self.table.clone(), self.fresh);
-        if !self.names.is_empty() && self.loaded.is_some() && self.built.as_ref() == Some(&now) {
+        if self.loaded.is_some() && self.built.as_ref() == Some(&now) {
             self.error = None;
             self.version += 1;
             return;
@@ -339,12 +347,7 @@ impl State {
             }
             Ok(images[f].clone())
         };
-        let made = if self.names.is_empty() {
-            Model::parse(&self.text, &self.file, &mut load)
-        } else {
-            Model::of(self.table.clone(), &mut load).map_err(|e| format!("model {}: {e}", self.names[self.model]).into())
-        };
-        match made {
+        match Model::of(self.table.clone(), &mut load).map_err(|e| format!("model {}: {e}", self.names[self.model])) {
             Ok(model) => {
                 let sight = Sight::new(&model);
                 let remap = sight.remap(&model, None);
@@ -366,7 +369,7 @@ impl State {
             }
             // Of a new one that is still empty there is nothing to complain about.
             Err(e) => {
-                self.error = Some(e.to_string()).filter(|_| (!self.new || !self.text.is_empty()) && !self.empty());
+                self.error = Some(e).filter(|_| !self.empty());
                 if self.empty() {
                     self.loaded = None;
                     self.version += 1;
@@ -375,19 +378,14 @@ impl State {
         }
     }
 
-    /// One of several models, without anything in it yet.
+    /// A model without anything in it yet.
     pub fn empty(&self) -> bool {
         !self.names.is_empty() && !self.table.contains_key("part")
     }
 
-    /// Which of the models in the file is meant by what is said of it.
-    fn root(&self) -> Option<usize> {
-        (!self.names.is_empty()).then_some(self.model)
-    }
-
     /// The text as it was once, to change what it says of the model that is being worked on.
     pub fn document(&self, text: &str) -> impure::Result<Document> {
-        Document::of(text, self.root())
+        Document::of(text, Some(self.model))
     }
 
     /// To one of the models, or to how they are wired together.
@@ -397,7 +395,7 @@ impl State {
         self.adding = None;
         self.matching.forget();
         (self.pointed, self.pointing) = (None, None);
-        self.whole = to.is_none() && !self.names.is_empty();
+        self.whole = to.is_none();
         if let Some(n) = to.filter(|&n| n != self.model || self.loaded.is_none()) {
             (self.model, self.picture, self.face, self.loaded) = (n, 0, 0, None);
             self.build();
@@ -602,14 +600,14 @@ impl State {
     }
 
     /// To the points of the chosen picture, with a filter for them if there is none. `off`: which is not to bend it yet.
-    pub fn match_points(&mut self, off: bool) {
+    pub fn open_anchors(&mut self, off: bool) {
         let k = self.picture;
         let all = self.table.get("picture").and_then(|p| p.get(k)?.get("filters")?.as_array()).cloned().unwrap_or_default();
-        let there = all.iter().position(|f| f.get("kind").and_then(|k| k.as_str()) == Some("links"));
+        let there = all.iter().position(|f| f.get("kind").and_then(|k| k.as_str()) == Some("anchors"));
         if there.is_none() {
-            let text = if off { "{ kind = \"links\", reach = 0, off = true }" } else { "{ kind = \"links\", reach = 0 }" };
+            let text = if off { "{ kind = \"anchors\", reach = 0, off = true }" } else { "{ kind = \"anchors\", reach = 0 }" };
             self.done();
-            self.edit("match points", |d| d.add_filter(k, text).map(|_| ()));
+            self.edit("anchors", |d| d.add_filter(k, text).map(|_| ()));
         }
         (self.filter, self.flat) = (there.or(self.filters(k).checked_sub(1)), false);
     }
@@ -664,8 +662,8 @@ mod tests {
         let (file, art) = (dir.join("m.toml"), dir.join("a.png"));
         let text = |w: u32| {
             format!(
-                "[[part]]\nshape = {{ kind = \"plane\", size = [{w}, 1], facing = \"front\" }}\n\
-                 [[picture]]\nfile = \"a.png\"\nprojection = {{ kind = \"flat\", pixels = 8, origin = [4, 4] }}"
+                "format = 1\n[[model]]\nname = \"m\"\n[[model.part]]\nshape = {{ kind = \"plane\", size = [{w}, 1], facing = \"front\" }}\n\
+                 [[model.picture]]\nfile = \"a.png\"\nprojection = {{ kind = \"flat\", pixels = 8, origin = [4, 4] }}"
             )
         };
         std::fs::write(&file, text(1)).unwrap();
@@ -709,7 +707,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("impure-edit-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("m.toml");
-        let text = "# mine\n[[part]]\nshape = { kind = \"plane\", size = [1, 1], facing = \"front\" } # wide\n";
+        let text = "# mine\nformat = 1\n[[model]]\nname = \"m\"\n[[model.part]]\nshape = { kind = \"plane\", size = [1, 1], facing = \"front\" } # wide\n";
         std::fs::write(&file, text).unwrap();
         let mut s = State::new(file.clone(), None);
         let on_disk = || std::fs::read_to_string(&file).unwrap();

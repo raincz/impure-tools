@@ -1,16 +1,31 @@
-# The model file
+# The file
 
-One TOML file says everything about a model: its shape, its pictures, how each was projected, and what to do about gaps. The viewer, the command line and the library all read the same file. The viewer also writes it, and leaves comments and everything it did not change as they were. [samples/cottage.toml](../samples/cottage.toml) is a whole one.
+One TOML file says everything about one object, an **impure**: the models it is made of and which of them is seen from where; and of each model its shape, its pictures, how each was projected, and what to do about gaps. The viewer, the command line and the library all read the same file. The viewer also writes it, and leaves comments and everything it did not change as they were. [samples/cottage.toml](../samples/cottage.toml) is a whole one.
 
-Not settled yet; it will change as more is built with it.
+**Its format is number 1**, which every file says at its top. The number goes up only when files as they are would be read wrongly or not at all, and then the older ones are still told apart. What is merely added leaves it. A file of a later format is refused, with the advice to get a newer version. The library has a [version](../CHANGELOG.md) of its own.
 
-**One model or several.** Most of what follows is about one model: a shape and what is on it. A file may be just that. Or it holds several, with a `[[show]]` for each side one of them is seen from: that is an [impure](#an-impure-several-models-in-one). Then each of the headings below is written with the model before it, `[[model.part]]`, `[[model.picture]]`, and belongs to the `[[model]]` above it.
+Very often there is one model, and nothing to say about where it is seen from:
+
+    format = 1
+    name = "cottage"
+
+    [[model]]
+    name = "cottage"
+
+    [[model.part]]
+    shape = { kind = "block", size = [1, 0.7, 1] }
+
+    [[model.picture]]
+    file = "cottage-near.png"
+    projection = { kind = "flat", pixels = 80, origin = [80, 100] }
+
+Each `[[model.part]]`, `[[model.picture]]` and so on belongs to the `[[model]]` above it. With several models `[[show]]` says [which is seen from where](#several-models-in-one).
 
 A new model: give the viewer the name of a file that does not exist yet, and choose a shape. *Add picture* takes one or several from any folder, beginning where the model is, or drop files on the window; it then floats beside the model, before the side you look at, and is drawn from there onto all it meets. More shapes are under *Shape*. A picture is taken out again with the x beside it, and its file stays. Nothing is written before it is saved.
 
 **Changing a filter.** Click it in the list. Its picture is then shown large beside the model, all other filters as they are, with what this one has to pull at. *Back* or Esc leads to the whole model again.
 
-**Moving a picture.** The chosen picture is shown floating, with thin lines from it to where its pixels land. Yellow slides it, orange pushes it nearer or pulls it away, green turns it around the model and tilts it, blue turns it in itself, pink makes it larger. Right angles and halves of them catch. Above the model are buttons for the six sides, and to put it where you look from. A picture that is projected in another way can be made to float with *Let it float*. This is the way for art without perspective; where a game draws in perspective, one of the other projections fits better, found by [links](#links).
+**Moving a picture.** The chosen picture is shown floating, with thin lines from it to where its pixels land. Yellow slides it, orange pushes it nearer or pulls it away, green turns it around the model and tilts it, blue turns it in itself, pink makes it larger. Right angles and halves of them catch. Above the model are buttons for the six sides, and to put it where you look from. A picture that is projected in another way can be made to float with *Let it float*. This is the way for art without perspective; where a game draws in perspective, one of the other projections fits better, found by [anchors](#anchors).
 
 A picture is never tied to a face. It lands on what is before it, unless `shows` says which faces it may be on.
 
@@ -19,12 +34,18 @@ A picture is never tied to a face. It lands on what is before it, unless `shows`
 
 | At the top | |
 |---|---|
+| `format` | 1; has to be there |
 | `name` | the file's name if left out |
-| `tall` | how many times as high as wide a pixel is; 1.2 for 320 x 200 on an old screen |
+| `tall` | how many times as high as wide a pixel is, for all models; 1.2 for 320 x 200 on an old screen |
+
+| `[[model]]` | |
+|---|---|
+| `name` | has to be there: a folder is called like it when it is exported |
+| `tall` | if it is another one for this model |
 | `density` | texels to a unit, across. Left out, each face has as many as it takes, across and down, to keep every pixel of the pictures it is made of |
 | `pick` | `{ margin = 0.25, patch = 0.05, least = 0.05 }`, see [picking](design.md#picking) |
 
-## `[[part]]`: the shape
+## `[[model.part]]`: the shape
 
 `name`, `at = [x, y, z]`, `turn` (degrees around the upright axis) and `shape`:
 
@@ -42,7 +63,7 @@ Faces are flat, except linings and those with a `line`, which are bent like a sh
 
 **How textures lie**, which a game has to know: upright, as seen from outside. On what lies flat the upper end is the far one (-z), on a ceiling the near one. `model.json` has the texture coordinates of every corner.
 
-## `[[picture]]`
+## `[[model.picture]]`
 
 | | |
 |---|---|
@@ -53,7 +74,7 @@ Faces are flat, except linings and those with a `line`, which are bent like a sh
 | `filters` | what is done to it before it is used: [below](#filters) |
 | `piece` | true: a piece cut out by itself. Where it is see-through it says nothing; otherwise, that nothing is there |
 | `shows` | only these faces, such as `["wall.*"]` |
-| `links` | places on the model tied to places in the picture: [below](#links) |
+| `anchors` | places on the model tied to places in the picture: [below](#anchors) |
 | `weight` | its density counts so many times before it is compared with that of the others: a slider between them. 1 for all, if nothing is said; 9999 takes all it shows; 0 is only used where no other picture shows anything |
 | `off` | as if it were not there |
 
@@ -66,28 +87,29 @@ Projections:
 | `steps` | `sizes` = pixels to a unit, 0, 1, 2... units away, with `factor` for what comes after them; `middle` = vanishing point, `eye` = height of the horizon. z = 0 is where the first size holds. `between` = geometric (by the same factor all the way) or perspective; art may well shrink by a factor from step to step and still be drawn in true perspective within one. For dungeon crawlers |
 | `linear` | place = `origin` + x * `x` + y * `y` + z * `z`. For isometric art |
 | `camera` | `eye`, `to`, `focal` (pixels to a unit at distance 1), `middle`. A true perspective |
+| `level` | the same, looking level: `from` = the side it looks from, in degrees: 0 the front, 90 the right, 180 behind; `eye`, `focal`, and `middle` = where all that goes straight away meets. That may well lie outside the picture, as sprites are cut out of a larger scene. Most things in games with a first person view are drawn like this |
 | `face` | straight onto each face it is for: the whole picture on the whole texture. `turn` turns it by quarters, against the clock; `at` has no meaning |
 | `corners` | `face` and `places` = where its four corners are, in their order. For whatever follows no law |
 
-### Links
+### Anchors
 
-    links = [
+    anchors = [
         { face = "front", on = [0, 1], at = [48, 37] },
         { face = "lining", on = [[0.93, 0], [0.93, 1]], at = [[93.7, 115.1], [83.1, 115.1]] },
     ]
 
-"This place on the model is that one in the picture", as a point or as a line: two ends, and as many corners between them as one likes. Both sides have the same number of places, in the same order, and each piece from one place to the next is a line of its own. `on` is on the face's texture, from 0 to 1 from the upper left corner, `at` in the picture's file in pixels, whatever its filters do. By themselves links change nothing. They are for two things, best in this order:
+"This place on the model is that one in the picture", as a point or as a line: two ends, and as many corners between them as one likes. Both sides have the same number of places, in the same order, and each piece from one place to the next is a line of its own. `on` is on the face's texture, from 0 to 1 from the upper left corner, `at` in the picture's file in pixels, whatever its filters do. By themselves anchors change nothing. They are for two things, best in this order:
 
-1. **To find where the picture was drawn from.** *Put it in place* in the viewer, or `impure fit MODEL PICTURE`, changes numbers until the links are as near to each other as can be. When the game's law is known (`steps`) that is only `at`, and two or three points will do. For a `camera` it takes four or more, not all on one flat face. The same holds for the angles of a floating picture (`plane`): with such links they are found as well, otherwise only its place and size, as something flat looks the same turned to either side. How far before the model it floats stays as it was. Art is never quite right, so with enough links what is further off than most counts little, and a single wrong click does no harm. Other numbers can be asked for, among them the sizes of a shape. Of a line only how far the model's lies beside the drawn one counts, not where on it its ends are. What remains is said for each link: one that is far off is a wrong click, or the shape is wrong.
-2. **To bend the picture** where it is not drawn as the shape is. The filter `links` brings each to where the model has it, all at once.
+1. **To find where the picture was drawn from.** *Put it in place* in the viewer, or `impure fit MODEL PICTURE`, changes numbers until the anchors are as near to each other as can be. When the game's law is known (`steps`) that is only `at`, and two or three points will do. For a `camera` it takes four or more, not all on one flat face. The same holds for the angles of a floating picture (`plane`): with such anchors they are found as well, otherwise only its place and size, as something flat looks the same turned to either side. How far before the model it floats stays as it was. Art is never quite right, so with enough anchors what is further off than most counts little, and a single wrong click does no harm. Other numbers can be asked for, among them the sizes of a shape. Of a line only how far the model's lies beside the drawn one counts, not where on it its ends are. What remains is said for each anchor: one that is far off is a wrong click, or the shape is wrong.
+2. **To bend the picture** where it is not drawn as the shape is. The filter `anchors` brings each to where the model has it, all at once.
 
-In the viewer both are one thing, the filter *match points*: add it, or press *Match points* above the model. The picture lies flat beside the model. Click a place in one and the same in the other; corners of the model catch the mouse. With *Lines* one clicks on, place after place, until Enter or *End the line*. A point that is there already can be clicked for the next link: they then share that place, and move together when it is dragged. A click on the first place closes a line. A link is on one face, so a line that goes on over a corner to another face becomes several. The right button takes one place away. The model shows at once what comes of it, unless the filter is off. *Put it in place* is the fit. It also tries whether the picture is no flat plane but drawn in perspective, or the other way round, and changes the `projection` if that is clearly better; *may change* has a tick for it. Taking the filter out takes its points with it.
+In the viewer both are one thing, the filter *anchors*: add it, or press *Anchors* above the model. The picture lies flat beside the model. Click a place in one and the same in the other; corners of the model catch the mouse. With *Lines* one clicks on, place after place, until Enter or *End the line*. A point that is there already can be clicked for the next anchor: they then share that place, and move together when it is dragged. A click on the first place closes a line. An anchor is on one face, so a line that goes on over a corner to another face becomes several. The right button takes one place away. The model shows at once what comes of it, unless the filter is off. *Put it in place* is the fit. It also tries whether the picture is no flat plane but drawn in perspective, or the other way round, and changes the `projection` if that is clearly better; *may change* has a tick for it. Taking the filter out takes its points with it.
 
-**What is right already** can be held where it is, so that nothing else warps it: click places on the model only, and press *Keep it as it is*. Such a guard is a link like any other, whose place in the picture is the one the model has there now. It also holds against stretches before and after the filter, along the whole of its line, unless these are for some `faces` only. Between guards the picture still gives way.
+**What is right already** can be held where it is, so that nothing else warps it: click places on the model only, and press *Keep it as it is*. Such a guard is an anchor like any other, whose place in the picture is the one the model has there now. It also holds against stretches before and after the filter, along the whole of its line, unless these are for some `faces` only. Between guards the picture still gives way.
 
 ### Pictures that are made
 
-    [[picture]]
+    [[model.picture]]
     name = "dark"
     make = { kind = "gradient", from = [60, 50, 40], to = [20, 16, 12], size = [16, 32], steps = 8 }
     projection = { kind = "face" }
@@ -114,7 +136,7 @@ They work from the first to the last, each on what the one before made, and plac
 | `trim` | `line = [[x, y], ...]`, with as many corners as one likes, going on straight beyond its ends. What is to the right hand of who goes along it is taken away: what is right of it, if it goes up |
 | `mirror` | turned over, left and right |
 | `stretch` | see below |
-| `links` | *match points* in the viewer: brings what the picture's [links](#links) tie together to the same place, and what lies between evenly with it, like a thin sheet held there. One point moves all of it, two stretch it along the way between them, three turn and shear it, more bend it. `reach`: only so many pixels around them, fading over as many again; 0 is the whole picture. Links that are close and pull in different ways can fold the picture over; nothing prevents that yet |
+| `anchors` | only one for each picture: brings what the picture's [anchors](#anchors) tie together to the same place, and what lies between evenly with it, like a thin sheet held there. One point moves all of it, two stretch it along the way between them, three turn and shear it, more bend it. `reach`: only so many pixels around them, fading over as many again; 0 is the whole picture. Anchors that are close and pull in different ways can fold the picture over; nothing prevents that yet |
 | `gain` | `color = [r, g, b]`: colours times this. *Match brightness* in the viewer adds one that makes the picture as bright as the first one of the chosen face |
 | `gamma` | `value`: above 1 brighter in the middle, below 1 darker |
 | `gradient` | `from`, `to`: two places; `gain = [a, b]`: brightness there, changing between them; `curve`: 1 evenly, above 1 most of it near the second place, below 1 near the first |
@@ -122,16 +144,17 @@ They work from the first to the last, each on what the one before made, and plac
 
 A **stretch** moves a `line` with two ends square to itself, `by` so many pixels: to the right hand of who goes along it, so down for a line from left to right. What is beside it gives way as far as `reach` says, on the side it comes from and on the side it goes to. A far reach stretches much a little, a near one little and much. It has to be longer than the move, or the picture would be folded over. Beyond its ends it comes to nothing within `fade` pixels (8). `soft = true`: most of it beside the line and hardly any at the end of its reach.
 
-## `[[face]]`: wishes
+## `[[model.face]]`: wishes
 
 `name` (may end in `*`), and any of `density`, `from` (only these pictures), `fill`: a list of ways, one after the other, to fill what no picture shows: `"nearest"`, `{ step = [dx, dy] }` (as so many texels further that way). Without it gaps stay open.
 
 `same = "wall.front"`: this face has the texture of that one, with all that is done to it. Both have to be as large. It is written once, and `model.json` names it for both.
 
-## An impure: several models in one
+## Several models in one
 
 One object that is something else from each side. What it consists of are models, each complete in itself; the object only says which of them is shown from where:
 
+    format = 1
     name = "grass"
 
     [[show]]
@@ -169,7 +192,7 @@ One object that is something else from each side. What it consists of are models
 - **Always there** is what has no angles. Those whose ranges only touch **take turns**; those whose ranges overlap are there **together**.
 - **The order** matters only where two lie in the same place: the later one is on top, like moss on a floor. Everywhere else the nearer one is seen.
 - **Models know nothing of each other.** None hides another when pictures are laid on. What covers something else within one picture belongs into the same model.
-- Beside `[[show]]` and `[[model]]` a file has only `name`, and `tall` if that is common to all. Without any `[[show]]` all models are shown, always.
+- Without any `[[show]]` all models are shown, always.
 
 **The angle is always that to the object's own front.** What is taken for it is for the game to say: where the player stands, for a single thing; which way they look, for what has to change everywhere at once, such as the tiles of a floor; and how the object itself is turned.
 
@@ -180,11 +203,11 @@ One object that is something else from each side. What it consists of are models
 | a figure drawn from eight sides | an upright plane for each, 45 degrees each, turned to its side. Where only five were drawn, the others are `mirror`ed |
 | a thing on a wall | the front picture, and one that stands out from the wall for who looks along it; at once, where both have their main feature in the same place |
 
-In the viewer *Make an impure* turns a model into the first one of an object. Above it are then *Impure*, for what is shown from where, and each model, to be changed as ever. On the command line `FILE.toml:NAME` is one of them.
+In the viewer *Impure*, above everything else, is for what is shown from where. Beside it is each model, to be changed by itself, and + for another one. On the command line `FILE.toml:NAME` is one of them.
 
-`impure export` writes each model into a folder of its own, as [below](#what-comes-out), and `impure.json` with what is shown. In the library, `object::angles` gives the angles for the way from the object to the eye, and `Show::much` how much of a model is there.
+In the library, `object::angles` gives the angles for the way from the object to the eye, and `Show::much` how much of a model is there.
 
-## `[[patch]]`: by hand
+## `[[model.patch]]`: by hand
 
 `face`, `file`, `made_for`. Laid on top of everything else, last. It is as large as the texture; see-through pixels change nothing, those with an opacity of 1 of 255 make a hole. `made_for` stands for the face and the size of its texture: if either changes, the patch is left out with a warning, instead of landing in the wrong place.
 
@@ -223,4 +246,4 @@ Sheets are seen from their front only. When to show something else instead is fo
 
 ## What comes out
 
-`impure export` writes for each face `NAME.png`, `NAME.source.png` (0 open, 1 and up the pictures in the order of `model.json`, 253 filled, 254 by hand, 255 not on the face), `NAME.density.png` (100 is one pixel to a texel), and `model.json` with all numbers, among them `lost`: how much of what a picture has there found no texel. Of a sheet only the part with something on it is written, and `corners` are those of that part; `part_of` says where it is in the whole. `impure patch` takes it as it was written. `--mesh` adds `model.obj`. See-through pixels have the colour of the nearest one that is there, so that smoothed edges stay clean.
+`impure export` writes `impure.json`, with what is shown from where, and each model into a folder of its own. In there is for each face `NAME.png`, `NAME.source.png` (0 open, 1 and up the pictures in the order of `model.json`, 253 filled, 254 by hand, 255 not on the face), `NAME.density.png` (100 is one pixel to a texel), and `model.json` with all numbers, among them `lost`: how much of what a picture has there found no texel. Of a sheet only the part with something on it is written, and `corners` are those of that part; `part_of` says where it is in the whole. `impure patch` takes it as it was written. `--mesh` adds `model.obj`. See-through pixels have the colour of the nearest one that is there, so that smoothed edges stay clean.

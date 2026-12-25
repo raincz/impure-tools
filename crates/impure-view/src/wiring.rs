@@ -35,15 +35,6 @@ pub fn tabs(ui: &mut Ui, s: &mut State) {
     }
 }
 
-/// A file with one model becomes an object with that one in it.
-pub fn wrap(s: &mut State) {
-    let name = s.loaded.as_ref().map_or(String::new(), |l| l.model.name.clone());
-    let name: String = name.chars().filter(|c| !['/', '\\', ':', '.'].contains(c)).collect();
-    s.done();
-    s.edit_whole("wrap", |d| d.wrap(if name.trim().is_empty() { "model" } else { name.trim() }));
-    s.go(None);
-}
-
 /// Another model, which is shown from everywhere until somebody says otherwise.
 fn add(s: &mut State) {
     let name = (1..).map(|k| format!("model-{k}")).find(|n| !s.names.contains(n)).unwrap_or_default();
@@ -349,18 +340,15 @@ mod tests {
     use impure::image::Image;
 
     #[test]
-    fn a_model_becomes_one_of_several_and_each_is_changed_by_itself() {
+    fn each_of_several_models_is_changed_by_itself() {
         let dir = std::env::temp_dir().join(format!("impure-wiring-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         Image::new(8, 8, [9, 9, 9, 255]).save(&dir.join("a.png")).unwrap();
         let file = dir.join("thing.toml");
-        let text = "# Mine.\n[[part]]\nname = \"box\"\nshape = { kind = \"block\", size = [1, 1, 1] }\n\n[[picture]]\nfile = \"a.png\"\nprojection = { kind = \"face\" }\n";
+        let text = "# Mine.\nformat = 1\n[[model]]\nname = \"box\"\n\n[[model.part]]\nshape = { kind = \"block\", size = [1, 1, 1] }\n\n[[model.picture]]\nfile = \"a.png\"\nprojection = { kind = \"face\" }\n";
         std::fs::write(&file, text).unwrap();
         let mut s = State::new(file.clone(), None);
-        assert!(!s.whole && s.names.is_empty());
-
-        wrap(&mut s);
-        assert!(s.whole && s.names == ["thing"] && s.error.is_none(), "{:?} {}", s.error, s.text);
+        assert!(!s.whole && s.names == ["box"], "a single model is what one wants to change");
         assert_eq!(s.whole().unwrap().scene.faces.len(), 6);
 
         // Another one, still empty: nothing to complain about, and nothing of the first one is shown for it.
@@ -379,6 +367,7 @@ mod tests {
 
         // The wiring, and all of it undone.
         s.go(None);
+        s.edit_whole("shows", |d| ["box", "model-1"].iter().try_for_each(|n| d.add_show(n).map(|_| ())));
         s.edit_whole("around", |d| put(d, 1, "around", &[-30.0, 30.5]));
         s.done();
         s.edit_whole("repeat", |d| d.repeat_show(0, 4));
@@ -388,7 +377,7 @@ mod tests {
         while s.can_undo()[0] {
             s.undo(false);
         }
-        assert!(s.text == text && !s.whole && s.names.is_empty() && s.loaded.is_some());
+        assert!(s.text == text && s.names == ["box"] && s.loaded.is_some());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

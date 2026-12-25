@@ -2,6 +2,7 @@
 # see it squashed from the side. So it is laid again for each quarter, as it was drawn: what is squashed always goes away from who looks. For
 # a floor of many tiles a game asks by which way one looks, not where one stands, so that all of them change together.
 # The picture is made by crates/impure/tests/samples.rs.
+format = 1
 name = "floor"
 
 [[show]]
