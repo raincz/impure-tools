@@ -283,3 +283,29 @@ fn what_is_baked_looks_the_same_and_baking_it_again_changes_nothing() {
         }
     }
 }
+
+/// What the samples are baked to, with the number of the revision that did so.
+const BAKED: (u32, u64) = (1, 0);
+
+#[test]
+fn whoever_changes_what_is_baked_says_so() {
+    let mut sum = 0xcbf2_9ce4_8422_2325u64;
+    let mut add = |bytes: &[u8]| bytes.iter().for_each(|b| sum = (sum ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3));
+    for name in SAMPLES {
+        let baked = bake(&Impure::load(&root().join(format!("samples/{name}.toml")), None).unwrap()).unwrap();
+        // The first line has the version of the library.
+        add(baked.text.split_once('\n').unwrap().1.as_bytes());
+        for (file, image) in &baked.pictures {
+            add(file.as_bytes());
+            add(&[image.w, image.h].map(|v| v as u8));
+            add(image.px.as_flattened());
+        }
+    }
+    let now = (impure::export::REVISION, sum);
+    assert!(
+        now == BAKED,
+        "the samples are baked to something else: is that meant? Then export::REVISION goes up by one, and BAKED here is ({}, {:#x})",
+        now.0.max(BAKED.0 + 1),
+        sum
+    );
+}

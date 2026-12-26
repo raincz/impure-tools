@@ -14,7 +14,11 @@ The version is that of all three crates together. Before 1.0 the second number g
 - `fold`, a projection: what lies on a face once more around one of its edges, for sides that nobody drew.
 - A fold without an `edge` goes along wherever faces meet, also within an opening and around a curve, and may be of several faces. In the library `Projection::Fold` has an optional `edge`.
 - `size` at a `[[show]]`. In the library `Show` has a new field, which whoever places models by themselves has to heed.
-- `from` at a `[[model]]`: it is one of another file. `Impure::parse_with` asks for the text of such files; `Impure::parse` stays as it was, for files without any.
+- Textures of floors in perspective have about half the rows, as many as their pictures. What is aslant was counted twice. This changes the size of large textures. Which picture gives what no longer depends on the form of a texel.
+- Large textures are made on several threads.
+- `flood`, a filter: takes out a colour where it hangs together with the outside or with places one says, such as a background, a gap, or a drawn shadow. `scene`, at a picture: it shows more than the model.
+- `export::resolve`: the finished thing in memory. `Baked::notes` are data, `Note`, and no longer text, though they can be printed; there are more of them, about what is open or filled and about pictures that give nothing. New: `Model::picture_of`, `Face::frame`, `Impure::scene_with`, `object::much`. `Remap::warnings` have the number of their face.
+- On the command line `show` and `judge` say which model they speak of, give better advice about floors, and end quietly when nobody listens.
 - `minus`, a filter: what is in one picture and not in another. `hides`, at a picture: sheets that cover what is behind them there. Both are for bars and gates.
 - `open`, at a face: what is empty in its main picture stays so. In the library `Source` has a new value for that, `Empty`, and `Picture`, `PictureSpec`, `FaceSpec` and `Wish` have new fields.
 - `show` and `judge` say why a picture has nothing for a face it is meant for, such as that it sees it from behind.

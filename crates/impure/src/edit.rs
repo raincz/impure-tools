@@ -2,7 +2,7 @@
 
 use crate::Result;
 use crate::geometry::Face;
-use glam::{Vec2, vec2, vec3};
+use glam::{Quat, Vec2, Vec3, vec2, vec3};
 use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table};
 
 pub use toml_edit::Value;
@@ -107,11 +107,6 @@ impl Document {
     /// Whether something is said about it.
     pub fn has(&mut self, key: &str) -> bool {
         self.top().is_ok_and(|t| t.contains_key(key))
-    }
-
-    /// Which file this model is from, if it is not said here what it is.
-    pub fn from(&mut self) -> Option<String> {
-        self.top().ok()?.get("from")?.as_str().map(String::from)
     }
 
     /// Say it no more, if it was said.
@@ -223,9 +218,13 @@ impl Document {
         Ok(())
     }
 
-    /// The same picture from all four sides: three more, each with the model turned a quarter further before it. For what looks the same from
-    /// each, such as a piece of floor. What the anchors tie is only right for the first one, so the others have none.
-    pub fn all_sides(&mut self, picture: usize) -> Result<()> {
+    /// The same picture from several sides: from all four, for what is square and looks the same from each, such as a piece of floor; or with
+    /// `times` 2 only from behind as well, for what is longer than wide. For each there is one more, with the model turned further before it,
+    /// around the middle of all its `faces`. What the anchors tie is only right for the first one, so the others have none.
+    pub fn all_sides(&mut self, picture: usize, times: usize, faces: &[Face]) -> Result<()> {
+        if !matches!(times, 2 | 4) {
+            return Err("from 2 sides or from 4".into());
+        }
         let table = self.pictures()?.get(picture).ok_or_else(|| format!("there is no picture {picture}"))?;
         let old = name_of(table);
         let kind = |v: &Item| v.get("kind").and_then(|k| k.as_str()).map(String::from);
@@ -235,7 +234,15 @@ impl Document {
         if table.get("projection").and_then(kind).as_deref() == Some("corners") {
             return Err("one that is held by its corners cannot be turned".into());
         }
-        let turn = table.get("turn").and_then(|t| t.as_float().or(t.as_integer().map(|n| n as f64))).unwrap_or(0.0);
+        // Straight on a face nothing has a place.
+        let placed = table.get("projection").and_then(kind).as_deref() != Some("face");
+        let number = |v: &Item| v.as_float().or(v.as_integer().map(|n| n as f64));
+        let turn = table.get("turn").and_then(number).unwrap_or(0.0);
+        let at = [0, 1, 2].map(|i| table.get("at").and_then(|a| a.get(i)).and_then(number).unwrap_or(0.0));
+        let corners = || faces.iter().flat_map(|f| f.corners.iter().copied());
+        let middle = (corners().fold(Vec3::INFINITY, Vec3::min) + corners().fold(Vec3::NEG_INFINITY, Vec3::max)) / 2.0;
+        let middle = if middle.is_finite() { vec3(middle.x, 0.0, middle.z) } else { Vec3::ZERO };
+        let round = |angle: f64| Quat::from_rotation_y((angle as f32).to_radians());
         let of = |f: &Value, key: &str| f.as_inline_table().and_then(|f| f.get(key)).cloned();
         let anchors = |f: &Value| of(f, "kind").is_some_and(|k| k.as_str() == Some("anchors"));
         let filters = table.get("filters").and_then(|f| f.as_array()).cloned().unwrap_or_default();
@@ -243,12 +250,36 @@ impl Document {
             return Err("it is bent to its anchors, which hold for one side only: put it in place and switch that filter off".into());
         }
         // The last one first, as each comes right after the one it is made of.
-        for quarter in (1..4).rev() {
+        for quarter in (1..times).rev().map(|k| k * 4 / times) {
+            let by = 90.0 * quarter as f64;
             let n = self.duplicate(picture, None)?;
             let made = name_of(self.pictures()?.get(n).ok_or("no copy")?);
             let here = path!["picture", n];
             self.put(&here, "turn", 0)?;
-            self.set_number(&path!["picture", n, "turn"], (turn + 90.0 * f64::from(quarter)).rem_euclid(360.0))?;
+            self.set_number(&path!["picture", n, "turn"], (turn + by).rem_euclid(360.0))?;
+            let to = round(turn) * (middle - round(by) * middle);
+            if placed && to.length() > 5e-5 {
+                if !self.item(&here)?.as_table_like().is_some_and(|t| t.contains_key("at")) {
+                    self.put(&here, "at", "[0, 0, 0]".parse::<Value>()?)?;
+                }
+                for (i, v) in to.to_array().into_iter().enumerate() {
+                    self.set_number(&path!["picture", n, "at", i], at[i] + f64::from(v) + 0.0)?;
+                }
+            }
+            // What was seen of the front is now seen of the back.
+            let turned = |name: &str| -> Option<String> {
+                let f = faces.iter().find(|f| f.name == name)?;
+                let near = 1e-3 * f.size.max_element();
+                let there = |g: &&Face| {
+                    g.corners.len() == f.corners.len()
+                        && g.corners.iter().all(|&c| {
+                            let to = round(by) * (c - middle) + middle;
+                            f.corners.iter().any(|d| d.distance(to) < near)
+                        })
+                };
+                faces.iter().find(there).map(|g| g.name.clone())
+            };
+            rename(self.item(&here)?, turned);
             self.clear_anchors(n)?;
             if let Some(k) = filters.iter().position(anchors) {
                 self.remove_filter(n, k)?;
@@ -693,6 +724,25 @@ fn anywhere(t: &mut Table) {
         } else if let Some(all) = v.as_array_of_tables_mut() {
             all.iter_mut().for_each(anywhere);
         }
+    }
+}
+
+/// The names of faces a picture speaks of, where there is another one.
+fn rename(picture: &mut Item, to: impl Fn(&str) -> Option<String>) {
+    let change = |list: Option<&mut Array>| {
+        for v in list.into_iter().flat_map(|l| l.iter_mut()) {
+            if let Some(new) = v.as_str().and_then(&to) {
+                let decor = v.decor().clone();
+                *v = new.into();
+                *v.decor_mut() = decor;
+            }
+        }
+    };
+    for key in ["shows", "hides"] {
+        change(picture.get_mut(key).and_then(|l| l.as_array_mut()));
+    }
+    for f in picture.get_mut("filters").and_then(|f| f.as_array_mut()).into_iter().flat_map(|f| f.iter_mut()) {
+        change(f.as_inline_table_mut().and_then(|f| f.get_mut("faces")).and_then(|l| l.as_array_mut()));
     }
 }
 

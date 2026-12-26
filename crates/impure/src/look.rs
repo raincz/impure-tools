@@ -314,6 +314,34 @@ pub fn face(m: &Model, r: &Remap, n: usize, picture: Option<usize>, look: Look) 
     s.image
 }
 
+/// Which of the tiles beside and below each other are turned over, left and right.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mirrored {
+    None,
+    Columns,
+    Rows,
+    Checker,
+}
+
+/// The texture of a face laid out again and again, `across` times `down`: do its edges meet? The first one, in the upper left, is as it is.
+pub fn tiles(m: &Model, r: &Remap, n: usize, [across, down]: [usize; 2], mirrored: Mirrored) -> Image {
+    let (f, t) = (&m.faces[n], &r.textures[n]);
+    let size = f.size * vec2(across as f32, down as f32);
+    let [w, h] = (size * (LARGE / size).min_element()).ceil().max(Vec2::ONE).to_array().map(|v| v as usize);
+    Image::from_fn(w, h, |x, y| {
+        let q = vec2(x as f32 + 0.5, y as f32 + 0.5) / vec2(w as f32, h as f32) * vec2(across as f32, down as f32);
+        let (tile, q) = (q.floor(), q.fract());
+        let odd = match mirrored {
+            Mirrored::None => 0.0,
+            Mirrored::Columns => tile.x,
+            Mirrored::Rows => tile.y,
+            Mirrored::Checker => tile.x + tile.y,
+        };
+        let q = if odd % 2.0 == 1.0 { vec2(1.0 - q.x, q.y) } else { q };
+        t.px[t.texel(f, q * f.size)].color
+    })
+}
+
 /// Something to be looked at from outside.
 struct Thing<'a> {
     faces: &'a [Face],

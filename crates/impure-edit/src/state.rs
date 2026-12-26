@@ -197,8 +197,6 @@ pub struct State {
     pub table: toml::Table,
     /// The models of the file by their names.
     pub names: Vec<String>,
-    /// For each where it is from, if that is another file: it is only looked at here.
-    pub from: Vec<Option<String>>,
     /// The one that is being worked on.
     pub model: usize,
     /// Not one of them, but how they are wired together. And what of that is chosen.
@@ -282,7 +280,6 @@ impl State {
             file_table: toml::Table::new(),
             table: toml::Table::new(),
             names: Vec::new(),
-            from: Vec::new(),
             model: 0,
             whole: false,
             show: 0,
@@ -377,17 +374,13 @@ impl State {
     fn build(&mut self) {
         let read = || -> impure::Result<_> {
             let t = object::read(&self.text).map_err(|e| format!("{}: {e}", self.file.display()))?;
-            let from: Vec<Option<String>> =
-                object::models(&t)?.iter().map(|m| m.1.get("from").and_then(|f| f.as_str()).map(String::from)).collect();
-            let t = object::fetch(&t, object::beside(&self.file))?;
             let own = object::models(&t)?;
             let count = own.iter().flat_map(|m| m.1.get("picture")?.as_array()).flatten().filter_map(|p| p.get("frames")?.as_array());
             let count = count.map(Vec::len).max().unwrap_or(0);
-            Ok((own, object::shows(&t)?, (object::animations(&t, count)?, count), t, from))
+            Ok((own, object::shows(&t)?, (object::animations(&t, count)?, count), t))
         };
         match read() {
-            Ok((own, shows, (animations, count), t, from)) => {
-                self.from = from;
+            Ok((own, shows, (animations, count), t)) => {
                 (self.animations, self.count) = (animations, count);
                 self.play.animation = self.play.animation.min(self.animations.len().saturating_sub(1));
                 self.play.frame = self.play.frame.min(count.saturating_sub(1));
@@ -456,11 +449,7 @@ impl State {
 
     /// The text as it was once, to change what it says of the model that is being worked on.
     pub fn document(&self, text: &str) -> impure::Result<Document> {
-        let mut d = Document::of(text, Some(self.model))?;
-        match d.from() {
-            Some(from) => Err(format!("This model is from {from}, and is changed there.").into()),
-            None => Ok(d),
-        }
+        Document::of(text, Some(self.model))
     }
 
     /// To one of the models, or to how they are wired together.
@@ -524,8 +513,6 @@ impl State {
         let files = m.flat_map(|m| m.pictures.iter().flat_map(|p| p.files()).chain(m.patches.iter().map(|p| &p.file))).map(|f| art.join(f));
         // Those of the other models as well.
         let mut others: Vec<PathBuf> = self.images.keys().map(|f| art.join(f)).collect();
-        others
-            .extend(object::read(&self.text).iter().flat_map(object::others).map(|f| self.file.parent().unwrap_or(Path::new("")).join(f)));
         others.sort();
         std::iter::once(self.file.clone()).chain(files).chain(others).map(|f| f.metadata().and_then(|m| m.modified()).ok()).collect()
     }

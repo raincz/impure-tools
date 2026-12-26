@@ -21,6 +21,7 @@ pub mod edit;
 pub mod export;
 pub mod filter;
 pub mod fit;
+pub mod flood;
 pub mod geometry;
 pub mod image;
 pub mod imposter;

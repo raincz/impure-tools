@@ -7,7 +7,7 @@ use crate::check::Check;
 use crate::filter::Chain;
 use crate::model::{Glance, Model, apart};
 use crate::raster::Hits;
-use crate::remap::{Remap, Sight, Source, each};
+use crate::remap::{Remap, Sight, Source, Texture, each};
 use glam::{Vec2, vec2};
 
 pub struct Verdict {
@@ -162,6 +162,37 @@ pub fn unseen(m: &Model, r: &Remap) -> Vec<(usize, usize, Glance)> {
         }
     }
     out
+}
+
+/// How far colours are apart, from 0 to 1, where a texture meets itself as a tile, and how far they are from one texel to the next within it:
+/// a seam that is no worse than that is not seen. None where nothing is on it.
+#[derive(Debug, Clone, Copy)]
+pub struct Seams {
+    /// Its right edge beside its left one. Beside itself turned over a tile always fits.
+    pub beside: Option<f32>,
+    /// Its lower edge above its upper one, as it is and with one of them turned over, left and right.
+    pub below: Option<f32>,
+    pub below_mirrored: Option<f32>,
+    /// Within, to the side and downwards.
+    pub within: [Option<f32>; 2],
+}
+
+pub fn seams(t: &Texture) -> Seams {
+    let (w, h) = (t.w, t.h);
+    let mean = |pairs: &mut dyn Iterator<Item = (usize, usize)>| {
+        let (mut sum, mut count) = (0.0, 0);
+        for (a, b) in pairs.map(|(a, b)| (t.px[a].color, t.px[b].color)).filter(|(a, b)| a[3] > 0 && b[3] > 0) {
+            (sum, count) = (sum + crate::check::apart(a, b), count + 1);
+        }
+        (count > 0).then(|| sum / count as f32)
+    };
+    let last = (h - 1) * w;
+    Seams {
+        beside: mean(&mut (0..h).map(|y| (y * w + w - 1, y * w))),
+        below: mean(&mut (0..w).map(|x| (last + x, x))),
+        below_mirrored: mean(&mut (0..w).map(|x| (last + x, w - 1 - x))),
+        within: [mean(&mut (0..w * h).filter(|i| i % w + 1 < w).map(|i| (i, i + 1))), mean(&mut (0..last).map(|i| (i, i + w)))],
+    }
 }
 
 /// Texels that no picture gives anything to, on faces that have something.

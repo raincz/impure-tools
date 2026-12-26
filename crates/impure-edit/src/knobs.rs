@@ -31,7 +31,7 @@ fn speed(name: &str) -> f64 {
         "turn" | "tilt" | "roll" => 0.5,
         "line" | "by" | "reach" | "fade" | "rect" | "middle" | "origin" | "from" | "to" | "places" | "sizes" | "pixels" | "focal"
         | "near" => 0.1,
-        "steps" => 0.05,
+        "steps" | "outline" | "bridge" => 0.05,
         "color" => 0.01,
         _ => 0.002,
     }
@@ -47,7 +47,9 @@ fn value(ui: &mut Ui, path: &[Step], name: &str, v: &Value, out: &mut Vec<Change
     };
     match v {
         // Numbers of pieces and of pixels have to be whole.
-        Value::Integer(n) => number(ui, *n as f64, name == "steps" || name == "size" && path.contains(&"make".into())),
+        Value::Integer(n) => {
+            number(ui, *n as f64, matches!(name, "steps" | "outline" | "bridge") || name == "size" && path.contains(&"make".into()))
+        }
         Value::Float(n) => number(ui, *n, false),
         Value::Boolean(b) => {
             let mut new = *b;
@@ -357,7 +359,7 @@ fn cuts(ui: &mut Ui, s: &mut State, part: usize) {
 }
 
 /// New filters, with values one can begin with. `w` and `h`: of the picture.
-fn new_filters(w: usize, h: usize) -> [(&'static str, &'static str, String); 9] {
+fn new_filters(w: usize, h: usize) -> [(&'static str, &'static str, String); 10] {
     let (x, y) = (w / 2, h / 2);
     [
         (
@@ -375,6 +377,12 @@ fn new_filters(w: usize, h: usize) -> [(&'static str, &'static str, String); 9] 
             "Trim",
             "Takes away what is to the right of a line that goes up; double click on the line for another corner",
             format!("{{ kind = \"trim\", line = [[{x}, {h}], [{x}, {y}], [{x}, 0]] }}"),
+        ),
+        (
+            "Flood",
+            "Takes out what is of one colour and hangs together, from the outside or from where you click: a background, a gap, or a drawn shadow, \
+             which needs an outline of 1 to leave the lines of the thing",
+            "{ kind = \"flood\", color = [0, 0, 0], near = 0, from = \"outside\", outline = 0 }".into(),
         ),
         ("Mirror", "Turned over, left and right", "{ kind = \"mirror\" }".into()),
         ("Gain", "Red, green and blue times something", "{ kind = \"gain\", color = [1.0, 1.0, 1.0] }".into()),
@@ -417,7 +425,12 @@ pub fn picture(ui: &mut Ui, s: &mut State) {
                     of floor. Each then gives what is near to it";
         if ui.button("From all sides").on_hover_text(what).clicked() {
             s.done();
-            s.edit("all sides", |d| d.all_sides(k));
+            s.edit("all sides", |d| d.all_sides(k, 4, &faces));
+        }
+        let what = "Once more, with the model turned half around: for what is longer than wide and looks the same from behind, such as a table";
+        if ui.button("From behind too").on_hover_text(what).clicked() {
+            s.done();
+            s.edit("both sides", |d| d.all_sides(k, 2, &faces));
         }
         if ui.button("Remove").on_hover_text("From the model; the file with the picture stays").clicked() {
             s.remove_picture();

@@ -7,9 +7,9 @@ use impure::export;
 use impure::fit::{Group, ODD, deep, fit, groups, kinds, unparallel};
 use impure::glam::Vec2;
 use impure::image::Image;
-use impure::look::{self, Look, shown, taken};
-use impure::model::{Glance, Model, Spec};
-use impure::object::{FORMAT, Impure, VERSION, beside, fetch, models, read};
+use impure::look::{self, Look, Mirrored, shown, taken};
+use impure::model::{Model, Spec};
+use impure::object::{FORMAT, Impure, VERSION, models, read};
 use impure::remap::{Remap, Sight, Source, lost, patch, remap, with_neighbours};
 use impure::slice::propose;
 use std::path::{Path, PathBuf};
@@ -29,6 +29,9 @@ export, look from and judge take the whole file as well.
       picture NAME [L T R B]            a picture's file, in pixels as `at` of an anchor has them, or only that part of it: where the faces
                                         are taken from (cyan), its anchors (rings), and where the model has these places by itself (crosses)
       face NAME [PICTURE]               the texture of a face from 0 to 1, as `on` of an anchor has it, with the anchors of that picture
+      tiles FACE [WxH] [columns|rows|checker]
+                                        the texture as a tile, 3x3 times, every other one turned over by columns, rows or both; and how well
+                                        its edges meet, in numbers
     --plain: nothing drawn over it but the grid; --frame N: that frame of what is animated, instead of the first
   where MODEL PICTURE X Y             on which place of which face a pixel is laid
   where MODEL PICTURE FACE U V        where in the picture's file a place on a face, from 0 to 1, is taken from
@@ -41,6 +44,8 @@ export, look from and judge take the whole file as well.
   kinds MODEL PICTURE [--write]       which kind of projection suits its anchors best: a plane, a camera that looks level, or any camera
   duplicate MODEL PICTURE [--mirrored] the picture once more in the model, with all that is said of it; --mirrored: turned over and from the
                                       other side, for the other half of what is known to be even
+  sides MODEL PICTURE 2|4             the picture once more for each other side, with the model turned around its middle: 4 for what is square
+                                      and looks the same from everywhere, 2 for what does so from behind only
   cut MODEL PICTURE PART [--turned]   where to cut a picture for the sheets of a part, and how far back each stands: a proposal, to be
                                       put into the model by hand; --turned: the near end is on the right
   patch MODEL FACE EDITED.png OUT.png what was changed by hand in an exported texture, as a patch
@@ -48,11 +53,22 @@ export, look from and judge take the whole file as well.
 --version: that of this program, and of the format of its files
 --art: only for a model whose pictures were moved: where its paths begin, instead of where it is itself";
 
+/// As the usual one, but where nobody listens any more, as behind `| head`, it ends without a word.
+macro_rules! println {
+    ($($t:tt)*) => { say(format_args!($($t)*)) };
+}
+
+fn say(text: std::fmt::Arguments) {
+    if let Err(e) = std::io::Write::write_fmt(&mut std::io::stdout(), format_args!("{text}\n")) {
+        std::process::exit(if e.kind() == std::io::ErrorKind::BrokenPipe { 0 } else { 1 });
+    }
+}
+
 fn main() -> std::process::ExitCode {
     match run() {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("{e}");
+            eprintln!("{e:#}");
             std::process::ExitCode::FAILURE
         }
     }
@@ -95,8 +111,10 @@ fn run() -> Result<()> {
     let load = |file: &str| open(file)?.model();
     match words[..] {
         ["show", file] => {
-            for m in open(file)?.models()? {
-                show(&m, &remap(&m, None));
+            let all = open(file)?.models()?;
+            for m in &all {
+                heading(m, all.len());
+                show(m, &remap(m, None));
             }
         }
         ["export", file, to] => {
@@ -188,11 +206,30 @@ fn run() -> Result<()> {
             let (o, mut d) = open(file)?.document()?;
             let new = d.duplicate(n, mirrored.then_some((m.pictures[n].image.w as f64, &m.faces[..])))?;
             // Only what can be loaded again is written.
-            Impure::parse_with(&d.text(), &o, beside(&o), |f| Image::load(&art.or(o.parent()).unwrap_or(Path::new("")).join(f)))?;
+            Impure::parse(&d.text(), &o, |f| Image::load(&art.or(o.parent()).unwrap_or(Path::new("")).join(f)))?;
             std::fs::write(&o, d.text())?;
             println!("{} written into {file}", load(file)?.pictures[new].name);
         }
-        ["judge", file] => open(file)?.models()?.iter().for_each(judge),
+        ["sides", file, picture, times] => {
+            let m = load(file)?;
+            let n = m.pictures.iter().position(|p| p.name == picture).ok_or_else(|| format!("there is no picture {picture}"))?;
+            let (o, mut d) = open(file)?.document()?;
+            d.all_sides(n, times.parse().map_err(|_| "from 2 sides or from 4")?, &m.faces)?;
+            // Only what can be loaded again is written.
+            Impure::parse(&d.text(), &o, |f| Image::load(&art.or(o.parent()).unwrap_or(Path::new("")).join(f)))?;
+            std::fs::write(&o, d.text())?;
+            println!("written into {file}");
+        }
+        ["judge", file] => {
+            let t = open(file)?;
+            // Of a model that is shown again and again, each time turned further.
+            let quarters = t.all.shows.iter().filter(|s| s.turn != 0.0).map(|s| t.all.models[s.model].name.clone()).collect::<Vec<_>>();
+            let all = t.models()?;
+            for m in &all {
+                heading(m, all.len());
+                judge(m, quarters.contains(&m.name));
+            }
+        }
         ["redraw", file, to] => redraw(&load(file)?, Path::new(to))?,
         ["vary", file, what, from, to, step] => vary(file, art, what, [from.parse()?, to.parse()?, step.parse()?])?,
         ["fit", file, picture, ref what @ ..] => {
@@ -301,6 +338,34 @@ fn look(m: &Model, what: &[&str], plain: bool, frame: usize) -> Result<Image> {
             println!("{name}: corners {}", corners.join(", "));
             look::face(m, &r, n, of, Look { part: None, plain, frame })
         }
+        ["tiles", name, ref how @ ..] => {
+            let n = face(name)?;
+            let (mut times, mut mirrored) = ([3, 3], Mirrored::None);
+            for word in how {
+                match (*word, word.split_once('x').map(|(a, b)| (a.parse::<usize>(), b.parse::<usize>()))) {
+                    ("columns", _) => mirrored = Mirrored::Columns,
+                    ("rows", _) => mirrored = Mirrored::Rows,
+                    ("checker", _) => mirrored = Mirrored::Checker,
+                    (_, Some((Ok(w), Ok(h)))) if (1..=50).contains(&w) && (1..=50).contains(&h) => times = [w, h],
+                    _ => return Err(format!("{word}? How many, such as 3x3, and columns, rows or checker").into()),
+                }
+            }
+            let s = impure::judge::seams(&r.textures[n]);
+            let percent = |v: Option<f32>| v.map_or("nothing there".into(), |v| format!("{:.1} %", v * 100.0));
+            println!("{name}: how far colours are apart from one texel to the next");
+            println!(
+                "  to the side  {} within, {} at the seam; beside itself mirrored it always fits",
+                percent(s.within[0]),
+                percent(s.beside)
+            );
+            println!(
+                "  downwards    {} within, {} at the seam, {} if every other row is mirrored",
+                percent(s.within[1]),
+                percent(s.below),
+                percent(s.below_mirrored)
+            );
+            look::tiles(m, &r, n, times, mirrored)
+        }
         _ => return Err(format!("look at what?\n\n{USAGE}").into()),
     })
 }
@@ -312,10 +377,20 @@ fn round(v: f32) -> f32 {
 /// With fewer pixels to a texel than this a face is smeared.
 const THIN: f32 = 0.35;
 
+/// With so much of it beside the model a picture is one of something larger.
+const MORE: f32 = 0.6;
+
 /// So far off on average, in pixels, and a face is not where the projection has it.
 const OFF: f32 = 2.0;
 
-fn judge(m: &Model) {
+/// Which one it is, if there are several.
+fn heading(m: &Model, of: usize) {
+    if of > 1 {
+        println!("[{}]", m.name);
+    }
+}
+
+fn judge(m: &Model, quarters: bool) {
     let r = remap(m, None);
     let percent = |v: f32| format!("{:.1} %", v * 100.0);
     for v in impure::judge::pictures(m, &r) {
@@ -337,7 +412,13 @@ fn judge(m: &Model) {
         } else {
             println!("  anchors     none");
         }
-        println!("  outline   {} drawn where there is no shape, {} shape where nothing is drawn", percent(v.missing), percent(v.extra));
+        if p.scene {
+            println!("  outline   it shows more than the model; {} shape where nothing is drawn", percent(v.extra));
+        } else {
+            let more = if v.missing > MORE { ". If it shows more than the model, say `scene = true`" } else { "" };
+            let (missing, extra) = (percent(v.missing), percent(v.extra));
+            println!("  outline   {missing} drawn where there is no shape, {extra} shape where nothing is drawn{more}");
+        }
         for n in &v.turned {
             println!("  turned    anchor {} runs the other way in the picture than on the model: turn its places in `at` round", n + 1);
         }
@@ -358,14 +439,18 @@ fn judge(m: &Model) {
     }
     for (f, t) in m.faces.iter().zip(&r.textures).filter(|(f, t)| !f.sheet && t.same.is_none() && t.base.is_some()) {
         let density = t.mean_density();
+        let flat = f.is_flat() && f.normal().y.abs() > 0.99;
+        // Drawn from one side a floor is always coarse in depth, and there is no opposite one.
+        let what = match flat {
+            true if quarters => continue,
+            true => "It lies flat, so it is coarse in depth: show it again for each quarter, as in samples/floor.toml",
+            false => "If it is as the opposite one: duplicate --mirrored",
+        };
         if density < THIN {
-            println!(
-                "thin: {} has {density:.2} pixels to a texel, no picture sees it well. If it is as the opposite one: duplicate --mirrored",
-                f.name
-            );
+            println!("thin: {} has {density:.2} pixels to a texel, no picture sees it well. {what}", f.name);
         }
     }
-    r.warnings.iter().for_each(|w| println!("{w}"));
+    r.warnings.iter().for_each(|w| println!("{}", w.1));
 }
 
 /// A file, or one of the models in it: `grass.toml:blades`.
@@ -419,17 +504,14 @@ impl Target {
 
     /// What the file says of the model.
     fn table(&self) -> Result<toml::Table> {
-        let all = fetch(&read(&std::fs::read_to_string(&self.file)?)?, beside(&self.file))?;
+        let all = read(&std::fs::read_to_string(&self.file)?)?;
         Ok(models(&all)?.swap_remove(self.number()?).1)
     }
 
     /// To change it, and the file it is in.
     fn document(&self) -> Result<(PathBuf, Document)> {
         let n = self.number()?;
-        let mut d = Document::of(&std::fs::read_to_string(&self.file)?, Some(n))?;
-        if let Some(from) = d.from() {
-            return Err(format!("that model is from {from}: change it there").into());
-        }
+        let d = Document::of(&std::fs::read_to_string(&self.file)?, Some(n))?;
         Ok((self.file.clone(), d))
     }
 }
@@ -469,18 +551,12 @@ fn show(m: &Model, r: &Remap) {
         }
     }
     unseen(m, r);
-    r.warnings.iter().for_each(|w| println!("{w}"));
+    r.warnings.iter().for_each(|w| println!("{}", w.1));
 }
 
 /// Pictures that have nothing for a face they are meant for, and why.
 fn unseen(m: &Model, r: &Remap) {
     for (k, n, why) in impure::judge::unseen(m, r) {
-        let why = match why {
-            Glance::Behind => "its projection sees that from behind: a sign is wrong, or it has to be mirrored",
-            Glance::Beyond => "that is not in the picture, or a filter takes it away",
-            Glance::Empty => "the picture is see-through there",
-            Glance::There => "something else hides that, or it is seen from its edge",
-        };
         println!("nothing: {} is meant for {}, but {why}", m.pictures[k].name, m.faces[n].name);
     }
 }

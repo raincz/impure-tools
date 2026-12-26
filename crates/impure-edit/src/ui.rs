@@ -198,7 +198,7 @@ fn top(ui: &mut Ui, s: &mut State) {
     if let Some(e) = &s.error {
         ui.colored_label(WARNING, e);
     }
-    for w in s.loaded.iter().flat_map(|l| &l.remap.warnings) {
+    for (_, w) in s.loaded.iter().flat_map(|l| &l.remap.warnings) {
         ui.colored_label(WARNING, w);
     }
 }

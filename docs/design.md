@@ -170,5 +170,5 @@ Still open: trees. What stands behind the first ones may have to come from elsew
 - Which numbers can be found together: how high the eye is, the vanishing point and how high the model stands in a picture can stand in for each other. A fit then ends somewhere, and looks right.
 - Two pictures drawn from different art, not only from different places: can the tool tell, by the difference left after shading?
 - Pixels are taken by the nearest. Where one asks for a texture coarser than its picture, some are lost.
-- Colour numbers of the game's palette are not kept, only RGB.
+- Colour numbers of the game's palette are not kept, only RGB. But they can be [handed over as grey](format.md#what-comes-out), and come back exactly.
 - The licence: GPL-3.0-or-later for now, as the code carried over. Decide before others use it.

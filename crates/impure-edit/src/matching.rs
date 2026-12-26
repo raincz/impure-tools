@@ -5,10 +5,13 @@ use crate::paint::{self, color_of};
 use crate::state::State;
 use crate::ui::{Shown, model, outline};
 use eframe::egui::{self, Align2, Color32, FontId, Painter, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
-use impure::edit::Step;
+use impure::edit::{Document, Step};
+use impure::filter::{Filter, FilterSpec};
 use impure::fit::{another_kind, fit, groups};
+use impure::flood::{Colors, Start};
 use impure::geometry::Face;
 use impure::glam::Vec2;
+use impure::image::Rgba;
 use impure::judge::turned;
 use impure::look::looks_here;
 use impure::model::{Model, apart};
@@ -41,6 +44,7 @@ pub fn show(ui: &mut Ui, s: &mut State, kind: &str) {
                 }
             }
             "key" => drop(ui.weak("Click the colour in the picture that is to be see-through")),
+            "flood" => begins(ui, s),
             "crop" | "cut" => drop(ui.weak("Drag its corners")),
             "trim" => drop(ui.weak("Drag its corners; double click on the line for another one, the right button takes one away")),
             "gradient" => drop(ui.weak("Drag its two ends; how bright it is there is on the left")),
@@ -69,6 +73,70 @@ pub fn show(ui: &mut Ui, s: &mut State, kind: &str) {
         let enter = !s.closing && !ui.ctx().text_edit_focused() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         tie(s, enter);
     }
+}
+
+/// The flood that is being edited, and where in the file it is.
+fn flood(s: &State) -> Option<(Vec<Step>, Colors, f32, Start)> {
+    let (k, n) = (s.picture, s.filter?);
+    let t = s.table.get("picture")?.get(k)?.get("filters")?.get(n)?.as_table()?.clone();
+    match FilterSpec::try_from(t).ok()?.kind {
+        Filter::Flood { color, near, from, .. } => Some((path!["picture", k, "filters", n].to_vec(), color, near, from)),
+        _ => None,
+    }
+}
+
+/// Where the filling begins.
+fn begins(ui: &mut Ui, s: &mut State) {
+    let Some((here, _, _, from)) = flood(s) else { return };
+    let places = matches!(from, Start::Places(_));
+    for (is, name, to) in [(false, "From outside", "\"outside\""), (true, "From where I click", "[]")] {
+        if ui.selectable_label(places == is, name).clicked() && places != is {
+            s.done();
+            s.edit("flood from", |d| d.put(&here, "from", to.parse::<impure::edit::Value>()?));
+        }
+    }
+    ui.weak(if places { "Click what is to go; the right button takes a place away" } else { "Click the colour that is to go" });
+}
+
+/// A click in the picture, at that place of its file and on that colour.
+fn pour(s: &mut State, at: Vec2, c: Rgba) {
+    let Some((here, color, near, from)) = flood(s) else { return };
+    let list = |all: &[[f32; 3]]| format!("[{}]", all.iter().map(|c| format!("{c:?}")).collect::<Vec<_>>().join(", ").replace(".0", ""));
+    let new = [c[0], c[1], c[2]].map(f32::from);
+    let one = || list(&[new]).trim_matches(['[', ']']).to_string();
+    let (color, from) = match from {
+        // The first one says what colour it is.
+        Start::Places(all) if !all.is_empty() => {
+            let mut colors = match &color {
+                Colors::One(c) => vec![*c],
+                Colors::Several(all) => all.clone(),
+            };
+            let more = !color.has(c, near);
+            colors.extend(more.then_some(new));
+            (more.then(|| list(&colors)), Some(all))
+        }
+        Start::Places(all) => (Some(format!("[{}]", one())), Some(all)),
+        Start::From(_) => (Some(format!("[{}]", one())), None),
+    };
+    s.done();
+    s.edit("flood", |d| {
+        if let Some(c) = color {
+            d.put(&here, "color", c.parse::<impure::edit::Value>()?)?;
+        }
+        match from {
+            Some(mut all) => {
+                all.push([at.x, at.y]);
+                put_places(d, &here, &all)
+            }
+            None => Ok(()),
+        }
+    });
+}
+
+fn put_places(d: &mut Document, here: &[Step], all: &[[f32; 2]]) -> impure::Result<()> {
+    let round = |v: f32| (v * 10.0).round() / 10.0;
+    let text: Vec<String> = all.iter().map(|p| format!("[{}, {}]", round(p[0]), round(p[1]))).collect();
+    d.put(here, "from", format!("[{}]", text.join(", ")).parse::<impure::edit::Value>()?)
 }
 
 /// The way back, and what this is. Whether one stays.
@@ -460,9 +528,30 @@ fn picture(ui: &mut Ui, s: &mut State, kind: &str) {
         let color = clicked
             .filter(there)
             .and_then(|q| Some(p.sheet(s.play.frame)?.get(q.x as usize, q.y as usize)))
-            .filter(|c| kind == "key" && c[3] > 0);
+            .filter(|c| matches!(kind, "key" | "flood") && c[3] > 0);
+        let places: Vec<Pos2> = match flood(s) {
+            Some((.., Start::Places(all))) => all.iter().map(|&p| screen(filters.forth(None, p.into(), w))).collect(),
+            _ => Vec::new(),
+        };
+        for at in &places {
+            painter.circle_filled(*at, 5.0, Color32::from_rgb(255, 220, 60));
+            painter.circle_stroke(*at, 5.0, Stroke::new(1.0, Color32::BLACK));
+        }
         s.pointing = below.map(|h| (h.face, h.on)).or(s.pointing);
-        if let (Some(c), Some(n)) = (color, s.filter) {
+        let away = r.secondary_clicked().then(|| r.interact_pointer_pos()).flatten();
+        let away = away.and_then(|at| places.iter().position(|p| p.distance(at) < 8.0));
+        if let (Some(n), Some((here, _, _, Start::Places(mut all)))) = (away, flood(s)) {
+            all.remove(n);
+            s.done();
+            s.edit("flood", |d| put_places(d, &here, &all));
+            return;
+        }
+        if kind == "flood" {
+            if let Some((at, c)) = clicked.zip(color) {
+                pour(s, at, c);
+                return;
+            }
+        } else if let (Some(c), Some(n)) = (color, s.filter) {
             s.done();
             s.edit("key", |d| (0..3).try_for_each(|i| d.set_number(&path!["picture", k, "filters", n, "color", i], c[i].into())));
         }

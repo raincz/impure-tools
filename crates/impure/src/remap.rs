@@ -45,7 +45,7 @@ const NOTHING: Texel = Texel { color: [0; 4], source: Source::Open, pixel: [0; 2
 pub struct Score {
     /// How much of it the picture shows.
     pub shows: f32,
-    /// The same, texels counting by their density, up to 1.
+    /// The same, each texel counting by how fine the picture is there, up to 1: as fine as the texture is where it is finest.
     pub worth: f32,
     /// How much of it is taken from this picture.
     pub used: f32,
@@ -113,7 +113,8 @@ pub struct Remap {
     /// One for each face of the model.
     pub textures: Vec<Texture>,
     /// What one should know, such as patches that do not fit any more.
-    pub warnings: Vec<String>,
+    /// Each with the face it is about.
+    pub warnings: Vec<(usize, String)>,
 }
 
 impl Remap {
@@ -169,6 +170,8 @@ struct FaceSight {
     h: usize,
     /// Which texels are on the face.
     on: Vec<bool>,
+    /// How fine a picture is that has a pixel for each texel, in pixels to a unit. More than that is of no use.
+    full: f32,
     /// For each picture, texel by texel. Empty if it is not to be used here.
     views: Vec<Vec<Option<Seen>>>,
 }
@@ -381,14 +384,37 @@ fn face_sight(m: &Model, n: usize, seen: &[Option<Hits>]) -> FaceSight {
     // First to see which pictures are taken, then as fine as those are where they are finest: so none of their pixels is lost.
     let first = sight_of(m, n, seen, &allowed, square(rate), least);
     let t = texture(m, n, &first, None, &mut Vec::new());
-    match needed(m, n, &t) {
-        Some(rate) => sight_of(m, n, seen, &allowed, rate, least),
-        None => first,
+    let Some([whole, small]) = needed(m, n, &t) else { return first };
+    let best = sight_of(m, n, seen, &allowed, whole, least);
+    // Where there is little to gain every texel is worth more than its room: a leg two texels wide.
+    if best.w * best.h < WORTH_IT || small.element_product() > 0.9 * whole.element_product() {
+        return best;
     }
+    // Smaller, but only if it has the same pixels.
+    let small = FaceSight { full: best.full, ..sight_of(m, n, seen, &allowed, small, least) };
+    let [a, b] = [&small, &best].map(|s| texture(m, n, s, None, &mut Vec::new()));
+    let open = |t: &Texture| t.share(|t| t.source == Source::Open);
+    let as_good = open(&a) <= open(&b) + MORE_LOST && lost(m, &a, n).iter().zip(lost(m, &b, n)).all(|(a, b)| *a <= b + MORE_LOST);
+    // And each where it was: aslant on a texel of the smaller one may lie many pixels that are not in one line.
+    let face = &m.faces[n];
+    let moved = |i: &usize| {
+        let (x, y) = (&a.px[a.texel(face, b.middle(face, *i))], &b.px[*i]);
+        x.source == y.source && (0..2).any(|k| x.pixel[k].abs_diff(y.pixel[k]) > 1)
+    };
+    let moved = (0..b.px.len()).filter(moved).count();
+    if as_good && (moved as f32) < MOVED * b.px.len() as f32 { small } else { best }
 }
 
-/// Texels to a unit of space, across and down, so that there is one at least for each pixel that is taken.
-fn needed(m: &Model, n: usize, t: &Texture) -> Option<Vec2> {
+/// Only textures of at least so many texels are made smaller.
+const WORTH_IT: usize = 4096;
+/// A smaller one may lose so much more of a picture, and have so much more of it open, and still be as good.
+const MORE_LOST: f32 = 0.005;
+/// And such a part of it may be more than a pixel off.
+const MOVED: f32 = 0.01;
+
+/// Texels to a unit of space, across and down, so that there is one at least for each pixel that is taken. The second one is with fewer: on a
+/// floor in perspective a step away from who looks also goes to the side, but that is in the texels across already.
+fn needed(m: &Model, n: usize, t: &Texture) -> Option<[Vec2; 2]> {
     // Nearly all: a single place at an edge should not make all of it larger.
     const PART: f32 = 0.995;
     /// What differs by less is the same: so much is only arithmetic, for pictures of up to 4096 pixels.
@@ -411,10 +437,14 @@ fn needed(m: &Model, n: usize, t: &Texture) -> Option<Vec2> {
             let (a, b) = (on - d / 2.0, on + d / 2.0);
             // As far as they are apart, which is not quite `d`: that small they are rounded.
             let all = way(&m.pictures[k], |on| Some(from(on)?.extend(0.0)), on, d)?;
-            Some(all.abs().element_sum() / a.distance(b))
+            Some(all.xy() / a.distance(b))
         };
-        across.extend(rate(vec2(step.x, 0.0)));
-        down.extend(rate(vec2(0.0, step.y)));
+        if let (Some(u), Some(v)) = (rate(vec2(step.x, 0.0)), rate(vec2(0.0, step.y))) {
+            let beside = |a: Vec2, b: Vec2| a - b * (a.dot(b) / b.length_squared().max(1e-12));
+            let sum = |v: Vec2| v.abs().element_sum();
+            across.push([sum(u), sum(beside(u, v))]);
+            down.push([sum(v), sum(beside(v, u))]);
+        }
     }
     let most = |mut of: Vec<f32>| {
         of.sort_by(f32::total_cmp);
@@ -423,7 +453,11 @@ fn needed(m: &Model, n: usize, t: &Texture) -> Option<Vec2> {
         let mean = of.iter().map(|v| f64::from(*v)).sum::<f64>() / of.len() as f64;
         Some(if f64::from(most) - mean < mean * SAME { mean as f32 } else { most })
     };
-    Some(vec2(most(across)?, most(down)?))
+    let of = |all: &[[f32; 2]], k: usize| most(all.iter().map(|a| a[k]).collect());
+    let whole = vec2(of(&across, 0)?, of(&down, 0)?);
+    // Either way may hold what both have.
+    let less = [(0, 1), (1, 0)].into_iter().filter_map(|(a, b)| Some(vec2(of(&across, a)?, of(&down, b)?)));
+    Some([whole, less.min_by(|a, b| a.element_product().total_cmp(&b.element_product())).unwrap_or(whole)])
 }
 
 /// `least`: with fewer pixels to a unit a picture counts as not there.
@@ -436,14 +470,21 @@ fn sight_of(m: &Model, n: usize, seen: &[Option<Hits>], allowed: &[bool], rate: 
     let on: Vec<bool> = (0..w * h).map(|i| face.has(middle(face, w, h, i), step * 0.75)).collect();
     // What is made up may be as coarse as it likes.
     let good = |k: usize, s: &Seen| s.rate >= least || m.pictures[k].file.is_none();
+    // Faces have a thread each already, so only where there are few of them and much to do.
+    let rows: Vec<usize> = (0..h).step_by(if m.faces.len() < 4 && w * h > 1 << 16 { h.div_ceil(32) } else { h }).collect();
+    let part = rows.get(1).copied().unwrap_or(h);
     let view = |k: usize| match &seen[k] {
-        Some(hits) if allowed[k] => (0..w * h)
-            .map(|i| on[i].then(|| look(m, &m.pictures[k], hits, n, middle(face, w, h, i), step)).flatten().filter(|s| good(k, s)))
-            .collect(),
+        Some(hits) if allowed[k] => {
+            let one =
+                |i: usize| on[i].then(|| look(m, &m.pictures[k], hits, n, middle(face, w, h, i), step)).flatten().filter(|s| good(k, s));
+            each(&rows, |_, &y| (y * w..(y + part).min(h) * w).map(one).collect::<Vec<_>>()).concat()
+        }
         _ => Vec::new(),
     };
     let views = (0..m.pictures.len()).map(view).collect();
-    FaceSight { w, h, on, views }
+    // Not by what a texel has of it: with texels that are not square one picture would win for how it lies.
+    let full = rate.x.max(rate.y * m.tall).max(1e-6);
+    FaceSight { w, h, on, full, views }
 }
 
 /// The middle of a texel, measured in space.
@@ -451,7 +492,7 @@ fn middle(face: &Face, w: usize, h: usize, i: usize) -> Vec2 {
     vec2((i % w) as f32 + 0.5, (i / w) as f32 + 0.5) / vec2(w as f32, h as f32) * face.size
 }
 
-fn texture(m: &Model, n: usize, sight: &FaceSight, without: Option<usize>, warnings: &mut Vec<String>) -> Texture {
+fn texture(m: &Model, n: usize, sight: &FaceSight, without: Option<usize>, warnings: &mut Vec<(usize, String)>) -> Texture {
     let (face, wish, on) = (&m.faces[n], &m.wishes[n], &sight.on);
     let (w, h) = (sight.w, sight.h);
     let mut t = Texture {
@@ -466,7 +507,7 @@ fn texture(m: &Model, n: usize, sight: &FaceSight, without: Option<usize>, warni
     let all = on.iter().filter(|o| **o).count().max(1) as f32;
     let views: Vec<&[Option<Seen>]> =
         sight.views.iter().enumerate().map(|(k, v)| if Some(k) == without { &[] } else { v.as_slice() }).collect();
-    let worth = |k: usize, i: usize| at(&views, k, i).map_or(0.0, |s| s.density.min(1.0) * m.pictures[k].weight);
+    let worth = |k: usize, i: usize| at(&views, k, i).map_or(0.0, |s| (s.rate / sight.full).min(1.0) * m.pictures[k].weight);
     for (k, s) in t.scores.iter_mut().enumerate() {
         s.shows = views[k].iter().flatten().count() as f32 / all;
         s.worth = (0..views[k].len()).map(|i| worth(k, i)).sum::<f32>() / all;
@@ -512,12 +553,15 @@ fn texture(m: &Model, n: usize, sight: &FaceSight, without: Option<usize>, warni
     wish.fill.iter().for_each(|&way| fill(&mut t, way));
     for p in m.patches.iter().filter(|p| p.face == n) {
         if p.made_for != t.made_for || (p.image.w, p.image.h) != (w, h) {
-            warnings.push(format!(
-                "{}: the patch {} was painted for another shape or size of this face ({}, now {}, {w} x {h}) and is left out",
-                face.name,
-                p.file.display(),
-                p.made_for,
-                t.made_for
+            warnings.push((
+                n,
+                format!(
+                    "{}: the patch {} was painted for another shape or size of this face ({}, now {}, {w} x {h}) and is left out",
+                    face.name,
+                    p.file.display(),
+                    p.made_for,
+                    t.made_for
+                ),
             ));
             continue;
         }

@@ -3,10 +3,11 @@
 use crate::Result;
 use crate::geometry::Face;
 use crate::image::Image;
-use crate::model::Model;
+use crate::judge::unseen;
+use crate::model::{Glance, Model};
 use crate::object::{FORMAT, Impure, Show, VERSION};
 use crate::relief::nearest;
-use crate::remap::{Remap, Texture, remap};
+use crate::remap::{Remap, Source, Texture, remap};
 use glam::{Vec2, Vec3, vec2};
 use std::fmt::Write;
 use std::path::Path;
@@ -60,8 +61,63 @@ pub struct Baked {
     /// Its pictures, with their paths as they are in the text.
     pub pictures: Vec<(String, Image)>,
     /// What one should know, such as faces that were left out as nothing is on them.
-    pub notes: Vec<String>,
+    pub notes: Vec<Note>,
 }
+
+/// Something about a face that may be meant, or a mistake: that is for who bakes it to say. As text it is one line.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Note {
+    pub model: String,
+    pub face: String,
+    pub what: Remark,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Remark {
+    /// Nothing is on it, so it was left out.
+    LeftOut,
+    /// Such a part of it, from 0 to 1, is open, as no picture shows it. Not what is [empty as it is meant](crate::remap::Source::Empty), and
+    /// nothing is said of sheets.
+    Open(f32),
+    /// Such a part of it was filled from other texels.
+    Filled(f32),
+    /// This picture is said to be for it, by `shows` or `from`, and gives nothing: what it has there instead, see
+    /// [`unseen`](crate::judge::unseen).
+    Unseen(String, Glance),
+    /// A patch that does not fit any more, in words.
+    Patch(String),
+}
+
+impl std::fmt::Display for Note {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let Note { model, face, what } = self;
+        write!(f, "{model}: ")?;
+        match what {
+            Remark::LeftOut => write!(f, "nothing is on {face}, left out"),
+            Remark::Open(part) => write!(f, "{:.1} % of {face} is open, no picture shows it", part * 100.0),
+            Remark::Filled(part) => write!(f, "{:.1} % of {face} is filled from what is beside it", part * 100.0),
+            Remark::Unseen(picture, why) => write!(f, "{picture} is meant for {face}, but {why}"),
+            Remark::Patch(text) => write!(f, "{text}"),
+        }
+    }
+}
+
+/// What [`bake`] makes, to be used at once.
+pub struct Resolved {
+    /// Each picture is the finished texture of the faces it shows: [`Model::picture_of`].
+    pub impure: Impure,
+    pub notes: Vec<Note>,
+}
+
+/// For a game that keeps it its own way: the same as what is written by [`bake`], and read again.
+pub fn resolve(o: &Impure) -> Result<Resolved> {
+    let baked = bake(o)?;
+    Ok(Resolved { impure: baked.load()?, notes: baked.notes })
+}
+
+/// Goes up whenever [`bake`] makes something else of the same file and pictures, be it only one texel. Who keeps what was baked makes it anew
+/// when this is another number than it was then. A test makes sure that it is not forgotten, as far as the samples show a change.
+pub const REVISION: u32 = 1;
 
 /// What the file is called in its folder.
 pub const FILE: &str = "impure.toml";
@@ -82,7 +138,7 @@ impl Baked {
     /// The same as if it were saved and read again.
     pub fn load(&self) -> Result<Impure> {
         let picture = |f: &Path| self.pictures.iter().find(|p| Path::new(&p.0) == f).map(|p| p.1.clone());
-        Impure::parse(&self.text, Path::new(FILE), |f| picture(f).ok_or_else(|| format!("there is no {}", f.display()).into()))
+        Ok(Impure::parse(&self.text, Path::new(FILE), |f| picture(f).ok_or_else(|| format!("there is no {}", f.display()).into()))?)
     }
 }
 
@@ -144,15 +200,27 @@ pub fn bake(o: &Impure) -> Result<Baked> {
 /// One of the models as text; its pictures are added to what there is. None if nothing is on it. `count`: how many frames there are in all.
 fn resolved(m: &Model, count: usize, out: &mut Baked) -> Result<Option<String>> {
     let r = remap(m, None);
-    out.notes.extend(r.warnings.iter().map(|w| format!("{}: {w}", m.name)));
+    let mut note = |face: usize, what: Remark| out.notes.push(Note { model: m.name.clone(), face: m.faces[face].name.clone(), what });
+    for (face, w) in &r.warnings {
+        note(*face, Remark::Patch(w.clone()));
+    }
+    for (k, face, why) in unseen(m, &r) {
+        note(face, Remark::Unseen(m.pictures[k].name.clone(), why));
+    }
     let steps: Vec<Remap> = (0..if m.moves() { count } else { 0 }).map(|k| r.frame(m, k)).collect();
     // Faces that have the same texture share its picture; but of a sheet only a part is kept.
     let own = |n: usize| r.textures[n].same.filter(|&of| m.faces[of].sheet == m.faces[n].sheet).unwrap_or(n);
     let empty = |n: usize| r.textures[n].px.iter().all(|t| t.color[3] == 0);
     let (gone, faces): (Vec<usize>, Vec<usize>) = (0..m.faces.len()).partition(|&n| empty(n));
-    if !gone.is_empty() {
-        let names: Vec<&str> = gone.iter().map(|&n| m.faces[n].name.as_str()).collect();
-        out.notes.push(format!("{}: nothing is on {}, left out", m.name, names.join(", ")));
+    gone.iter().for_each(|&n| note(n, Remark::LeftOut));
+    // What is finished cannot tell any more what was meant.
+    for &n in faces.iter().filter(|&&n| !m.resolved && r.textures[n].same.is_none()) {
+        let share = |is: Source| r.textures[n].share(|t| t.source == is);
+        for (part, what) in [(share(Source::Open), Remark::Open as fn(f32) -> Remark), (share(Source::Filled), Remark::Filled)] {
+            if part >= 0.001 && !(m.faces[n].sheet && what(part) == Remark::Open(part)) {
+                note(n, what(part));
+            }
+        }
     }
     if faces.is_empty() {
         return Ok(None);

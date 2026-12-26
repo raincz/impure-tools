@@ -3,6 +3,7 @@
 //! pixels are taken only once, however many filters there are.
 
 use crate::Result;
+use crate::flood::{Colors, Side, Start, flood};
 use crate::image::{Image, Rgba};
 use glam::{DVec2, Vec2, vec2};
 use serde::Deserialize;
@@ -27,6 +28,9 @@ impl TryFrom<toml::Table> for FilterSpec {
         let faces = t.remove("faces").map(|v| v.try_into()).transpose().map_err(|e| format!("faces: {e}"))?;
         let kind = t.try_into::<Filter>().map_err(|e| e.message().to_string())?;
         kind.check()?;
+        if matches!(kind, Filter::Flood { .. }) && faces.is_some() {
+            return Err("a flood fills the file itself, before anything is known of faces".into());
+        }
         Ok(FilterSpec { kind, off, faces })
     }
 }
@@ -84,6 +88,21 @@ pub enum Filter {
         color: [f32; 3],
         #[serde(default)]
         near: f32,
+    },
+    /// See-through where it is of this colour, or one of these, and hangs together with where the filling begins: see [`flood`](crate::flood).
+    /// It is done to the file's own pixels, before all else and for all faces.
+    Flood {
+        color: Colors,
+        #[serde(default)]
+        near: f32,
+        #[serde(default = "outside")]
+        from: Start,
+        /// So many pixels beside anything of another colour stay.
+        #[serde(default)]
+        outline: usize,
+        /// And what is no higher than so many pixels, between two that stay.
+        #[serde(default)]
+        bridge: usize,
     },
     /// See-through where another picture has the same, or at most so far from it in each of red, green and blue: what is left is only in this
     /// one. Both are compared as they are in their files, pixel for pixel, whatever other filters do.
@@ -231,6 +250,10 @@ fn pulled(pulls: &[Pull], sheet: &Sheet, reach: f32, p: Vec2) -> Vec2 {
     if left == 0.0 { p } else { p + sheet.way(p) * left }
 }
 
+fn outside() -> Start {
+    Start::From(Side::Outside)
+}
+
 fn even() -> f32 {
     1.0
 }
@@ -319,7 +342,7 @@ impl Filter {
             }
             Filter::Trim { line } if line.len() < 2 || line.first() == line.last() => Err("the line of a trim needs two ends".into()),
             Filter::Anchors { reach, .. } if *reach < 0.0 || !reach.is_finite() => Err("reach cannot be less than 0".into()),
-            Filter::Key { near, .. } | Filter::Minus { near, .. } if near.is_nan() || *near < 0.0 => {
+            Filter::Key { near, .. } | Filter::Minus { near, .. } | Filter::Flood { near, .. } if near.is_nan() || *near < 0.0 => {
                 Err("near cannot be less than 0".into())
             }
             Filter::Gain { color } => positive(color, "gain"),
@@ -328,6 +351,17 @@ impl Filter {
             _ => Ok(()),
         }
     }
+}
+
+/// Without what some of these filters fill.
+pub(crate) fn flooded(filters: &[FilterSpec], mut image: Image) -> Image {
+    for f in filters.iter().filter(|f| !f.off) {
+        if let Filter::Flood { color, near, from, outline, bridge } = &f.kind {
+            let found = flood(&image, |c| color.has(c, *near), from, *outline, *bridge);
+            image.px.iter_mut().zip(found).filter(|(_, s)| *s).for_each(|(c, _)| *c = [0; 4]);
+        }
+    }
+    image
 }
 
 /// Ready to be used on one picture.

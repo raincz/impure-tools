@@ -53,6 +53,7 @@ impl Check {
                 (None, _) | (Some([.., 0]), None) => Fit::Nothing,
                 (Some([.., 0]), Some(t)) if t.source == Source::Empty => Fit::Nothing,
                 (Some([.., 0]), Some(_)) => Fit::Extra,
+                (Some(_), None) if p.scene => Fit::Nothing,
                 (Some(_), None) => Fit::Missing,
                 (Some(_), Some(t)) if matches!(t.source, Source::Open | Source::Empty | Source::Outside) => Fit::Bare,
                 (Some(d), Some(_)) => Fit::Apart(apart(d, image.px[i])),
@@ -100,7 +101,7 @@ impl Sum {
     }
 }
 
-fn apart(a: Rgba, b: Rgba) -> f32 {
+pub(crate) fn apart(a: Rgba, b: Rgba) -> f32 {
     (0..3).map(|i| f32::from(a[i].abs_diff(b[i]))).sum::<f32>() / 765.0
 }
 

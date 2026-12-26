@@ -1,7 +1,7 @@
 //! The file that describes a model, and all of it loaded. `docs/format.md` explains it to who writes one.
 
 use crate::Result;
-use crate::filter::{Chain, FilterSpec};
+use crate::filter::{Chain, FilterSpec, flooded};
 use crate::geometry::{Face, Shape};
 use crate::image::{Image, Rgba};
 use crate::projection::{Projection, View, axes};
@@ -14,8 +14,6 @@ use std::path::{Path, PathBuf};
 pub struct Spec {
     #[serde(default)]
     pub name: String,
-    /// It is one of another file, and nothing else is said here: [`fetch`](crate::object::fetch) puts it in its place.
-    pub from: Option<String>,
     /// How many times as high as wide a pixel is, in the pictures and in the textures.
     #[serde(default = "one")]
     pub tall: f32,
@@ -130,6 +128,9 @@ pub struct PictureSpec {
     /// A piece cut out by itself: where it is see-through it says nothing, instead of that nothing is there.
     #[serde(default)]
     pub piece: bool,
+    /// It shows more than the model, such as a whole view of which the model is one tile: what is drawn beside it is no fault of the shape.
+    #[serde(default)]
+    pub scene: bool,
     /// Only these faces, though more would be in it. Names may end in `*`.
     pub shows: Option<Vec<String>>,
     /// Its density counts so many times before it is compared with that of others. Far more than 1: it takes all it shows. 0: only where no
@@ -300,6 +301,7 @@ pub struct Picture {
     pub view: View,
     pub filters: Chain,
     pub piece: bool,
+    pub scene: bool,
     /// The numbers of the faces it is for, if not all.
     pub shows: Option<Vec<usize>>,
     pub weight: f32,
@@ -500,6 +502,9 @@ fn folded(
     if p.filters.iter().any(|f| matches!(f.kind, crate::filter::Filter::Anchors { .. })) {
         return Err("a fold has no anchors of its own; those of the picture it is folded from hold for it as well".into());
     }
+    if p.filters.iter().any(|f| matches!(f.kind, crate::filter::Filter::Flood { .. })) {
+        return Err("a flood belongs to the picture it is folded from".into());
+    }
     let mut sources = named(faces, of)?;
     let not = sources.clone();
     let lies = |q: &Picture, n: usize| q.shows.as_ref().is_none_or(|s| s.contains(&n)) && q.sees(faces, n);
@@ -543,6 +548,7 @@ fn folded(
         view,
         filters: q.filters.folded(sources[0], more),
         piece: p.piece || q.piece,
+        scene: true,
         shows: Some(onto),
         weight: p.weight,
         anchors: Vec::new(),
@@ -582,7 +588,30 @@ pub struct Model {
     pub patches: Vec<Patch>,
 }
 
+impl Glance {
+    /// Why a picture has nothing for a face, if this is what it has there.
+    fn why(self) -> &'static str {
+        match self {
+            Glance::Behind => "its projection sees that from behind: a sign is wrong, or it has to be mirrored",
+            Glance::Beyond => "that is not in the picture, or a filter takes it away",
+            Glance::Empty => "the picture is see-through there",
+            Glance::There => "something else hides that, or it is seen from its edge",
+        }
+    }
+}
+
+impl std::fmt::Display for Glance {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(self.why())
+    }
+}
+
 impl Model {
+    /// The picture that is the texture of a face, in what is [resolved](Model::resolved).
+    pub fn picture_of(&self, face: usize) -> Option<&Picture> {
+        self.pictures.iter().find(|p| !p.off && p.shows.as_ref().is_none_or(|s| s.contains(&face)))
+    }
+
     /// How many frames it has: as many as that of its pictures with the most, or 1 if all stand still.
     pub fn frames(&self) -> usize {
         self.pictures.iter().filter(|p| !p.off).map(|p| p.frames.len()).max().unwrap_or(0).max(1)
@@ -601,9 +630,6 @@ impl Model {
     pub fn new(spec: Spec, mut picture: impl FnMut(&Path) -> Result<Image>) -> Result<Model> {
         let positive = |v: f32, what: &str| if v > 0.0 && v.is_finite() { Ok(()) } else { Err(format!("{what} must be more than 0")) };
         positive(spec.tall, "tall")?;
-        if let Some(from) = &spec.from {
-            return Err(format!("it is from {from}, which has to be fetched first").into());
-        }
         if spec.resolved {
             finished(&spec)?;
         }
@@ -626,9 +652,9 @@ impl Model {
             }
             let mut moving = Vec::new();
             let image = match (&p.file, &p.frames, &p.make) {
-                (Some(f), None, None) => picture(f)?,
+                (Some(f), None, None) => flooded(&p.filters, picture(f)?),
                 (None, Some(f), None) if !f.is_empty() => {
-                    moving = frames(f, &mut picture).map_err(|e| format!("picture {name}: {e}"))?;
+                    moving = frames(f, &mut |f: &Path| Ok(flooded(&p.filters, picture(f)?))).map_err(|e| format!("picture {name}: {e}"))?;
                     together(&moving)
                 }
                 (None, None, Some(m)) => m.image().map_err(|e| format!("picture {name}: {e}"))?,
@@ -659,6 +685,7 @@ impl Model {
                 view,
                 filters,
                 piece: p.piece,
+                scene: p.scene,
                 shows,
                 weight: p.weight,
                 anchors,

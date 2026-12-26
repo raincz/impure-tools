@@ -175,6 +175,13 @@ impl Face {
         f
     }
 
+    /// Of a flat one the rectangle of its texture in space: the upper left corner, and the ways from there to the upper right and to the lower
+    /// left one. The face itself may have fewer or more corners, see [`Face::outline`].
+    pub fn frame(&self) -> Option<[Vec3; 3]> {
+        let q = self.is_flat().then(|| &self.panels[0])?;
+        Some([q.origin, q.right * self.size.x, q.down * self.size.y])
+    }
+
     /// So many times as large, from the origin of space.
     pub fn sized(mut self, by: f32) -> Face {
         self.corners.iter_mut().for_each(|c| *c *= by);

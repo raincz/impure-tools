@@ -42,9 +42,8 @@ A picture is never tied to a face. It lands on what is before it, unless `shows`
 | `[[model]]` | |
 |---|---|
 | `name` | has to be there: a folder is called like it when it is exported |
-| `from` | it is a model of another file, and nothing else is said of it here: [below](#one-model-in-several-files) |
 | `tall` | if it is another one for this model |
-| `density` | texels to a unit, across. Left out, each face has as many as it takes, across and down, to keep every pixel of the pictures it is made of |
+| `density` | texels to a unit, across; down there are as many divided by `tall`, so that each is square on such a screen. Left out, each face has as many as it takes, across and down, to keep every pixel of the pictures it is made of |
 | `pick` | `{ margin = 0.25, patch = 0.05, least = 0.05 }`: when one picture takes over from another. `margin`: it must be so much finer, here a quarter; 0 is always the finest, with a seam wherever that changes. `patch`: on such a part of the face at least, in one piece. `least`: where a picture has less than this part of the pixels to a unit that the finest one of the face has, it counts as not there, however fine the texture is; 0 leaves nothing out. In the editor the first two are above the textures, where several pictures show the chosen face. See [picking](design.md#picking) |
 
 ## `[[model.part]]`: the shape
@@ -63,7 +62,7 @@ A picture is never tied to a face. It lands on what is before it, unless `shows`
 
 Faces are flat, except linings and those with a `line`, which are bent like a sheet of paper. They may have corners that go inwards, but no holes yet. Corners go counter-clockwise as seen from outside. A face is called `part.face`, or only `face` if the part has no name.
 
-**How textures lie**, which a game has to know: upright, as seen from outside. On what lies flat the upper end is the far one (-z), on a ceiling the near one. The library has the place of every corner on the texture, from 0 to 1 when divided by the face's size (`Face::outline`), and the triangles.
+**How textures lie**, which a game has to know: upright, as seen from outside. On what lies flat the upper end is the far one (-z), on a ceiling the near one. The library has the place of every corner on the texture, from 0 to 1 when divided by the face's size (`Face::outline`), and the triangles. Both begin at the upper left: texture coordinates are `outline / size`, with the second one going down. For who wants only the rectangle in space, `Face::frame` has its corner and two sides.
 
 ## `[[model.picture]]`
 
@@ -73,8 +72,9 @@ Faces are flat, except linings and those with a `line`, which are bent like a sh
 | `frames` | instead of `file`, several that take turns: [below](#several-frames). It then needs a `name` |
 | `make` | instead of `file`, a picture made here: [below](#pictures-that-are-made) |
 | `projection` | below |
-| `turn`, `at` | where the model stands in this picture: first turned, then moved. One picture from each side is one projection with four values of `turn` |
+| `turn`, `at` | where the model stands in this picture: first turned, then moved. One picture from each side is one projection with four values of `turn`. It turns around the origin of the model, and not around its middle: if that is at x, z, a half `turn` needs `at = [2x, 0, 2z]` as well |
 | `filters` | what is done to it before it is used: [below](#filters) |
+| `scene` | true: it shows more than the model, such as a whole view of which the model is one tile. What is drawn beside the model then is not held against its shape by `judge`, `vary` and `redraw` |
 | `piece` | true: a piece cut out by itself. Where it is see-through it says nothing; otherwise, that nothing is there |
 | `shows` | only these faces, such as `["wall.*"]` |
 | `anchors` | places on the model tied to places in the picture: [below](#anchors) |
@@ -88,7 +88,7 @@ Projections:
 |---|---|
 | `plane` | the picture floats beside the model as a flat plane, and its pixels go from there square to it onto whatever they meet first, on as many faces as that is. `at` = where its middle is, `pixels` to a unit; in degrees `turn` = around the upright axis (0 before the front, 90 on the right), `tilt` = raised (90 straight above), `roll` = turned in itself. What is behind the plane gets nothing, so one that stands within a model leaves out what is before it |
 | `flat` | `pixels` to a unit, `origin` = place of the model's origin, `from` = front, above or below |
-| `steps` | `sizes` = pixels to a unit, 0, 1, 2... units away, with `factor` for what comes after them; `middle` = vanishing point, `eye` = height of the horizon. z = 0 is where the first size holds. `between` = geometric (by the same factor all the way) or perspective; art may well shrink by a factor from step to step and still be drawn in true perspective within one. For dungeon crawlers |
+| `steps` | `sizes` = pixels to a unit, 0, 1, 2... units away, with `factor` for what comes after them; `middle` = vanishing point, `eye` = height of the horizon. z = 0 is where the first size holds; nearer than that it goes on by the same law, with `perspective` as in a true one, so the square one stands on can be taken from the same picture. `between` = geometric (by the same factor all the way) or perspective; art may well shrink by a factor from step to step and still be drawn in true perspective within one. For dungeon crawlers |
 | `linear` | place = `origin` + x * `x` + y * `y` + z * `z`. For isometric art |
 | `camera` | `eye`, `to`, `focal` (pixels to a unit at distance 1), `middle`. A true perspective |
 | `level` | the same, looking level: `from` = the side it looks from, in degrees: 0 the front, 90 the right, 180 behind; `eye`, `focal`, and `middle` = where all that goes straight away meets. That may well lie outside the picture, as sprites are cut out of a larger scene. Most things in games with a first person view are drawn like this |
@@ -141,7 +141,8 @@ They work from the first to the last, each on what the one before made, and plac
 | `crop` | `rect = [left, top, right, bottom]`: what there is of it. Beyond, nothing is known |
 | `cut` | `rect`: a part that is not to be used |
 | `trim` | `line = [[x, y], ...]`, with as many corners as one likes, going on straight beyond its ends. What is to the right hand of who goes along it is taken away: what is right of it, if it goes up |
-| `mirror` | turned over, left and right |
+| `mirror` | turned over, left and right, around the middle of the picture. The projection does not change with it; for the other half of an even thing there is *Duplicate mirrored* |
+| `flood` | `color`, `near`: see-through where it is of this colour and hangs together with the outside, or with places one says: [below](#filling-from-somewhere) |
 | `stretch` | see below |
 | `anchors` | only one for each picture: brings what the picture's [anchors](#anchors) tie together to the same place, and what lies between evenly with it, like a thin sheet held there. One point moves all of it, two stretch it along the way between them, three turn and shear it, more bend it. `reach`: only so many pixels around them, fading over as many again; 0 is the whole picture. Anchors that are close and pull in different ways can fold the picture over; nothing prevents that, but the editor shows it in red and `judge` tells it |
 | `gain` | `color = [r, g, b]`: colours times this. *Match brightness* in the editor adds one that makes the picture as bright as the first one of the chosen face |
@@ -247,24 +248,13 @@ One object that is something else from each side. What it consists of are models
 |---|---|
 | a floor drawn flat, with few lines in depth ([sample](../samples/floor.toml)) | one tile, shown four times, each a quarter further: what is squashed always goes away from who looks |
 | grass, a wood ([sample](../samples/grass.toml)) | `sheets`, as one sees nothing of them from their side, again for each quarter, with a `fade` |
+| the same, if the game has a picture of its own for the other direction | a second model for those two quarters |
 | a figure drawn from eight sides | an upright plane for each, 45 degrees each, turned to its side. Where only five were drawn, the others are `mirror`ed |
 | a thing on a wall | the front picture, and one that stands out from the wall for who looks along it; at once, where both have their main feature in the same place |
 
 In the editor *Impure*, above everything else, is for what is shown from where. Beside it is each model, to be changed by itself, and + for another one. A model can be duplicated there, to give it another picture. What was drawn from one side only needs no copy for the other: *repeat*, *mirrored, on the other side*, shows the same model once more, turned over. On the command line `FILE.toml:NAME` is one of them.
 
 In the library, `object::angles` gives the angles for the way from the object to the eye, and `Show::much` how much of a model is there.
-
-### One model in several files
-
-    [[model]]
-    name = "stones"
-    from = "arch.toml:arch"
-
-The model `arch` of the file `arch.toml`, under a name of its own here. `:arch` may be left out if there is only one in that file. The path begins where this file is, and all paths within the model where its own file is, also with `--art`.
-
-It is taken as it is, with that file's `tall`: nothing can be changed or added here, only how it is shown. What that file shows from where, and its animations, stay behind. It has to be there itself, and not be from a third file. In the editor it can be looked at, and is changed in its own file. What is exported has all of it.
-
-In the library `Impure::load` finds such files by itself. If they do not lie on a disk, `Impure::parse_with` asks for their text as it does for pictures. `object::fetch` puts them in their places in a table that was read.
 
 ## `[[model.patch]]`: by hand
 
@@ -278,6 +268,28 @@ To make one, export, paint in the texture, which is in a folder called like the 
     impure patch MODEL wall.front out/NAME/wall.front.png patches/wall.front.png
 
 ## Two common cases
+
+### Filling from somewhere
+
+    filters = [{ kind = "flood", color = [255, 0, 255] }]                                 # a background
+    filters = [{ kind = "flood", color = [0, 0, 0], from = [[31, 40]] }]                  # a gap in the thing
+    filters = [{ kind = "flood", color = [[0, 0, 0], [0, 30, 40]], outline = 1 }]         # a drawn shadow with a soft edge
+
+`key` takes out a colour wherever it is. This takes only what hangs together, as the bucket of a paint program does, so the same colour elsewhere stays.
+
+| | |
+|---|---|
+| `color` | one, or a list of several, which then count as one |
+| `near` | so far from it at most in each of red, green and blue; 0 |
+| `from` | where it begins: `"outside"`, if left out, is the picture's edge and all that is see-through already. Or a list of places in the file |
+| `outline` | so many pixels beside anything of another colour stay; 0 |
+| `bridge` | what is no higher than so many pixels, with something that stays right above and below, stays as well; 0 |
+
+**A drawn shadow** is mostly in the same black as the outlines of the thing, and touches them, so without `outline = 1` they would go too. Dark within the thing, such as the groove of a handle, is not connected with the outside and stays. A leg that stands in the dark is lost, unless `bridge = 3` keeps it.
+
+It works on the file as it is, before all other filters wherever it stands in the list, for all faces, and on each frame by itself. Several floods work one after the other. Who hands over numbers of a palette instead of colours, and looks at the model in colour, names both.
+
+In the editor click the colour that is to go; with *From where I click* each click fills from there.
 
 ### Bars before something
 
@@ -320,6 +332,8 @@ Rock or a wood has no surface to put a picture on. Taken apart into flat sheets 
 
 **Nothing can check the depths.** From the picture's own place the stack looks like the picture, however far apart the sheets stand. Look at it from aside.
 
+**Make a sheet exactly as large as its picture**, pixels divided by `pixels` of the projection. With a margin around it the texels do not lie on the pixels, and edges move by up to one.
+
 Sheets are seen from their front only. When to show something else instead is for the game to know; `Face::sheet` says which faces are sheets.
 
 ### A front folded around its edge
@@ -350,6 +364,10 @@ A piece of floor that was drawn once, narrower at its far edge, is fine there wh
 1. Add it as a floating plane, tie the four corners of the tile to those in the picture with a line, and *Put it in place*. It becomes a `level` camera, as nothing flat could be drawn like that. A floating plane will not do: without perspective it is equally fine everywhere, and one of the four has it all.
 2. Press *From all sides* at the picture. That adds it three times more, with `turn` 90, 180 and 270, which turns the model before the camera. The filter `anchors` has to be off, as the points are about the first one only.
 
+### A row of tiles
+
+Tiles of a floor that were drawn one by one have jagged edges, which fit only into those of their neighbours. One of them alone has gaps along its seams. Make the model a whole row instead: a plane as wide as there are tiles, and each of them as a picture of its own in the same projection, as it was drawn for that place. A gap of one is filled by the pixels of the next, as in the game. From the baked row the game shows as much as it needs: cut at the seams, or anywhere, by texture coordinates. Of a picture that shows a whole view it takes only that one.
+
 ## What comes out
 
 `impure export MODEL FOLDER` bakes a model: all that has to be found out is found out, and what is left is the finished thing. That is an impure as well, `impure.toml`, with a folder of pictures for each model beside it:
@@ -378,7 +396,16 @@ A piece of floor that was drawn once, narrower at its far edge, is fine there wh
 - **It is never changed, but made anew** from the file it came from. Painting by hand belongs there, as a [patch](#modelpatch-by-hand).
 - **All commands and the editor read it**, so anybody can look into it: `impure show`, `impure look`, `impurer`. What each picture gave, and what was lost, `show` and `judge` tell of the file it was made from.
 - To bake it again changes nothing.
+- **The same comes out every time**, to the byte.
+- **No colour is made up.** Every texel is one pixel of one picture, never a mixture. As long as nothing changes colours (`gain`, `gamma`, `gradient`, `make`), a game can hand over numbers of its palette as grey and gets them back exactly. This is a promise.
+- **It says what may be a mistake**: faces that nothing is on, or that are partly open or filled, and pictures that have nothing for a face they are meant for. What is an error is for the game to say.
 
 Each texture is as fine as it takes to keep the pixels it is made of, see `density`. Faces with nothing on them are left out, and named. Of a sheet only the part with something on it is kept. Faces that are the `same` share a picture. See-through pixels have the colour of the nearest one that is there, so that smoothed edges stay clean. Of a face that moves `NAME.png` is the first frame and the others are `NAME.frame2.png` and so on; one that looks like an earlier one is not written again. `--mesh` adds an OBJ file for each model.
 
-In the library `export::bake` does this in memory, so that neither what goes in nor what comes out has to be a file: `Impure::parse` asks a function of yours for each picture, and `Baked` has the text and the pictures, to `save` them or to keep them your own way. `Impure::load` reads the finished thing from its folder, `remap` gives the textures, and `Impure::scene` all faces in their places.
+In the library `export::bake` does this in memory, so that neither what goes in nor what comes out has to be a file: `Impure::parse` asks a function of yours for each picture, and `Baked` has the text and the pictures, to `save` them or to keep them your own way. `Impure::load` reads the finished thing from its folder, `remap` gives the textures, and `Impure::scene` all faces in their places, or `scene_with` in others.
+
+`export::resolve` is for a game that keeps the result in its own way: the finished impure at once, with nothing written. `Model::picture_of` is the texture of a face, and `Note` says as data what is said above. `object::much` tells how much of something is there from an angle, for engines that do it themselves.
+
+The function that gives the pictures gets each path exactly as it is written in the model, also of patches and of what filters compare with. It may be anything a game can find a picture by.
+
+One model is worked on by up to eight threads. Who bakes many at a time may as well do them one after the other.
