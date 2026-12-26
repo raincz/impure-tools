@@ -19,6 +19,9 @@ The version is that of all three crates together. Before 1.0 the second number g
 - `flood`, a filter: takes out a colour where it hangs together with the outside or with places one says, such as a background, a gap, or a drawn shadow. `scene`, at a picture: it shows more than the model.
 - `export::resolve`: the finished thing in memory. `Baked::notes` are data, `Note`, and no longer text, though they can be printed; there are more of them, about what is open or filled and about pictures that give nothing. New: `Model::picture_of`, `Face::frame`, `Impure::scene_with`, `object::much`. `Remap::warnings` have the number of their face.
 - On the command line `show` and `judge` say which model they speak of, give better advice about floors, and end quietly when nobody listens.
+- *From behind too* in the editor, and `impure sides` on the command line: a picture once more from the other side, or from all four, around the middle of the model. In the library `Document::all_sides` needs to know how many and the faces.
+- `impure look ... tiles` shows a face as a tile, and how well its edges meet.
+- `Impure::parse` and `load` return a `Trouble`, with a `kind`, whose text is one line. `export::REVISION` says when something would be baked differently.
 - `minus`, a filter: what is in one picture and not in another. `hides`, at a picture: sheets that cover what is behind them there. Both are for bars and gates.
 - `open`, at a face: what is empty in its main picture stays so. In the library `Source` has a new value for that, `Empty`, and `Picture`, `PictureSpec`, `FaceSpec` and `Wish` have new fields.
 - `show` and `judge` say why a picture has nothing for a face it is meant for, such as that it sees it from behind.

@@ -364,7 +364,11 @@ A piece of floor that was drawn once, narrower at its far edge, is fine there wh
 1. Add it as a floating plane, tie the four corners of the tile to those in the picture with a line, and *Put it in place*. It becomes a `level` camera, as nothing flat could be drawn like that. A floating plane will not do: without perspective it is equally fine everywhere, and one of the four has it all.
 2. Press *From all sides* at the picture. That adds it three times more, with `turn` 90, 180 and 270, which turns the model before the camera. The filter `anchors` has to be off, as the points are about the first one only.
 
+**What is longer than wide**, such as a table, only looks the same from behind: *From behind too* adds one, half a turn further. Either way the model is turned around the middle of its shapes and not around its origin, `at` is set to suit that, and faces named in `shows` become those of the other side. Without the editor: `impure sides MODEL PICTURE 2`, or 4.
+
 ### A row of tiles
+
+Whether the edges of a tile meet shows `impure look MODEL OUT.png tiles FACE 3x3`, with `rows`, `columns` or `checker` for a game that turns every other one over. It also says how far the colours at the seams are apart, beside how far they are within the tile: a seam that is no worse is not seen.
 
 Tiles of a floor that were drawn one by one have jagged edges, which fit only into those of their neighbours. One of them alone has gaps along its seams. Make the model a whole row instead: a plane as wide as there are tiles, and each of them as a picture of its own in the same projection, as it was drawn for that place. A gap of one is filled by the pixels of the next, as in the game. From the baked row the game shows as much as it needs: cut at the seams, or anywhere, by texture coordinates. Of a picture that shows a whole view it takes only that one.
 
@@ -407,5 +411,9 @@ In the library `export::bake` does this in memory, so that neither what goes in 
 `export::resolve` is for a game that keeps the result in its own way: the finished impure at once, with nothing written. `Model::picture_of` is the texture of a face, and `Note` says as data what is said above. `object::much` tells how much of something is there from an angle, for engines that do it themselves.
 
 The function that gives the pictures gets each path exactly as it is written in the model, also of patches and of what filters compare with. It may be anything a game can find a picture by.
+
+`export::REVISION` goes up whenever the same file and pictures would be baked to something else. Keep it with what was baked, and make that anew when it is another number.
+
+What `Impure::parse` and `load` have to complain about is a `Trouble`: one line as text, several with `{:#}`, which show the place in the file. Its `kind` says whether the file is wrong, a picture could not be had, or what the model says does not go together.
 
 One model is worked on by up to eight threads. Who bakes many at a time may as well do them one after the other.

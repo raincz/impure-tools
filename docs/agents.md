@@ -12,6 +12,8 @@ For a program, or an agent that can look at pictures, that is to find how pictur
     impure where MODEL PICTURE FACE U V                 # a place on a face: from which pixel
     impure duplicate MODEL PICTURE --mirrored           # for the other half of what is even
     impure unfold MODEL FACE OUT.png                    # do lines go on across the edges?
+    impure sides MODEL PICTURE 2                        # from behind as well, for what looks the same there; 4: from all sides
+    impure look MODEL OUT.png tiles FACE 3x3 rows       # do the edges of a tile meet, with every other row mirrored?
 
 `look` also prints the corners of every face, with the place in the picture each is taken from now. `--plain` leaves out all that is drawn over the art. Of what has [several frames](format.md#several-frames) it shows the first, or `--frame N`.
 
