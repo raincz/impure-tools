@@ -466,6 +466,24 @@ impl Document {
         Ok(all.len() - 1)
     }
 
+    /// Its shape as geometry of the model's own, in place of the kind and sizes it was made from: nothing changes, and nothing can any more
+    /// because of that kind of shape. Its place and how it stands are left as they are. False if it is so already.
+    pub fn own_shape(&mut self, part: usize) -> Result<bool> {
+        #[derive(serde::Deserialize)]
+        struct Only {
+            shape: crate::geometry::Shape,
+        }
+        let here = path!["part", part, "shape"];
+        let now = self.item(&here).map_err(|_| format!("there is no part {part} with a shape"))?;
+        let value = now.as_value().ok_or("its shape is not written as `shape = { ... }`")?.clone().decorated("", "");
+        let Only { shape } = toml::from_str(&format!("shape = {value}"))?;
+        if matches!(shape, crate::geometry::Shape::Mesh(_)) {
+            return Ok(false);
+        }
+        self.set(&here, shape.mesh()?.text().parse::<Value>()?)?;
+        Ok(true)
+    }
+
     pub fn remove_part(&mut self, part: usize) -> Result<()> {
         let all =
             self.top()?.get_mut("part").and_then(|p| p.as_array_of_tables_mut()).ok_or("the parts are not written as [[model.part]]")?;

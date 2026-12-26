@@ -285,7 +285,7 @@ fn what_is_baked_looks_the_same_and_baking_it_again_changes_nothing() {
 }
 
 /// What the samples are baked to, with the number of the revision that did so.
-const BAKED: (u32, u64) = (1, 0x54b1_d5d7_f1f8_8b66);
+const BAKED: (u32, u64) = (2, 0xa936_774b_0f38_2e57);
 
 #[test]
 fn whoever_changes_what_is_baked_says_so() {
@@ -308,4 +308,28 @@ fn whoever_changes_what_is_baked_says_so() {
         now.0.max(BAKED.0 + 1),
         sum
     );
+}
+
+/// Whatever is in the folder, also what somebody adds: to be copied into a model it has to stand by itself.
+#[test]
+fn each_sample_of_a_shape_is_geometry_that_can_have_textures() {
+    let mut count = 0;
+    for file in std::fs::read_dir(root().join("samples/shapes")).unwrap().map(|f| f.unwrap().path()) {
+        let text = std::fs::read_to_string(&file).unwrap();
+        let name = file.file_stem().unwrap().to_str().unwrap().to_string();
+        assert!(text.starts_with("# "), "{name}: the first line says what it is");
+        let m = Impure::load(&file, None).unwrap().models.remove(0);
+        assert_eq!(m.name, name);
+        for part in toml::from_str::<toml::Table>(&text).unwrap()["model"][0]["part"].as_array().unwrap() {
+            assert_eq!(part["shape"]["kind"].as_str(), Some("mesh"), "{name}");
+        }
+        let painted = format!(
+            "{text}\n[[model.picture]]\nname = \"g\"\nmake = {{ kind = \"gradient\", from = [9, 9, 9], to = [200, 99, 9], size = [16, 16] }}\n\
+             projection = {{ kind = \"face\" }}\n"
+        );
+        let baked = bake(&Impure::parse(&painted, &file, |_| Err("none".into())).unwrap()).unwrap();
+        assert!(baked.pictures.len() == m.faces.len() && baked.notes.is_empty(), "{name}: {:?}", baked.notes);
+        count += 1;
+    }
+    assert!(count >= 6);
 }

@@ -29,6 +29,7 @@ A file with several models is worked on one by one: `FILE.toml:NAME` wherever MO
 5. **Look at the faces and at the model.** What should be straight, even or in the middle, and is not, needs another anchor there. Hold what is right already with anchors on places that are right.
 6. **A face no picture sees well** is smeared from those that see it aslant; `judge` calls it thin. If you know that the thing is even, finish the picture of the opposite face first, and then `duplicate` it with `--mirrored`: anchors, filters and projection come along. If you do not know it, say so instead.
 7. Again from 3, until `judge` and the eye find nothing more.
+8. When its sizes are found, `impure own MODEL` keeps the shape as geometry of the model's own, so that nothing depends on the kind of shape it was made from.
 
 If a true projection was found, the anchors and their filter can be taken out again, and nothing should change.
 

@@ -1915,3 +1915,69 @@ fn an_error_is_one_line_and_says_what_kind_it_is() {
     assert_eq!(error(&format!("{good}shows = [\"roof\"]\n"), true).kind, Kind::Model);
     assert_eq!(Impure::load(Path::new("/nowhere/m.toml"), None).err().unwrap().kind, Kind::File);
 }
+
+#[test]
+fn a_sheet_that_is_no_rectangle_keeps_its_outline() {
+    // Something is only in the middle of it, and reaches over its slanted edges.
+    let sheet = |corners: &str| {
+        let text = format!(
+            "[[part]]\nshape = {{ kind = \"faces\", faces = [{{ name = \"door\", sheet = true, corners = [{corners}] }}] }}\n\
+             [[picture]]\nfile = \"p\"\nprojection = {{ kind = \"face\" }}"
+        );
+        let image = Image::from_fn(40, 40, |x, _| if (10..30).contains(&x) { [200, 90, 40, 255] } else { [0; 4] });
+        let m = alone(read(&text, &image).unwrap());
+        let done = bake(&m).unwrap().load().unwrap();
+        let view = |o: &Impure| {
+            let r = remap(&o.models[0], None);
+            look::model(&o.models[0], &r, 20.0, 10.0, true).unwrap()
+        };
+        (done.models[0].faces[0].corners.len(), done.models[0].pictures[0].image.w, view(&m), view(&done))
+    };
+    let (corners, wide, before, after) = sheet("[-0.5, 0, 0], [0.5, 0, 0], [0.5, 0.6, 0], [0, 1, 0], [-0.5, 0.6, 0]");
+    assert_eq!((corners, wide), (5, 40));
+    assert!(before == after, "to the pixel");
+    // A rectangle is still cut to what is on it.
+    let (corners, wide, ..) = sheet("[-0.5, 0, 0], [0.5, 0, 0], [0.5, 1, 0], [-0.5, 1, 0]");
+    assert_eq!((corners, wide), (4, 22));
+}
+
+#[test]
+fn a_shape_that_is_the_models_own_changes_nothing() {
+    let shapes = [
+        "{ kind = \"plane\", size = [1, 0.7], facing = \"left\" }",
+        "{ kind = \"block\", size = [1, 0.7, 0.333] }",
+        "{ kind = \"gable\", size = [1, 1], eaves = 0.1, ridge = 0.437 }",
+        "{ kind = \"cross-gable\", size = 1, eaves = 0.05, ridge = 0.4 }",
+        "{ kind = \"arch\", size = [1, 1], depth = 0.15, opening = [0.5, 0.8], rise = 0.25, steps = 11 }",
+        "{ kind = \"sheets\", size = [1, 1], depths = [0, 0.2, 0.4] }",
+        "{ kind = \"faces\", faces = [{ name = \"lid\", line = [[-1, 0, 0.5], [-1, 0.4, 0.3], [-1, 0.4, -0.3], [-1, 0, -0.5]], across = [2, 0, 0] }, \
+         { name = \"tile\", up = [1, 0, 1], corners = [[0, 1, 0], [1, 1, 1], [2, 1, 0], [1, 1, -1]] }] }",
+    ];
+    for shape in shapes {
+        let text = format!(
+            "# Mine.\n[[part]]\nname = \"p\" # its name\nat = [0.1, 0, 0.2]\nturn = 33\ntilt = 12\nshape = {shape} # a shape\n\n{ASLANT}\
+             [[picture]]\nname = \"g\"\nweight = 0\nmake = {{ kind = \"gradient\", from = [9, 9, 9], to = [200, 99, 9], size = [16, 16] }}\n\
+             projection = {{ kind = \"face\" }}\n"
+        );
+        let load = |t: &str| alone(read(t, &numbered(200, 200)).unwrap());
+        let mut d = Document::new(&text).unwrap();
+        assert!(d.own_shape(0).unwrap());
+        let own = d.text();
+        assert!(own.starts_with("# Mine.\n") && own.contains("# its name\nat = [0.1, 0, 0.2]") && own.contains("] } # a shape"), "{own}");
+        assert!(own.contains("kind = \"mesh\"") && !own.contains("size = [1,"), "{own}");
+        assert!(!d.own_shape(0).unwrap() && d.text() == own, "once is enough");
+        let (a, b) = (load(&text), load(&own));
+        let names = |o: &Impure| o.models[0].faces.iter().map(|f| (f.name.clone(), f.sheet, f.is_flat())).collect::<Vec<_>>();
+        assert_eq!(names(&a), names(&b));
+        let (a, b) = (bake(&a).unwrap(), bake(&b).unwrap());
+        assert!(!a.pictures.is_empty() && a.pictures.len() == b.pictures.len(), "{shape}");
+        for ((name, a), (other, b)) in a.pictures.iter().zip(&b.pictures) {
+            // Points are written as fine as a millionth, so what lies just between two pixels may be the other one.
+            let differ = a.px.iter().zip(&b.px).filter(|(a, b)| a != b).count();
+            assert!(name == other && (a.w, a.h) == (b.w, b.h) && differ * 100 <= a.px.len(), "{shape} {name}: {differ} of {}", a.px.len());
+        }
+        // And what is finished stays as it is, however often.
+        let again = bake(&b.load().unwrap()).unwrap();
+        assert!(again.text == b.text && again.pictures == b.pictures, "{shape}\n{}\n{}", b.text, again.text);
+    }
+}

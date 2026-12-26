@@ -70,7 +70,10 @@ pub fn groups(table: &Table, picture: usize) -> Vec<Group> {
         let name = part.get("name").and_then(Value::as_str).unwrap_or_default();
         let of = |f: &&str| if name.is_empty() { !f.contains('.') } else { f.strip_prefix(name).is_some_and(|r| r.starts_with('.')) };
         // Of what is given corner by corner nobody wants all numbers to move.
-        let shape = part.get("shape").and_then(Value::as_table).filter(|s| s.get("kind").and_then(Value::as_str) != Some("faces"));
+        let shape = part
+            .get("shape")
+            .and_then(Value::as_table)
+            .filter(|s| !matches!(s.get("kind").and_then(Value::as_str), Some("faces" | "mesh")));
         for (k, v) in shape.into_iter().flatten().filter(|(k, _)| *k != "steps" && faces.iter().any(of)) {
             let title = if name.is_empty() { k.clone() } else { format!("{name} {k}") };
             add(title, crate::path!["part", n, "shape", k.as_str()].to_vec(), v, false);

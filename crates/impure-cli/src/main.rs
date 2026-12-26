@@ -44,6 +44,8 @@ export, look from and judge take the whole file as well.
   kinds MODEL PICTURE [--write]       which kind of projection suits its anchors best: a plane, a camera that looks level, or any camera
   duplicate MODEL PICTURE [--mirrored] the picture once more in the model, with all that is said of it; --mirrored: turned over and from the
                                       other side, for the other half of what is known to be even
+  own MODEL [PART]                    the shape of a part, or of all, as geometry of the model's own: points and polygons in place of its kind
+                                      and sizes. Nothing looks different, and nothing depends on that kind any more. Find its sizes first
   sides MODEL PICTURE 2|4             the picture once more for each other side, with the model turned around its middle: 4 for what is square
                                       and looks the same from everywhere, 2 for what does so from behind only
   cut MODEL PICTURE PART [--turned]   where to cut a picture for the sheets of a part, and how far back each stands: a proposal, to be
@@ -209,6 +211,28 @@ fn run() -> Result<()> {
             Impure::parse(&d.text(), &o, |f| Image::load(&art.or(o.parent()).unwrap_or(Path::new("")).join(f)))?;
             std::fs::write(&o, d.text())?;
             println!("{} written into {file}", load(file)?.pictures[new].name);
+        }
+        ["own", file, ref part @ ..] => {
+            let table = open(file)?.table()?;
+            let name = |p: &toml::Value| p.get("name").and_then(|n| n.as_str()).unwrap_or_default().to_string();
+            let names: Vec<String> = table.get("part").and_then(|p| p.as_array()).into_iter().flatten().map(name).collect();
+            let wanted: Vec<usize> = match *part {
+                [] => (0..names.len()).collect(),
+                [name] => vec![names.iter().position(|n| n == name).ok_or_else(|| format!("there is no part {name}"))?],
+                _ => return Err("one part, or none for all".into()),
+            };
+            let (o, mut d) = open(file)?.document()?;
+            for n in wanted {
+                let done = d.own_shape(n)?;
+                println!(
+                    "{} {}",
+                    if names[n].is_empty() { "the part" } else { &names[n] },
+                    if done { "has its own geometry now" } else { "had it already" }
+                );
+            }
+            // Only what can be loaded again is written.
+            Impure::parse(&d.text(), &o, |f| Image::load(&art.or(o.parent()).unwrap_or(Path::new("")).join(f)))?;
+            std::fs::write(&o, d.text())?;
         }
         ["sides", file, picture, times] => {
             let m = load(file)?;

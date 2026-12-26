@@ -1,0 +1,35 @@
+# Two roofs that cross over a square: 1 x 1, 0.05 high at the eaves and 0.4 at the ridge.
+format = 1
+
+[[model]]
+name = "cross-gable"
+
+[[model.part]]
+shape = { kind = "mesh", points = [
+    [-0.5, 0.0, 0.5],
+    [0.5, 0.0, 0.5],
+    [0.5, 0.05, 0.5],
+    [0.0, 0.4, 0.5],
+    [-0.5, 0.05, 0.5],
+    [0.0, 0.4, 0.0],
+    [0.5, 0.0, -0.5],
+    [0.5, 0.05, -0.5],
+    [0.5, 0.4, 0.0],
+    [-0.5, 0.0, -0.5],
+    [-0.5, 0.05, -0.5],
+    [0.0, 0.4, -0.5],
+    [-0.5, 0.4, 0.0],
+], faces = [
+    { name = "front", polygons = [[0, 1, 2, 3, 4]] },
+    { name = "front-roof-left", polygons = [[4, 3, 5]] },
+    { name = "front-roof-right", polygons = [[2, 5, 3]] },
+    { name = "right", polygons = [[1, 6, 7, 8, 2]] },
+    { name = "right-roof-left", polygons = [[2, 8, 5]] },
+    { name = "right-roof-right", polygons = [[7, 5, 8]] },
+    { name = "back", polygons = [[6, 9, 10, 11, 7]] },
+    { name = "back-roof-left", polygons = [[7, 11, 5]] },
+    { name = "back-roof-right", polygons = [[10, 5, 11]] },
+    { name = "left", polygons = [[9, 0, 4, 12, 10]] },
+    { name = "left-roof-left", polygons = [[10, 12, 5]] },
+    { name = "left-roof-right", polygons = [[4, 5, 12]] },
+] }

@@ -4,16 +4,18 @@ use crate::Result;
 use crate::geometry::Face;
 use crate::image::Image;
 use crate::judge::unseen;
+use crate::mesh::Mesh;
 use crate::model::{Glance, Model};
 use crate::object::{FORMAT, Impure, Show, VERSION};
 use crate::relief::nearest;
 use crate::remap::{Remap, Source, Texture, remap};
 use glam::{Vec2, Vec3, vec2};
+use std::collections::HashMap;
 use std::fmt::Write;
 use std::path::Path;
 
 /// What of a texture is written: left, top, width, height, in texels. All of it, but of a sheet only where something is, and one texel
-/// around for smoothing.
+/// around for smoothing. One that is no rectangle stays whole, as a part of it would have another outline.
 pub fn part(f: &Face, t: &Texture) -> [usize; 4] {
     let there = || (0..t.px.len()).filter(|&i| t.px[i].color[3] > 0).map(|i| (i % t.w, i / t.w));
     let ends = |v: &dyn Fn((usize, usize)) -> usize, most: usize| {
@@ -22,9 +24,15 @@ pub fn part(f: &Face, t: &Texture) -> [usize; 4] {
         Some((from, (last + 2).min(most) - from))
     };
     match (ends(&|p| p.0, t.w), ends(&|p| p.1, t.h)) {
-        (Some((x, w)), Some((y, h))) if f.sheet => [x, y, w, h],
+        (Some((x, w)), Some((y, h))) if f.sheet && is_rectangle(f) => [x, y, w, h],
         _ => [0, 0, t.w, t.h],
     }
+}
+
+fn is_rectangle(f: &Face) -> bool {
+    let near = 1e-4 * f.size.max_element();
+    let ends = [vec2(0.0, 0.0), vec2(f.size.x, 0.0), f.size, vec2(0.0, f.size.y)];
+    f.outline().len() == 4 && ends.iter().all(|e| f.outline().iter().any(|p| p.distance(*e) < near))
 }
 
 /// The corners of what is written of a face, in space and on its picture from 0 to 1.
@@ -34,7 +42,7 @@ fn corners(f: &Face, t: &Texture) -> (Vec<Vec3>, Vec<Vec2>) {
     if [w, h] == whole.to_array() {
         return (f.corners.clone(), f.outline().iter().map(|&p| p / f.size).collect());
     }
-    // A sheet is a rectangle, and so is a part of it.
+    // Only of a rectangle there is a part, which is one as well.
     let uv = [vec2(0.0, 1.0), vec2(1.0, 1.0), vec2(1.0, 0.0), vec2(0.0, 0.0)];
     (uv.iter().map(|&p| f.at((vec2(x, y) + p * vec2(w, h)) / whole * f.size)).collect(), uv.into())
 }
@@ -117,7 +125,7 @@ pub fn resolve(o: &Impure) -> Result<Resolved> {
 
 /// Goes up whenever [`bake`] makes something else of the same file and pictures, be it only one texel. Who keeps what was baked makes it anew
 /// when this is another number than it was then. A test makes sure that it is not forgotten, as far as the samples show a change.
-pub const REVISION: u32 = 1;
+pub const REVISION: u32 = 2;
 
 /// What the file is called in its folder.
 pub const FILE: &str = "impure.toml";
@@ -229,22 +237,18 @@ fn resolved(m: &Model, count: usize, out: &mut Baked) -> Result<Option<String>> 
     if m.tall != 1.0 {
         writeln!(t, "tall = {:?}", m.tall)?;
     }
-    writeln!(t, "\n[[model.part]]\nshape = {{ kind = \"faces\", faces = [")?;
+    let (mut mesh, mut numbers) = (Mesh::default(), HashMap::new());
     for &n in &faces {
         let (f, x) = (&m.faces[n], &r.textures[n]);
-        let piece = f.piece(f.is_flat().then(|| corners(f, x).0));
-        write!(t, "    {{ name = {}, ", quoted(&piece.name))?;
-        if piece.line.is_empty() {
-            write!(t, "corners = {:?}", piece.corners)?;
-        } else {
-            write!(t, "line = {:?}, across = {:?}", piece.line, piece.across)?;
-        }
-        if let Some(up) = piece.up {
-            write!(t, ", up = {up:?}")?;
-        }
-        writeln!(t, "{} }},", if piece.sheet { ", sheet = true" } else { "" })?;
+        let part = f.is_flat().then(|| {
+            let (corners, uv) = corners(f, x);
+            let [_, _, w, h] = part(f, x).map(|v| v as f32);
+            let size = f.size * vec2(w / x.w as f32, h / x.h as f32);
+            (corners, uv.iter().map(|&q| q * size).collect())
+        });
+        mesh.add(f, part, &mut numbers);
     }
-    writeln!(t, "] }}")?;
+    writeln!(t, "\n[[model.part]]\nshape = {}", mesh.text())?;
     for &n in faces.iter().filter(|&&n| own(n) == n) {
         let (name, x) = (&m.faces[n].name, &r.textures[n]);
         let part = part(&m.faces[n], x);

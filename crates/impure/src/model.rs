@@ -459,7 +459,7 @@ pub(crate) fn faces_of(parts: &[Part]) -> Result<Vec<Face>> {
     for p in parts {
         let [right, up, front] = axes(p.turn, p.tilt, p.roll);
         let turn = Quat::from_mat3(&Mat3::from_cols(right, up, front));
-        for (name, form) in p.shape.faces() {
+        for (name, form) in p.shape.faces()? {
             let name = if p.name.is_empty() { name } else { format!("{}.{name}", p.name) };
             if faces.iter().any(|f| f.name == name) {
                 return Err(format!("two faces are called {name}; give the parts names").into());

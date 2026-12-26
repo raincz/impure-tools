@@ -1,0 +1,26 @@
+# A roof with its ridge from front to back, on low walls: 1 x 1, 0.05 high at the eaves and 0.4 at the ridge.
+format = 1
+
+[[model]]
+name = "gable"
+
+[[model.part]]
+shape = { kind = "mesh", points = [
+    [-0.5, 0.0, 0.5],
+    [0.5, 0.0, 0.5],
+    [0.5, 0.05, 0.5],
+    [0.0, 0.4, 0.5],
+    [-0.5, 0.05, 0.5],
+    [0.5, 0.0, -0.5],
+    [-0.5, 0.0, -0.5],
+    [-0.5, 0.05, -0.5],
+    [0.0, 0.4, -0.5],
+    [0.5, 0.05, -0.5],
+], faces = [
+    { name = "front", polygons = [[0, 1, 2, 3, 4]] },
+    { name = "back", polygons = [[5, 6, 7, 8, 9]] },
+    { name = "right", polygons = [[2, 9, 8, 3]] },
+    { name = "left", polygons = [[7, 4, 3, 8]] },
+    { name = "right-side", polygons = [[1, 5, 9, 2]] },
+    { name = "left-side", polygons = [[6, 0, 4, 7]] },
+] }

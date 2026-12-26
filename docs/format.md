@@ -2,7 +2,7 @@
 
 One TOML file says everything about one object, an **impure**: the models it is made of and which of them is seen from where; and of each model its shape, its pictures, how each was projected, and what to do about gaps. The editor, the command line and the library all read the same file. The editor also writes it, and leaves comments and everything it did not change as they were. [samples/cottage.toml](../samples/cottage.toml) is a whole one.
 
-**Its format is number 1**, which every file says at its top. The number goes up only when files as they are would be read wrongly or not at all, and then the older ones are still told apart. What is merely added leaves it. A file of a later format is refused, with the advice to get a newer version. The library has a [version](../CHANGELOG.md) of its own.
+**Its format is number 1**, which every file says at its top. The number goes up only when files as they are would be read wrongly or not at all, and then the older ones are still told apart. What is merely added leaves it. If it ever does go up, older files are still read, or there is a way to bring them over. A file of a later format is refused, with the advice to get a newer version. The library has a [version](../CHANGELOG.md) of its own.
 
 Very often there is one model, and nothing to say about where it is seen from:
 
@@ -60,9 +60,35 @@ A picture is never tied to a face. It lands on what is before it, unless `shows`
 | `sheets` | `size = [w, h]` of each, around the middle of its foot; `depths` = how far back each stands, the nearest first. For [what is uneven](#something-uneven-in-sheets) | `1`, `2` and so on |
 | `faces` | `faces = [{ name, corners = [[x, y, z], ...] }]`, or for a bent one, such as a lid, `{ name, line = [[x, y, z], ...], across = [x, y, z] }`: the points it is bent at, from left to right as seen from outside, and the way down to its other edge. A flat one may have `up = [x, y, z]`, where the upper end of its texture is, if not as usual, and `sheet = true` | as named |
 
+| `mesh` | geometry of the model's own: [below](#geometry-of-its-own) | as named |
+
 Faces are flat, except linings and those with a `line`, which are bent like a sheet of paper. They may have corners that go inwards, but no holes yet. Corners go counter-clockwise as seen from outside. A face is called `part.face`, or only `face` if the part has no name.
 
 **How textures lie**, which a game has to know: upright, as seen from outside. On what lies flat the upper end is the far one (-z), on a ceiling the near one. The library has the place of every corner on the texture, from 0 to 1 when divided by the face's size (`Face::outline`), and the triangles. Both begin at the upper left: texture coordinates are `outline / size`, with the second one going down. For who wants only the rectangle in space, `Face::frame` has its corner and two sides.
+
+### Geometry of its own
+
+    shape = { kind = "mesh", points = [
+        [0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [1, 0, -0.5], [1, 1, -0.5],
+    ], faces = [
+        { name = "front", polygons = [[0, 1, 2, 3]] },
+        { name = "right", polygons = [[1, 4, 5, 2]] },
+    ] }
+
+The other kinds are ways to begin. How they are made may change with the library, and a model that is finished should not change with them. So keep its shape as geometry: *Make it its own* in the editor, or `impure own MODEL`. Nothing looks different, except that what lies just between two pixels may become the other one. The sizes are gone then, and with them all that can be found by `fit` or `vary`, so do that first. What is exported is always written like this.
+
+| | |
+|---|---|
+| `points` | in space. What meets shares its points |
+| `faces` | each has a texture of its own |
+| `name` | as pictures and wishes call it |
+| `polygons` | one or several, each by the numbers of its points, from 0, counter-clockwise as seen from outside |
+| `layout` | for each corner of each polygon its place on the texture: to the right and down, as long as it is in space. May be left out for a single polygon, whose texture then is upright |
+| `sheet` | true for a [sheet](#something-uneven-in-sheets) |
+
+These are the same three things every program for 3D models has: in an OBJ file `v`, `f` and `vt`, with the axes as they are here. They can say more than the library can do. **So far a face is one flat polygon, or a strip of rectangles side by side that is bent one way**, like a lid or the inside of an arch, and its layout does not stretch it. Anything else is refused with a word about why. When more becomes possible, what is written today stays as it is.
+
+**Shapes to copy** are in [samples/shapes](../samples/shapes), each a file of its own: the built-in ones in this form, and whatever is added to them. Copy the `shape` into a part of your model, also in place of one of the built-in kinds: the faces are called the same. The copy is yours, and nothing that happens to the sample changes it. They have the sizes their first line says; for others begin with the kind, set its sizes, and make it your own.
 
 ## `[[model.picture]]`
 
@@ -384,8 +410,13 @@ Tiles of a floor that were drawn one by one have jagged edges, which fit only in
     name = "flame"
 
     [[model.part]]
-    shape = { kind = "faces", faces = [
-        { name = "front", corners = [[-0.2, 0.45, 0.0], [0.2, 0.45, 0.0], [0.2, 1.05, 0.0], [-0.2, 1.05, 0.0]] },
+    shape = { kind = "mesh", points = [
+        [-0.2, 0.45, 0.0],
+        [0.2, 0.45, 0.0],
+        [0.2, 1.05, 0.0],
+        [-0.2, 1.05, 0.0],
+    ], faces = [
+        { name = "front", polygons = [[0, 1, 2, 3]] },
     ] }
 
     [[model.picture]]

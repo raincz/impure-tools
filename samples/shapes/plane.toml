@@ -1,0 +1,16 @@
+# One rectangle, 1 x 1, upright. To lay it on the ground: `tilt = 90`, and `at` 0 high.
+format = 1
+
+[[model]]
+name = "plane"
+
+[[model.part]]
+at = [0, 0.5, 0]
+shape = { kind = "mesh", points = [
+    [-0.5, -0.5, 0.0],
+    [0.5, -0.5, 0.0],
+    [0.5, 0.5, 0.0],
+    [-0.5, 0.5, 0.0],
+], faces = [
+    { name = "front", polygons = [[0, 1, 2, 3]] },
+] }

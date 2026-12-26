@@ -163,7 +163,15 @@ pub fn shape(ui: &mut Ui, s: &mut State) {
     egui::CollapsingHeader::new("Shape").show(ui, |ui| {
         let (mut out, mut place) = (Vec::new(), false);
         let here = path!["part", n];
-        table(ui, &here, part, &["name", "at", "turn", "tilt", "roll"], &mut out);
+        let shape = part.get("shape");
+        let own = shape.and_then(|s| s.get("kind")).and_then(Value::as_str) == Some("mesh");
+        if own {
+            let count = |key: &str| shape.and_then(|s| s.get(key)).and_then(Value::as_array).map_or(0, Vec::len);
+            ui.weak(format!("geometry of its own: {} points, {} faces", count("points"), count("faces")));
+            table(ui, &here, part, &["name", "shape", "at", "turn", "tilt", "roll"], &mut out);
+        } else {
+            table(ui, &here, part, &["name", "at", "turn", "tilt", "roll"], &mut out);
+        }
         // Where it is and how it stands can be said of every shape, also if the file does not say it yet.
         ui.horizontal(|ui| {
             ui.weak("at");
@@ -196,6 +204,12 @@ pub fn shape(ui: &mut Ui, s: &mut State) {
         ui.horizontal(|ui| {
             cuts(ui, s, n);
             ui.menu_button("Add shape", |ui| shapes(ui, s));
+            let what = "Keeps this shape as points and polygons in the model, so that it never changes because of the kind of shape it was made \
+                        from. Nothing looks different, but there are no more sizes to change or to find: do that first";
+            if !own && ui.button("Make it its own").on_hover_text(what).clicked() {
+                s.done();
+                s.edit("own shape", |d| d.own_shape(n).map(|_| ()));
+            }
             if parts.len() > 1 && ui.button("Remove").on_hover_text("This shape, from the model").clicked() {
                 s.done();
                 s.edit("remove shape", |d| d.remove_part(n));

@@ -18,6 +18,7 @@ A file that does not exist yet begins a new model. Try a sample first, `cottage.
 
 Once built, the editor is `impurer` and the command line `impure`. The command line can also draw a model back through its pictures (`redraw`), find a number of the shape that fits best (`vary`) and take what was painted by hand out of an exported texture (`patch`). Pictures are found from where the model is.
 
+- [samples/shapes](samples/shapes): shapes to copy into a model.
 - As a library, `impure` in [crates/impure](crates/impure): `Impure::parse` with a function that gives the pictures, then `export::resolve`. Vectors are those of `impure::glam`.
 - [docs/format.md](docs/format.md): the file that describes a model.
 - [docs/agents.md](docs/agents.md): the same without a window, by commands: for scripts and agents.

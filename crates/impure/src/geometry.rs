@@ -3,6 +3,7 @@
 //! x goes to the right, y up, z towards who looks at the front. Corners go counter-clockwise as one sees the face from outside.
 
 use crate::Result;
+use crate::mesh::Mesh;
 use glam::{Quat, Vec2, Vec3, vec2, vec3};
 use serde::Deserialize;
 
@@ -48,6 +49,8 @@ pub enum Form {
     Sheet(Vec<Vec3>),
     /// The same as one of these, but `up` is where the texture's upper end is.
     Turned { corners: Vec<Vec3>, up: Vec3, sheet: bool },
+    /// The same, with the place of each corner on the texture.
+    Laid { corners: Vec<Vec3>, layout: Vec<Vec2>, sheet: bool },
 }
 
 impl Face {
@@ -57,6 +60,7 @@ impl Face {
             Form::Bent { line, across } => Face::bent(name.clone(), line, across),
             Form::Sheet(corners) => Face::flat(name.clone(), corners, None).map(|f| Face { sheet: true, ..f }),
             Form::Turned { corners, up, sheet } => Face::flat(name.clone(), corners, Some(up)).map(|f| Face { sheet, ..f }),
+            Form::Laid { corners, layout, sheet } => Face::laid(name.clone(), corners, layout).map(|f| Face { sheet, ..f }),
         };
         made.map_err(|e| format!("face {name}: {e}").into())
     }
@@ -96,6 +100,38 @@ impl Face {
         })
     }
 
+    /// The layout says where the texture lies. It must not stretch it, but may turn it in any way.
+    fn laid(name: String, corners: Vec<Vec3>, layout: Vec<Vec2>) -> Result<Face> {
+        let least = layout.iter().copied().fold(Vec2::INFINITY, Vec2::min);
+        let places: Vec<Vec2> = layout.iter().map(|&p| p - least).collect();
+        let size = places.iter().copied().fold(Vec2::ZERO, Vec2::max);
+        // From the three corners that tell it best: how space changes with the place.
+        let n = corners.len();
+        let wide = |i: usize, j: usize| (places[i] - places[0]).perp_dot(places[j] - places[0]);
+        let pairs = (1..n).flat_map(|i| (i + 1..n).map(move |j| (i, j)));
+        let (i, j) = pairs.max_by(|a, b| wide(a.0, a.1).abs().total_cmp(&wide(b.0, b.1).abs())).ok_or("needs three corners or more")?;
+        let (a, b, p, q) = (places[i] - places[0], places[j] - places[0], corners[i] - corners[0], corners[j] - corners[0]);
+        let area = a.perp_dot(b);
+        if area.abs() < 1e-12 {
+            return Err("its layout has no area".into());
+        }
+        let (right, down) = ((p * b.y - q * a.y) / area, (q * a.x - p * b.x) / area);
+        let origin = corners[0] - right * places[0].x - down * places[0].y;
+        let large = size.max_element();
+        let off = corners.iter().zip(&places).map(|(c, p)| c.distance(origin + right * p.x + down * p.y)).fold(0.0, f32::max);
+        if off > 1e-3 * large || (right.length() - 1.0).abs().max((down.length() - 1.0).abs()).max(right.dot(down).abs()) > 1e-3 {
+            return Err("its layout stretches it: places on it are as far apart as in space".into());
+        }
+        // As the corners themselves say which side is the outer one.
+        let usual = Face::flat(name, corners, Some(-down))?;
+        if usual.panels[0].right.dot(right) < 0.0 {
+            return Err("its layout is turned over, as in a mirror".into());
+        }
+        let outline = places;
+        let triangles = triangles(&outline).ok_or("its edge crosses itself")?;
+        Ok(Face { outline, size, triangles, ..usual })
+    }
+
     /// The line goes from left to right as seen from outside.
     fn bent(name: String, line: Vec<Vec3>, across: Vec3) -> Result<Face> {
         let high = across.length();
@@ -120,28 +156,6 @@ impl Face {
             [[a, b, c], [a, c, d]]
         });
         Ok(Face { name, corners, outline, size: vec2(wide, high), sheet: false, triangles: pieces.collect(), panels, mirrored: false })
-    }
-
-    /// As a file says it, with nothing left of how it came about. `corners`: if it is only a part of a flat one.
-    pub fn piece(&self, corners: Option<Vec<Vec3>>) -> Piece {
-        // As fine as one ever sees, and corners that meet become the same.
-        let round = |v: Vec3| v.to_array().map(|v| (f64::from(v) * 1e5).round() as f32 / 1e5 + 0.0);
-        let all = |c: &[Vec3]| c.iter().map(|&c| round(c)).collect::<Vec<_>>();
-        let mut piece =
-            Piece { name: self.name.clone(), corners: Vec::new(), line: Vec::new(), across: [0.0; 3], up: None, sheet: self.sheet };
-        if !self.is_flat() {
-            let (below, above) = self.corners.split_at(self.corners.len() / 2);
-            piece.line = above.iter().rev().map(|&c| round(c)).collect();
-            piece.across = round(below[0] - above[above.len() - 1]);
-            return piece;
-        }
-        piece.corners = all(corners.as_ref().unwrap_or(&self.corners));
-        let up = -self.panels[0].down;
-        let usual = Face::flat(String::new(), piece.corners.iter().map(|&c| c.into()).collect(), None);
-        if usual.is_ok_and(|f| f.panels[0].down.distance(-up) > 1e-4) {
-            piece.up = Some(round(up));
-        }
-        piece
     }
 
     /// The point in space for a place on the texture, measured in space from its upper left corner.
@@ -271,6 +285,14 @@ fn triangles(outline: &[Vec2]) -> Option<Vec<[Vec2; 3]>> {
     Some(out)
 }
 
+impl Shape {
+    /// The same as geometry that no longer knows how it came about.
+    pub fn mesh(&self) -> Result<Mesh> {
+        let faces = self.faces()?.into_iter().map(|(name, form)| Face::new(name, form)).collect::<Result<Vec<_>>>()?;
+        Ok(Mesh::of(&faces))
+    }
+}
+
 /// A side somebody looks at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -309,6 +331,8 @@ pub enum Shape {
     Sheets { size: [f32; 2], depths: Vec<f32> },
     /// Anything else, face by face.
     Faces { faces: Vec<Piece> },
+    /// Geometry of the model's own. What any of the others is kept as, so that it no longer depends on them.
+    Mesh(Mesh),
 }
 
 fn steps() -> usize {
@@ -354,7 +378,7 @@ const AROUND: [&str; 4] = ["front", "right", "back", "left"];
 
 impl Shape {
     /// Its faces with their names.
-    pub fn faces(&self) -> Vec<(String, Form)> {
+    pub fn faces(&self) -> Result<Vec<(String, Form)>> {
         // As seen from the front, turned around the upright axis by quarters.
         let turned = |k: usize, c: Vec<Vec3>| -> Vec<Vec3> {
             c.into_iter().map(|p| Quat::from_rotation_y(k as f32 * 90f32.to_radians()) * p).collect()
@@ -383,7 +407,7 @@ impl Shape {
             c
         };
         let named = |n: &str, c| (n.to_string(), Form::Flat(c));
-        match self {
+        Ok(match self {
             &Shape::Plane { size: [w, h], facing } => {
                 let upright = |k| turned(k, quad(w, -h / 2.0, h / 2.0, 0.0));
                 let (name, c) = match facing {
@@ -470,7 +494,8 @@ impl Shape {
                 depths.iter().enumerate().map(one).collect()
             }
             Shape::Faces { faces } => faces.iter().map(|f| (f.name.clone(), f.form())).collect(),
-        }
+            Shape::Mesh(mesh) => return mesh.forms(),
+        })
     }
 }
 
@@ -479,7 +504,7 @@ mod tests {
     use super::*;
 
     fn faces(s: Shape) -> Vec<Face> {
-        s.faces().into_iter().map(|(n, c)| Face::new(n, c).unwrap()).collect()
+        s.faces().unwrap().into_iter().map(|(n, c)| Face::new(n, c).unwrap()).collect()
     }
 
     #[test]

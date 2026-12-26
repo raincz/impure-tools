@@ -131,6 +131,8 @@ One readable file per thing, and the only truth: a text editor changes it and th
 
 First, with sizes to set: a plane, a block, a slanted block, a prism (gable), an outline pulled into depth, and several of these put together, such as an arch. Later: meshes from other programs. This is not to become a modelling program.
 
+**A model carries its own geometry.** The shapes above are ways to begin, not something to rely on: if one were made in another way, every model that names it would have to be looked at again. So a finished model has its points and polygons written in it (`mesh`, built), and shapes may change freely. That it is there twice does no harm. The form of it is that of all 3D programs, and says more than can have a texture so far; what is still missing (holes, surfaces that are bent in two ways) comes when something needs it, without a change to any file.
+
 ## Editor
 
 One main view: the model as it is, on its right the textures of its faces, unfolded, with what each picture gives; on its left the pictures, each with its filters. The chosen picture can float beside the model.

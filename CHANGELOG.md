@@ -22,6 +22,8 @@ The version is that of all three crates together. Before 1.0 the second number g
 - *From behind too* in the editor, and `impure sides` on the command line: a picture once more from the other side, or from all four, around the middle of the model. In the library `Document::all_sides` needs to know how many and the faces.
 - `impure look ... tiles` shows a face as a tile, and how well its edges meet.
 - `Impure::parse` and `load` return a `Trouble`, with a `kind`, whose text is one line. `export::REVISION` says when something would be baked differently.
+- A sheet that is no rectangle keeps its outline when it is baked.
+- `mesh`, a shape: geometry of the model's own, as points, polygons and their places on the texture. `impure own` and *Make it its own* in the editor write any other shape like that, so that a model no longer depends on it. What is exported is written like that too; older exports are read as before. In the library `Shape::faces` can fail, `Shape::mesh` and `Document::own_shape` are new. The shapes there are can be copied from `samples/shapes`.
 - `minus`, a filter: what is in one picture and not in another. `hides`, at a picture: sheets that cover what is behind them there. Both are for bars and gates.
 - `open`, at a face: what is empty in its main picture stays so. In the library `Source` has a new value for that, `Empty`, and `Picture`, `PictureSpec`, `FaceSpec` and `Wish` have new fields.
 - `show` and `judge` say why a picture has nothing for a face it is meant for, such as that it sees it from behind.
