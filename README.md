@@ -1,12 +1,12 @@
 # impure-tools
 
-Old games drew their worlds as pictures in a fixed perspective: walls seen aslant, floors as trapezoids, a roof from two distances. Put on a real 3D shape as they are, such pictures warp, blur or show their perspective twice.
+A toolkit and library for reprojecting textures and assembling them into composite objects: *impures* (imposter textures). Its purpose is the declarative construction of complex 3D geometry from the flat textures of vintage games, which used drawn perspective and isometric projection in place of native 3D, and whose textures are therefore difficult to bring into a 3D world. It supports many kinds of assemblies: stitching images together, projecting them onto 3D shapes, and slicing them into proper faces that game remakes can use for a more natural look.
 
-This project turns them into what a renderer needs. You give a **shape** and **pictures** of it, each with the perspective it was drawn in. You get the **textures** of the shape's faces, or an **impure**.
+An impure combines flat input textures into a set of surfaces assembled around a 3D model. Which of them are shown can change with the viewing angle. For things without a clear shape, such as woods, foliage or ragged rock, it can also be a stack of flat layers, which gives depth to what used to be a single flat picture.
 
-*Impure*, for imposter-texture: something that counts as one surface but is shown by different pictures depending on where one stands, or by several flat pictures one behind the other. For things that have no clear shape, such as woods or ragged rock.
+It is game-agnostic. The library is written in Rust, and the tooling supports modelling both in a UI and on the command line, including agentic workflows. The source of an impure is a file in a [documented format](docs/format.md). It is fully declarative: it describes the geometry, the pictures, and the transformations needed to produce the output faces. The result is exported as plain images together with the geometry to place them on, usable by any software. The UI creates, edits and previews these files; exporting is done on the command line or by the library.
 
-It knows no game. Any game's converter can use it, for faux 3D as well as for isometric art.
+**Disclaimer**: built with heavy use of AI.
 
 ## Using it
 
@@ -29,7 +29,7 @@ Once built, the editor is `impurer` and the command line `impure`. The command l
 ## As a library
 
     [dependencies]
-    impure = { git = "URL OF THIS REPOSITORY", tag = "v0.1.0" }
+    impure = { git = "https://github.com/raincz/impure-tools", tag = "v0.1.0" }
 
 A game's converter gives it a model and a function that finds pictures by the names in it, and gets back faces with finished textures:
 
