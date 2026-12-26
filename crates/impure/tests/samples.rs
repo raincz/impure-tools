@@ -188,8 +188,7 @@ fn the_cottage_comes_out_whole_and_its_ridge_is_found() {
     }
     let at = |ridge: f32| {
         let mut s = spec.clone();
-        let impure::geometry::Shape::CrossGable { ridge: r, .. } = &mut s.parts[1].shape else { panic!("the roof") };
-        *r = ridge;
+        s.parts[1].stretch.push(impure::geometry::Stretch { along: [0.0, 1.0, 0.0], by: ridge / 0.4, from: [0.0; 3] });
         misfit(&Model::new(s, load).unwrap())
     };
     let fits: Vec<f32> = [0.3, 0.35, 0.4, 0.45, 0.5].into_iter().map(at).collect();
@@ -285,7 +284,7 @@ fn what_is_baked_looks_the_same_and_baking_it_again_changes_nothing() {
 }
 
 /// What the samples are baked to, with the number of the revision that did so.
-const BAKED: (u32, u64) = (3, 0xa936_774b_0f38_2e57);
+const BAKED: (u32, u64) = (3, 0xbf3f_d855_6632_1d52);
 
 #[test]
 fn whoever_changes_what_is_baked_says_so() {

@@ -61,9 +61,10 @@ pub struct Adding {
 }
 
 #[derive(Default)]
-struct Folder {
-    folders: Vec<PathBuf>,
-    pictures: Vec<PathBuf>,
+pub struct Folder {
+    pub folders: Vec<PathBuf>,
+    /// Those of the kind one looks for.
+    pub files: Vec<PathBuf>,
 }
 
 impl Adding {
@@ -88,7 +89,8 @@ impl Adding {
     }
 }
 
-fn look(dir: &Path) -> Folder {
+/// `kind`: what the names of the files end in.
+pub fn look(dir: &Path, kind: &str) -> Folder {
     let mut out = Folder::default();
     let Ok(all) = std::fs::read_dir(dir) else { return out };
     for e in all.flatten().filter(|e| !e.file_name().to_string_lossy().starts_with('.')) {
@@ -96,17 +98,17 @@ fn look(dir: &Path) -> Folder {
         // Through anchors as well.
         if path.is_dir() {
             out.folders.push(path);
-        } else if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("png")) {
-            out.pictures.push(path);
+        } else if path.extension().is_some_and(|x| x.eq_ignore_ascii_case(kind)) {
+            out.files.push(path);
         }
     }
     out.folders.sort();
-    out.pictures.sort();
+    out.files.sort();
     out
 }
 
 /// The whole path of what may be given from here.
-fn whole(p: &Path) -> PathBuf {
+pub fn whole(p: &Path) -> PathBuf {
     let p = if p.as_os_str().is_empty() { Path::new(".") } else { p };
     p.canonicalize().unwrap_or_else(|_| p.into())
 }
@@ -136,6 +138,8 @@ pub fn content(i: &Image) -> [usize; 4] {
 pub fn show(ctx: &egui::Context, s: &mut State) {
     // Dropped on the window: chosen already.
     let mut dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| whole(f.path())).collect());
+    // Those are shapes.
+    dropped.retain(|f| f.extension().is_none_or(|x| !x.eq_ignore_ascii_case("toml")));
     // Nobody said in which order; so that 2 comes before 10.
     dropped.sort_by_key(|f| (f.as_os_str().len(), f.clone()));
     if let Some(dir) = dropped.first().and_then(|f| f.parent()).filter(|_| s.loaded.is_some()) {
@@ -153,7 +157,7 @@ pub fn show(ctx: &egui::Context, s: &mut State) {
     if chosen.is_none() && a.are == As::More {
         a.are = As::Frames;
     }
-    let there = a.there.take().unwrap_or_else(|| look(&a.dir));
+    let there = a.there.take().unwrap_or_else(|| look(&a.dir, "png"));
     let (mut open, mut add, mut go) = (true, false, None);
     egui::Window::new("Add pictures")
         .open(&mut open)
@@ -233,11 +237,11 @@ pub fn show(ctx: &egui::Context, s: &mut State) {
                         }
                     }
                 });
-                if there.pictures.is_empty() {
+                if there.files.is_empty() {
                     ui.weak("No PNG file in this folder.");
                 }
                 ui.horizontal_wrapped(|ui| {
-                    for f in there.pictures.iter().filter(fits) {
+                    for f in there.files.iter().filter(fits) {
                         if thumb(ui, f, &mut a.small, a.chosen.contains(f), 92.0) {
                             // Again: not this one after all.
                             match a.chosen.iter().position(|c| c == f) {
@@ -440,9 +444,9 @@ mod tests {
         s.edit("shape", |d| d.add_part("name = \"block\"\nshape = { kind = \"block\", size = [1.0, 1.0, 1.0] }\n").map(|_| ()));
         s.reset_view();
         assert!(s.loaded.is_some() && s.error.is_none());
-        let art = look(&s.art());
-        assert!(art.pictures.is_empty() && art.folders == [dir.join("art/more")]);
-        let found = look(&art.folders[0]).pictures;
+        let art = look(&s.art(), "png");
+        assert!(art.files.is_empty() && art.folders == [dir.join("art/more")]);
+        let found = look(&art.folders[0], "png").files;
         assert_eq!(found, [dir.join("art/more/thing.png")]);
         let found = [from_there(&s.art(), &found[0])];
         assert_eq!(found, [PathBuf::from("more/thing.png")]);

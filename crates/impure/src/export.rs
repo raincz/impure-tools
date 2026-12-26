@@ -6,7 +6,7 @@ use crate::image::Image;
 use crate::judge::unseen;
 use crate::mesh::Mesh;
 use crate::model::{Glance, Model};
-use crate::object::{FORMAT, Impure, Show, VERSION};
+use crate::object::{FORMAT, Impure, Kind, Show, Trouble, VERSION};
 use crate::relief::nearest;
 use crate::remap::{Remap, Source, Texture, remap};
 use glam::{Vec2, Vec3, vec2};
@@ -76,11 +76,13 @@ pub struct Baked {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Note {
     pub model: String,
+    /// Or the part, if it is about its shape.
     pub face: String,
     pub what: Remark,
 }
 
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum Remark {
     /// Nothing is on it, so it was left out.
     LeftOut,
@@ -94,6 +96,20 @@ pub enum Remark {
     Unseen(String, Glance),
     /// A patch that does not fit any more, in words.
     Patch(String),
+    /// The shape of this part is of a kind that is built in, and those will go: `impure own` keeps it as geometry of the model's own.
+    BuiltIn(&'static str),
+}
+
+impl Remark {
+    /// Whether one could look through it where a surface was meant, be it all of a face or a part of it.
+    pub fn is_hole(&self) -> bool {
+        matches!(self, Remark::LeftOut | Remark::Open(_))
+    }
+
+    /// Whether it is less than one would see: a texel or two at an edge.
+    pub fn is_little(&self) -> bool {
+        matches!(self, Remark::Open(part) | Remark::Filled(part) if *part < 0.001)
+    }
 }
 
 impl std::fmt::Display for Note {
@@ -106,6 +122,13 @@ impl std::fmt::Display for Note {
             Remark::Filled(part) => write!(f, "{:.1} % of {face} is filled from what is beside it", part * 100.0),
             Remark::Unseen(picture, why) => write!(f, "{picture} is meant for {face}, but {why}"),
             Remark::Patch(text) => write!(f, "{text}"),
+            Remark::BuiltIn(kind) => {
+                let part = if face.is_empty() { "a part" } else { face };
+                write!(
+                    f,
+                    "the shape of {part} is a built-in {kind}, and these will go. `impure own` keeps it as geometry of the model's own"
+                )
+            }
         }
     }
 }
@@ -118,9 +141,10 @@ pub struct Resolved {
 }
 
 /// For a game that keeps it its own way: the same as what is written by [`bake`], and read again.
-pub fn resolve(o: &Impure) -> Result<Resolved> {
-    let baked = bake(o)?;
-    Ok(Resolved { impure: baked.load()?, notes: baked.notes })
+pub fn resolve(o: &Impure) -> std::result::Result<Resolved, Trouble> {
+    let trouble = |e| Trouble::new(Kind::Model, Path::new(&o.name), "", e);
+    let baked = bake(o).map_err(trouble)?;
+    Ok(Resolved { impure: baked.load().map_err(trouble)?, notes: baked.notes })
 }
 
 /// Goes up whenever [`bake`] makes something else of the same file and pictures, be it only one texel. Who keeps what was baked makes it anew
@@ -170,7 +194,10 @@ pub fn bake(o: &Impure) -> Result<Baked> {
         return Err("no picture is on anything that is shown, so nothing would be left".into());
     }
     let t = &mut out.text;
-    writeln!(t, "# Made by impure {VERSION}, and not to be changed by hand: it is made anew from what it was made of.")?;
+    writeln!(
+        t,
+        "# Made by impure {VERSION}, revision {REVISION}, and not to be changed by hand: it is made anew from what it was made of."
+    )?;
     writeln!(t, "format = {FORMAT}\nname = {}\nresolved = true", quoted(&o.name))?;
     for a in &o.animations {
         // Numbers as in any file, from 1.
@@ -225,11 +252,12 @@ fn resolved(m: &Model, count: usize, out: &mut Baked) -> Result<Option<String>> 
     for &n in faces.iter().filter(|&&n| !m.resolved && r.textures[n].same.is_none()) {
         let share = |is: Source| r.textures[n].share(|t| t.source == is);
         for (part, what) in [(share(Source::Open), Remark::Open as fn(f32) -> Remark), (share(Source::Filled), Remark::Filled)] {
-            if part >= 0.001 && !(m.faces[n].sheet && what(part) == Remark::Open(part)) {
+            if part > 0.0 && !(m.faces[n].sheet && what(part) == Remark::Open(part)) {
                 note(n, what(part));
             }
         }
     }
+    out.notes.extend(m.built_in.iter().map(|(p, kind)| Note { model: m.name.clone(), face: p.clone(), what: Remark::BuiltIn(kind) }));
     if faces.is_empty() {
         return Ok(None);
     }

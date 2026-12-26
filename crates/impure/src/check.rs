@@ -96,6 +96,10 @@ pub struct Sum {
 impl Sum {
     /// One number to make as small as possible: pixels that do not fit, in parts of all there are.
     pub fn misfit(&self) -> f32 {
+        // Nothing of the shape is in the picture. That is no fit, though nothing speaks against it.
+        if self.compared + self.bare + self.extra == 0 {
+            return 1.0;
+        }
         let known = self.compared + self.missing + self.extra;
         (self.apart * self.compared as f32 + (self.missing + self.extra) as f32) / known.max(1) as f32
     }
@@ -109,5 +113,10 @@ pub(crate) fn apart(a: Rgba, b: Rgba) -> f32 {
 pub fn misfit(m: &Model) -> f32 {
     let on: Vec<usize> = (0..m.pictures.len()).filter(|&p| m.pictures[p].tells()).collect();
     let s = Sight::new(m);
-    each(&on, |_, &p| Check::by_the_others(m, &s, p).sum().misfit()).iter().sum::<f32>() / on.len().max(1) as f32
+    let one = |p: usize| {
+        let sum = Check::by_the_others(m, &s, p).sum();
+        // The outline of a scene says nothing, so without anything to compare nothing speaks for the shape.
+        if m.pictures[p].scene && sum.compared == 0 { 1.0 } else { sum.misfit() }
+    };
+    each(&on, |_, &p| one(p)).iter().sum::<f32>() / on.len().max(1) as f32
 }

@@ -8,17 +8,67 @@ name = "cottage"
 
 [[model.part]]
 name = "wall"
-shape = { kind = "block", size = [1, 0.7, 1] }
+shape = { kind = "mesh", points = [
+    [-0.5, 0.0, 0.5],
+    [0.5, 0.0, 0.5],
+    [0.5, 0.7, 0.5],
+    [-0.5, 0.7, 0.5],
+    [0.5, 0.0, -0.5],
+    [0.5, 0.7, -0.5],
+    [-0.5, 0.0, -0.5],
+    [-0.5, 0.7, -0.5],
+], faces = [
+    { name = "front", polygons = [[0, 1, 2, 3]] },
+    { name = "right", polygons = [[1, 4, 5, 2]] },
+    { name = "back", polygons = [[4, 6, 7, 5]] },
+    { name = "left", polygons = [[6, 0, 3, 7]] },
+    { name = "top", polygons = [[3, 2, 5, 7]] },
+    { name = "bottom", polygons = [[6, 4, 1, 0]] },
+] }
 
 [[model.part]]
 name = "roof"
 at = [0, 0.7, 0]
-shape = { kind = "cross-gable", size = 1, eaves = 0.05, ridge = 0.4 }
+shape = { kind = "mesh", points = [
+    [-0.5, 0.0, 0.5],
+    [0.5, 0.0, 0.5],
+    [0.5, 0.05, 0.5],
+    [0.0, 0.4, 0.5],
+    [-0.5, 0.05, 0.5],
+    [0.0, 0.4, 0.0],
+    [0.5, 0.0, -0.5],
+    [0.5, 0.05, -0.5],
+    [0.5, 0.4, 0.0],
+    [-0.5, 0.0, -0.5],
+    [-0.5, 0.05, -0.5],
+    [0.0, 0.4, -0.5],
+    [-0.5, 0.4, 0.0],
+], faces = [
+    { name = "front", polygons = [[0, 1, 2, 3, 4]] },
+    { name = "front-roof-left", polygons = [[4, 3, 5]] },
+    { name = "front-roof-right", polygons = [[2, 5, 3]] },
+    { name = "right", polygons = [[1, 6, 7, 8, 2]] },
+    { name = "right-roof-left", polygons = [[2, 8, 5]] },
+    { name = "right-roof-right", polygons = [[7, 5, 8]] },
+    { name = "back", polygons = [[6, 9, 10, 11, 7]] },
+    { name = "back-roof-left", polygons = [[7, 11, 5]] },
+    { name = "back-roof-right", polygons = [[10, 5, 11]] },
+    { name = "left", polygons = [[9, 0, 4, 12, 10]] },
+    { name = "left-roof-left", polygons = [[10, 12, 5]] },
+    { name = "left-roof-right", polygons = [[4, 5, 12]] },
+] }
 
 [[model.part]]
 name = "yard"
 at = [0, 0, 1]
-shape = { kind = "plane", size = [1, 1], facing = "up" }
+shape = { kind = "mesh", points = [
+    [-0.5, 0.0, 0.5],
+    [0.5, 0.0, 0.5],
+    [0.5, 0.0, -0.5],
+    [-0.5, 0.0, -0.5],
+], faces = [
+    { name = "top", polygons = [[0, 1, 2, 3]] },
+] }
 
 # Close by. The upper edge of the window cuts off the roof.
 [[model.picture]]

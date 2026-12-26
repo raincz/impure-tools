@@ -3,7 +3,7 @@
 use crate::knobs;
 use crate::paint::{self, color_of};
 use crate::state::{Colors, Drag, Side, State};
-use crate::{adding, floating, playing, wiring};
+use crate::{adding, floating, importing, playing, wiring};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
 use impure::align::drag;
 use impure::glam::{Vec2, Vec3Swizzles};
@@ -57,6 +57,7 @@ pub fn show(ui: &mut Ui, s: &mut State) {
         }
     });
     adding::show(ui.ctx(), s);
+    importing::show(ui.ctx(), s);
     if s.pointed != s.pointing {
         ui.ctx().request_repaint();
     }
@@ -135,9 +136,9 @@ fn begin(ui: &mut Ui, s: &mut State) {
             return;
         }
         ui.heading("A new model");
-        ui.label("What shape does it have? Its sizes can be changed at any time, and more shapes added.");
+        ui.label("What shape does it have? Take one from a file, such as those in samples/shapes. More can be added at any time.");
         ui.add_space(8.0);
-        ui.allocate_ui(vec2(520.0, 30.0), |ui| ui.horizontal(|ui| knobs::shapes(ui, s)));
+        ui.allocate_ui(vec2(640.0, 30.0), |ui| ui.horizontal(|ui| knobs::shapes(ui, s)));
     });
 }
 

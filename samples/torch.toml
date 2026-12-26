@@ -41,7 +41,23 @@ around = [225, 315]
 name = "post"
 
 [[model.part]]
-shape = { kind = "block", size = [0.1, 0.6, 0.1] }
+shape = { kind = "mesh", points = [
+    [-0.05, 0.0, 0.05],
+    [0.05, 0.0, 0.05],
+    [0.05, 0.6, 0.05],
+    [-0.05, 0.6, 0.05],
+    [0.05, 0.0, -0.05],
+    [0.05, 0.6, -0.05],
+    [-0.05, 0.0, -0.05],
+    [-0.05, 0.6, -0.05],
+], faces = [
+    { name = "front", polygons = [[0, 1, 2, 3]] },
+    { name = "right", polygons = [[1, 4, 5, 2]] },
+    { name = "back", polygons = [[4, 6, 7, 5]] },
+    { name = "left", polygons = [[6, 0, 3, 7]] },
+    { name = "top", polygons = [[3, 2, 5, 7]] },
+    { name = "bottom", polygons = [[6, 4, 1, 0]] },
+] }
 
 [[model.picture]]
 name = "wood"
@@ -53,7 +69,14 @@ name = "flame"
 
 [[model.part]]
 at = [0, 0.75, 0]
-shape = { kind = "plane", size = [0.4, 0.6], facing = "front" }
+shape = { kind = "mesh", points = [
+    [-0.2, -0.3, 0.0],
+    [0.2, -0.3, 0.0],
+    [0.2, 0.3, 0.0],
+    [-0.2, 0.3, 0.0],
+], faces = [
+    { name = "front", polygons = [[0, 1, 2, 3]] },
+] }
 
 [[model.picture]]
 name = "flame"

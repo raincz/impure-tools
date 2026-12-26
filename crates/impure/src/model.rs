@@ -588,6 +588,8 @@ pub struct Model {
     pub tall: f32,
     pub pick: Pick,
     pub straighten: Option<Straighten>,
+    /// Parts whose shape is a [built-in one](Shape::built_in): the name of the part, and the kind.
+    pub built_in: Vec<(String, &'static str)>,
     pub faces: Vec<Face>,
     /// One for each face.
     pub wishes: Vec<Wish>,
@@ -647,6 +649,7 @@ impl Model {
             finished(&spec)?;
         }
         let faces = faces_of(&spec.parts)?;
+        let built_in = spec.parts.iter().filter_map(|p| Some((p.name.clone(), p.shape.built_in()?))).collect();
         let mut pictures: Vec<Picture> = Vec::new();
         let (mut names, mut folds) = (Vec::new(), Vec::new());
         for (n, p) in spec.pictures.into_iter().enumerate() {
@@ -761,6 +764,7 @@ impl Model {
             tall: spec.tall,
             pick: spec.pick,
             straighten: spec.straighten,
+            built_in,
             faces,
             wishes,
             pictures,

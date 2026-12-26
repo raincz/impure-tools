@@ -116,8 +116,13 @@ fn apply(s: &mut State, changes: Vec<Change>) {
     }
 }
 
-/// A button for each kind of shape, to add one.
+/// To take a shape from a file, or one of the built-in kinds as long as there are any.
 pub fn shapes(ui: &mut Ui, s: &mut State) {
+    if ui.button("From a file...").on_hover_text("Copies the shape of another model into this one: a sample, or any other").clicked() {
+        s.importing = Some(crate::importing::Importing::new(s));
+        ui.close();
+    }
+    ui.weak("built in, these will go:");
     for (name, what, shape) in [
         ("Block", "A box", "{ kind = \"block\", size = [1.0, 1.0, 1.0] }"),
         ("Plane", "One rectangle: a wall, or lying a floor", "{ kind = \"plane\", size = [1.0, 1.0], facing = \"front\" }"),
@@ -215,6 +220,11 @@ pub fn shape(ui: &mut Ui, s: &mut State) {
             table(ui, &here, part, &["name", "shape", "stretch", "at", "turn", "tilt", "roll"], &mut out);
         } else {
             table(ui, &here, part, &["name", "stretch", "at", "turn", "tilt", "roll"], &mut out);
+        }
+        let built_in = s.loaded.as_ref().and_then(|l| l.model.built_in.iter().find(|b| part.get("name").and_then(Value::as_str).unwrap_or("") == b.0));
+        if let Some((_, kind)) = built_in {
+            let what = "The library will not always have it. Make it its own when its sizes are right, and nothing can happen to it";
+            ui.colored_label(LINE, format!("a built-in {kind}: these will go")).on_hover_text(what);
         }
         let mut list = stretches(ui, &here, part, &mut out);
         // Where it is and how it stands can be said of every shape, also if the file does not say it yet.

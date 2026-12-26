@@ -11,6 +11,7 @@ For a program, or an agent that can look at pictures, that is to find how pictur
     impure where MODEL PICTURE X Y                      # a pixel: on which face, and where
     impure where MODEL PICTURE FACE U V                 # a place on a face: from which pixel
     impure duplicate MODEL PICTURE --mirrored           # for the other half of what is even
+    impure look MODEL OUT.png --straighten size=2,mix   # as if the model said so, to compare
     impure unfold MODEL FACE OUT.png                    # do lines go on across the edges?
     impure sides MODEL PICTURE 2                        # from behind as well, for what looks the same there; 4: from all sides
     impure look MODEL OUT.png tiles FACE 3x3 rows       # do the edges of a tile meet, with every other row mirrored?
@@ -29,7 +30,7 @@ A file with several models is worked on one by one: `FILE.toml:NAME` wherever MO
 5. **Look at the faces and at the model.** What should be straight, even or in the middle, and is not, needs another anchor there. Hold what is right already with anchors on places that are right.
 6. **A face no picture sees well** is smeared from those that see it aslant; `judge` calls it thin. If you know that the thing is even, finish the picture of the opposite face first, and then `duplicate` it with `--mirrored`: anchors, filters and projection come along. If you do not know it, say so instead.
 7. Again from 3, until `judge` and the eye find nothing more.
-8. When its sizes are found, `impure own MODEL` keeps the shape as geometry of the model's own, so that nothing depends on the kind of shape it was made from.
+8. When its sizes are found, or if it has a built-in shape from earlier, `impure own MODEL` keeps the shape as geometry of the model's own, so that nothing depends on the kind of shape it was made from.
 
 If a true projection was found, the anchors and their filter can be taken out again, and nothing should change.
 

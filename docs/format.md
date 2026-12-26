@@ -21,7 +21,7 @@ Very often there is one model, and nothing to say about where it is seen from:
 
 Each `[[model.part]]`, `[[model.picture]]` and so on belongs to the `[[model]]` above it. With several models `[[show]]` says [which is seen from where](#several-models-in-one).
 
-A new model: give the editor the name of a file that does not exist yet, and choose a shape. *Add picture* takes one or several from any folder, beginning where the model is, or drop files on the window; it then floats beside the model, before the side you look at, and is drawn from there onto all it meets. More shapes are under *Shape*. A picture is taken out again with the x beside it, and its file stays. Nothing is written before it is saved.
+A new model: give the editor the name of a file that does not exist yet, and choose a shape. *From a file* copies that of any other model into this one, such as [one to copy](#geometry-of-its-own); a TOML file dropped on the window does the same. *Add picture* takes one or several from any folder, beginning where the model is, or drop files on the window; it then floats beside the model, before the side you look at, and is drawn from there onto all it meets. More shapes are under *Shape*. A picture is taken out again with the x beside it, and its file stays. Nothing is written before it is saved.
 
 **Changing a filter.** Click it in the list. Its picture is then shown large beside the model, all other filters as they are, with what this one has to pull at. *Back* or Esc leads to the whole model again.
 
@@ -60,9 +60,10 @@ What was drawn squashed or aslant lies on its face as slivers and diamonds, each
 | `mix` | false: each takes one of the colours it covers, the one there is most of, or a thin line that would be gone otherwise. No colour is made up. true: their mean, which is smoother |
 | `off` | as if it were not said |
 
-- **It costs pixels.** Every pixel, and all of one form, cannot both be had: with `size = 1` a quarter to a third of what was drawn aslant is gone, as `lost` in `show` says.
-- **With `size = 2`** nearly nothing is, but there is room again to draw a slanted pixel as steps, and unmixed one sees that. So it suits `mix`; for straight pixels without mixing stay near 1. `{ size = 1.5, fine = 4, mix = true }` is a good one to begin with.
+- **It costs pixels.** Every pixel, and all of one form, cannot both be had: with `size = 1` a quarter to 40 % of what was drawn aslant is gone, on floors up to half, as `lost` in `show` says. That counts what was looked at before anything is mixed.
+- **With `size = 2`** nearly nothing is, but there is room again to draw a slanted pixel as steps, and unmixed one sees that. So it suits `mix`; for straight pixels without mixing stay near 1. Which is best depends on the art, and is for the game to find: `impure look MODEL OUT.png --straighten size=2,mix` shows it without a change to the file.
 - **The size is that of the art**, by itself for each face. `density` sets another one, which `size` multiplies as well.
+- **It is about the face**, and not about how one sees it in the end. A texel is `tall` times as high as wide on every face, also on one that lies. Art that is fine across and coarse in depth stays so, and may look like streaks from aside. How a renderer samples it is its own business.
 - **What is straight already** is left alone, such as a wall seen from the front.
 - **Before it** comes all that is about pictures; `fill` and patches come after it, on the texels one sees. So a patch that was painted without it does not fit any more. What moves is never mixed.
 
@@ -108,7 +109,7 @@ Faces are flat, except linings and those with a `line`, which are bent like a sh
         { name = "right", polygons = [[1, 4, 5, 2]] },
     ] }
 
-The other kinds are ways to begin. How they are made may change with the library, and a model that is finished should not change with them. So keep its shape as geometry: *Make it its own* in the editor, or `impure own MODEL`. Nothing looks different, except that what lies just between two pixels may become the other one. The sizes are gone then, and with them all that can be found by `fit` or `vary`, so do that first. What is exported is always written like this.
+**The built-in kinds, from `plane` to `sheets`, will go.** A model has to have its own geometry, so that nothing that happens to the library can change it. Whatever still uses one is told so, by the commands, the editor and the notes of an export. So keep its shape as geometry: *Make it its own* in the editor, or `impure own MODEL`. That does all models of a file. Nothing looks different, except that what lies just between two pixels may become the other one. The sizes are gone then, and with them all that can be found by `fit` or `vary`, so do that first. What is exported is always written like this.
 
 | | |
 |---|---|
@@ -121,7 +122,7 @@ The other kinds are ways to begin. How they are made may change with the library
 
 These are the same three things every program for 3D models has: in an OBJ file `v`, `f` and `vt`, with the axes as they are here. They can say more than the library can do. **So far a face is one flat polygon, or a strip of rectangles side by side that is bent one way**, like a lid or the inside of an arch, and its layout does not stretch it. Anything else is refused with a word about why. When more becomes possible, what is written today stays as it is.
 
-**Shapes to copy** are in [samples/shapes](../samples/shapes), each a file of its own: the built-in ones in this form, and whatever is added to them. Copy the `shape` into a part of your model, also in place of one of the built-in kinds: the faces are called the same. The copy is yours, and nothing that happens to the sample changes it. They have the sizes their first line says; for others [stretch](#stretching-a-shape) them, or begin with the kind, set its sizes, and make it your own.
+**Shapes to copy** are in [samples/shapes](../samples/shapes), each a file of its own: the built-in ones in this form, and whatever is added to them. Copy the `shape` into a part of your model, by hand or in the editor with *Add shape*, *From a file*; also in place of one of the built-in kinds: the faces are called the same, but for a plane, whose one face is `front` there however it lies (`tilt = 90` for a floor, `-90` for a ceiling). For a model that has a built-in shape already `impure own` is easier: names, sizes and place stay. The copy is yours, and nothing that happens to the sample changes it. They have the sizes their first line says; for others [stretch](#stretching-a-shape) them, or begin with the kind, set its sizes, and make it your own.
 
 ## `[[model.picture]]`
 
@@ -472,7 +473,7 @@ Each texture is as fine as it takes to keep the pixels it is made of, see `densi
 
 In the library `export::bake` does this in memory, so that neither what goes in nor what comes out has to be a file: `Impure::parse` asks a function of yours for each picture, and `Baked` has the text and the pictures, to `save` them or to keep them your own way. `Impure::load` reads the finished thing from its folder, `remap` gives the textures, and `Impure::scene` all faces in their places, or `scene_with` in others.
 
-`export::resolve` is for a game that keeps the result in its own way: the finished impure at once, with nothing written. `Model::picture_of` is the texture of a face, and `Note` says as data what is said above. `object::much` tells how much of something is there from an angle, for engines that do it themselves.
+`export::resolve` is for a game that keeps the result in its own way: the finished impure at once, with nothing written. `Model::picture_of` is the texture of a face, and `Note` says as data what is said above, `Remark::is_hole` whether one could look through it. `object::much` tells how much of something is there from an angle, for engines that do it themselves.
 
 The function that gives the pictures gets each path exactly as it is written in the model, also of patches and of what filters compare with. It may be anything a game can find a picture by.
 

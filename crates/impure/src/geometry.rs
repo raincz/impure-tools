@@ -328,6 +328,19 @@ impl Stretch {
 }
 
 impl Shape {
+    /// What it is called in a file if it is one of the kinds the library makes up itself. These will go: a model has to have its own geometry.
+    pub fn built_in(&self) -> Option<&'static str> {
+        match self {
+            Shape::Plane { .. } => Some("plane"),
+            Shape::Block { .. } => Some("block"),
+            Shape::Gable { .. } => Some("gable"),
+            Shape::CrossGable { .. } => Some("cross-gable"),
+            Shape::Arch { .. } => Some("arch"),
+            Shape::Sheets { .. } => Some("sheets"),
+            Shape::Faces { .. } | Shape::Mesh(_) => None,
+        }
+    }
+
     /// Its faces, stretched by one after the other.
     pub fn stretched(&self, by: &[Stretch]) -> Result<Vec<(String, Form)>> {
         let one = |(name, form): (String, Form)| {

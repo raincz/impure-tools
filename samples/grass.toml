@@ -34,7 +34,14 @@ fade = 20
 name = "ground"
 
 [[model.part]]
-shape = { kind = "plane", size = [1, 1], facing = "up" }
+shape = { kind = "mesh", points = [
+    [-0.5, 0.0, 0.5],
+    [0.5, 0.0, 0.5],
+    [0.5, 0.0, -0.5],
+    [-0.5, 0.0, -0.5],
+], faces = [
+    { name = "top", polygons = [[0, 1, 2, 3]] },
+] }
 
 [[model.picture]]
 name = "earth"
@@ -46,7 +53,24 @@ name = "blades"
 
 [[model.part]]
 name = "layer"
-shape = { kind = "sheets", size = [1, 0.75], depths = [-0.35, 0, 0.35] }
+shape = { kind = "mesh", points = [
+    [-0.5, 0.0, 0.35],
+    [0.5, 0.0, 0.35],
+    [0.5, 0.75, 0.35],
+    [-0.5, 0.75, 0.35],
+    [-0.5, 0.0, 0.0],
+    [0.5, 0.0, 0.0],
+    [0.5, 0.75, 0.0],
+    [-0.5, 0.75, 0.0],
+    [-0.5, 0.0, -0.35],
+    [0.5, 0.0, -0.35],
+    [0.5, 0.75, -0.35],
+    [-0.5, 0.75, -0.35],
+], faces = [
+    { name = "1", polygons = [[0, 1, 2, 3]], sheet = true },
+    { name = "2", polygons = [[4, 5, 6, 7]], sheet = true },
+    { name = "3", polygons = [[8, 9, 10, 11]], sheet = true },
+] }
 
 [[model.picture]]
 file = "grass-1.png"

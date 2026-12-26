@@ -45,14 +45,16 @@ export, look from and judge take the whole file as well.
   duplicate MODEL PICTURE [--mirrored] the picture once more in the model, with all that is said of it; --mirrored: turned over and from the
                                       other side, for the other half of what is known to be even
   own MODEL [PART]                    the shape of a part, or of all, as geometry of the model's own: points and polygons in place of its kind
-                                      and sizes. Nothing looks different, and nothing depends on that kind any more. Find its sizes first
+                                      and sizes. Nothing looks different, and nothing depends on that kind any more. Find its sizes first. Without a
+                                      name behind the file it is done to all models
   sides MODEL PICTURE 2|4             the picture once more for each other side, with the model turned around its middle: 4 for what is square
                                       and looks the same from everywhere, 2 for what does so from behind only
   cut MODEL PICTURE PART [--turned]   where to cut a picture for the sheets of a part, and how far back each stands: a proposal, to be
                                       put into the model by hand; --turned: the near end is on the right
   patch MODEL FACE EDITED.png OUT.png what was changed by hand in an exported texture, as a patch
 
---version: that of this program, and of the format of its files
+--straighten HOW: show, look, judge and export as if every model said so: off, on, or such as size=2,fine=4,mix
+--version: that of this program, of the format of its files, and the revision, which goes up when something is baked differently
 --art: only for a model whose pictures were moved: where its paths begin, instead of where it is itself";
 
 /// As the usual one, but where nobody listens any more, as behind `| head`, it ends without a word.
@@ -79,7 +81,7 @@ fn main() -> std::process::ExitCode {
 fn run() -> Result<()> {
     let (mut words, mut art, mut mesh) = (Vec::new(), None, false);
     let (mut turned, mut plain, mut write, mut mirrored) = (false, false, false, false);
-    let mut frame = 0;
+    let (mut frame, mut straighten) = (0, None);
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -88,6 +90,7 @@ fn run() -> Result<()> {
             "--turned" => turned = true,
             "--plain" => plain = true,
             "--write" => write = true,
+            "--straighten" => straighten = Some(straightened(&args.next().ok_or("--straighten needs to know how, such as size=2,mix")?)?),
             "--mirrored" => mirrored = true,
             "--frame" => {
                 let n: Option<usize> = args.next().and_then(|n| n.parse().ok());
@@ -98,7 +101,7 @@ fn run() -> Result<()> {
                 return Ok(());
             }
             "--version" => {
-                println!("impure {VERSION}, format {FORMAT}");
+                println!("impure {VERSION}, format {FORMAT}, revision {}", export::REVISION);
                 return Ok(());
             }
             // Numbers may begin with a minus as well.
@@ -108,7 +111,7 @@ fn run() -> Result<()> {
     }
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     let art = art.as_deref();
-    let open = |file: &str| Target::new(file, art);
+    let open = |file: &str| Target::new(file, art, straighten.as_ref());
     // One model: the only one, or the one that is named.
     let load = |file: &str| open(file)?.model();
     match words[..] {
@@ -129,7 +132,7 @@ fn run() -> Result<()> {
             if mesh {
                 export::mesh(&done, to)?;
             }
-            baked.notes.iter().for_each(|n| eprintln!("{n}"));
+            baked.notes.iter().filter(|n| !n.what.is_little()).for_each(|n| eprintln!("{n}"));
             println!("{} and {} textures", to.join(export::FILE).display(), baked.pictures.len());
         }
         ["unfold", file, face, out] => {
@@ -138,6 +141,7 @@ fn run() -> Result<()> {
             let flat = with_neighbours(&m, &remap(&m, None).textures, n, 16);
             // Large enough to be looked at.
             look::enlarged(&flat, (900 / flat.w.max(flat.h)).max(1)).save(Path::new(out))?;
+            println!("{out} written");
         }
         ["look", file, out, ref what @ ..] => {
             let o = open(file)?;
@@ -156,6 +160,7 @@ fn run() -> Result<()> {
                 _ => look(&o.model()?, what, plain, frame)?,
             };
             image.save(Path::new(out))?;
+            println!("{out} written");
         }
         ["where", file, picture, x, y] => {
             let m = load(file)?;
@@ -213,26 +218,30 @@ fn run() -> Result<()> {
             println!("{} written into {file}", load(file)?.pictures[new].name);
         }
         ["own", file, ref part @ ..] => {
-            let table = open(file)?.table()?;
-            let name = |p: &toml::Value| p.get("name").and_then(|n| n.as_str()).unwrap_or_default().to_string();
-            let names: Vec<String> = table.get("part").and_then(|p| p.as_array()).into_iter().flatten().map(name).collect();
-            let wanted: Vec<usize> = match *part {
-                [] => (0..names.len()).collect(),
-                [name] => vec![names.iter().position(|n| n == name).ok_or_else(|| format!("there is no part {name}"))?],
-                _ => return Err("one part, or none for all".into()),
-            };
-            let (o, mut d) = open(file)?.document()?;
-            for n in wanted {
-                let done = d.own_shape(n)?;
-                println!(
-                    "{} {}",
-                    if names[n].is_empty() { "the part" } else { &names[n] },
-                    if done { "has its own geometry now" } else { "had it already" }
-                );
+            let t = open(file)?;
+            // Of a part one has to know of which model.
+            let models = if t.name.is_none() && part.is_empty() { (0..t.all.models.len()).collect() } else { vec![t.number()?] };
+            let mut text = std::fs::read_to_string(&t.file)?;
+            for n in models {
+                let mut d = Document::of(&text, Some(n))?;
+                let name = &t.all.models[n].name;
+                let names = d.part_names()?;
+                let wanted: Vec<usize> = match *part {
+                    [] => (0..names.len()).collect(),
+                    [part] => vec![names.iter().position(|n| n == part).ok_or_else(|| format!("there is no part {part}"))?],
+                    _ => return Err("one part, or none for all".into()),
+                };
+                for k in wanted {
+                    let done = d.own_shape(k)?;
+                    let part = if names[k].is_empty() { "its shape" } else { &names[k] };
+                    println!("{name}: {part} {}", if done { "is geometry of its own now" } else { "was geometry of its own already" });
+                }
+                text = d.text();
             }
             // Only what can be loaded again is written.
-            Impure::parse(&d.text(), &o, |f| Image::load(&art.or(o.parent()).unwrap_or(Path::new("")).join(f)))?;
-            std::fs::write(&o, d.text())?;
+            Impure::parse(&text, &t.file, |f| Image::load(&art.or(t.file.parent()).unwrap_or(Path::new("")).join(f)))?;
+            std::fs::write(&t.file, text)?;
+            println!("{} written", t.file.display());
         }
         ["sides", file, picture, times] => {
             let m = load(file)?;
@@ -313,7 +322,7 @@ fn run() -> Result<()> {
             let p = patch(t, &export::whole(&m.faces[n], t, Image::load(Path::new(edited))?))?;
             let changed = p.px.iter().filter(|c| c[3] > 0).count();
             p.save(Path::new(out))?;
-            println!("{changed} texels changed. For the model, with the path as seen from the folder of the pictures:\n");
+            println!("{out} written, {changed} texels changed. For the model, with the path as seen from the folder of the pictures:\n");
             println!("[[model.patch]]\nface = {:?}\nfile = {:?}\nmade_for = {:?}", face, out, t.made_for);
         }
         _ => return Err(USAGE.into()),
@@ -407,6 +416,18 @@ const MORE: f32 = 0.6;
 /// So far off on average, in pixels, and a face is not where the projection has it.
 const OFF: f32 = 2.0;
 
+/// `off`, or `size=2,fine=4,mix`, as it would stand in the file.
+fn straightened(how: &str) -> Result<toml::Table> {
+    if how == "off" {
+        return Ok(toml::Table::from_iter([("off".to_string(), true.into())]));
+    }
+    let word = |w: &str| if w.contains('=') { w.to_string() } else { format!("{w} = true") };
+    let text = if how == "on" { String::new() } else { how.split(',').map(word).collect::<Vec<_>>().join("\n") };
+    let table: toml::Table = toml::from_str(&text).map_err(|_| format!("--straighten {how}? on, off, or such as size=2,fine=4,mix"))?;
+    table.clone().try_into::<impure::straighten::Straighten>().map_err(|e| format!("--straighten {how}: {}", e.message()))?;
+    Ok(table)
+}
+
 /// Which one it is, if there are several.
 fn heading(m: &Model, of: usize) {
     if of > 1 {
@@ -416,9 +437,12 @@ fn heading(m: &Model, of: usize) {
 
 fn judge(m: &Model, quarters: bool) {
     let r = remap(m, None);
+    let (mut said, mut looked) = (0, 0);
     let percent = |v: f32| format!("{:.1} %", v * 100.0);
     for v in impure::judge::pictures(m, &r) {
         let p = &m.pictures[v.picture];
+        looked += 1;
+        said += v.turned.len() + usize::from(v.folded > 0.0) + v.faces.iter().filter(|f| f.1 > OFF && f.2 > 1).count();
         println!("{}", p.name);
         let known: Vec<(usize, f32)> = v.anchors.iter().enumerate().filter_map(|(i, l)| Some((i + 1, (*l)?))).collect();
         if let Some(worst) = known.iter().max_by(|a, b| a.1.total_cmp(&b.1)) {
@@ -457,8 +481,9 @@ fn judge(m: &Model, quarters: bool) {
             println!("  others    {} apart from what other pictures make of the same {} pixels", percent(v.others.0), v.others.1);
         }
     }
-    unseen(m, &r);
+    said += unseen(m, &r);
     for h in impure::judge::holes(m, &r) {
+        said += 1;
         println!("open: {} texels of {}, {}, most around [{:.2}, {:.2}]", h.count, m.faces[h.face].name, percent(h.share), h.at.x, h.at.y);
     }
     for (f, t) in m.faces.iter().zip(&r.textures).filter(|(f, t)| !f.sheet && t.same.is_none() && t.base.is_some()) {
@@ -471,10 +496,20 @@ fn judge(m: &Model, quarters: bool) {
             false => "If it is as the opposite one: duplicate --mirrored",
         };
         if density < THIN {
+            said += 1;
             println!("thin: {} has {density:.2} pixels to a texel, no picture sees it well. {what}", f.name);
         }
     }
     r.warnings.iter().for_each(|w| println!("{}", w.1));
+    built_in(m);
+    let faces = r.textures.iter().filter(|t| t.base.is_some()).count();
+    let found = match said + r.warnings.len() {
+        0 => "nothing to complain about".to_string(),
+        1 => "one thing to look at".to_string(),
+        n => format!("{n} things to look at"),
+    };
+    let many = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
+    println!("{} on {}: {found}", many(looked, "picture"), many(faces, "face"));
 }
 
 /// A file, or one of the models in it: `grass.toml:blades`.
@@ -485,13 +520,24 @@ struct Target {
 }
 
 impl Target {
-    fn new(word: &str, art: Option<&Path>) -> Result<Target> {
+    /// `straighten`: instead of what the file says about that.
+    fn new(word: &str, art: Option<&Path>, straighten: Option<&toml::Table>) -> Result<Target> {
         let (file, name) = match word.rsplit_once(':') {
             Some((file, name)) if !Path::new(word).exists() => (file, Some(name.to_string())),
             _ => (word, None),
         };
         let file = PathBuf::from(file);
-        let all = Impure::load(&file, art)?;
+        let all = match straighten {
+            None => Impure::load(&file, art)?,
+            Some(how) => {
+                let mut table = read(&std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?)?;
+                for m in table.get_mut("model").and_then(|m| m.as_array_mut()).into_iter().flatten().filter_map(|m| m.as_table_mut()) {
+                    m.insert("straighten".into(), how.clone().into());
+                }
+                let art = art.or(file.parent()).unwrap_or(Path::new(""));
+                Impure::parse(&toml::to_string(&table)?, &file, |f| Image::load(&art.join(f)))?
+            }
+        };
         let t = Target { file, name, all };
         if t.name.is_some() {
             t.number()?;
@@ -576,13 +622,24 @@ fn show(m: &Model, r: &Remap) {
     }
     unseen(m, r);
     r.warnings.iter().for_each(|w| println!("{}", w.1));
+    built_in(m);
+}
+
+/// Parts that depend on a shape the library has built in.
+fn built_in(m: &Model) {
+    for (part, kind) in &m.built_in {
+        let what = impure::export::Remark::BuiltIn(kind);
+        println!("{}", export::Note { model: m.name.clone(), face: part.clone(), what });
+    }
 }
 
 /// Pictures that have nothing for a face they are meant for, and why.
-fn unseen(m: &Model, r: &Remap) {
-    for (k, n, why) in impure::judge::unseen(m, r) {
+fn unseen(m: &Model, r: &Remap) -> usize {
+    let all = impure::judge::unseen(m, r);
+    for &(k, n, why) in &all {
         println!("nothing: {} is meant for {}, but {why}", m.pictures[k].name, m.faces[n].name);
     }
+    all.len()
 }
 
 /// Beside each other: the picture, the model, what differs; then the model without this picture, and what differs then.
@@ -612,7 +669,7 @@ fn redraw(m: &Model, to: &Path) -> Result<()> {
         });
         sheet.save(&to.join(format!("{}.png", p.name)))?;
     }
-    println!("\nmisfit of the shape: {:.4}", misfit(m));
+    println!("\nmisfit of the shape: {:.4}\npictures written into {}", misfit(m), to.display());
     Ok(())
 }
 
@@ -634,10 +691,11 @@ fn vary(file: &str, art: Option<&Path>, what: &str, [from, to, step]: [f64; 3]) 
     if !(step > 0.0 && to >= from) || (to - from) / step > 1000.0 {
         return Err("the values must go up from FROM to TO, in at most 1000 steps".into());
     }
-    let target = Target::new(file, art)?;
+    let target = Target::new(file, art, None)?;
     let table = target.table()?;
     let art = art.or(target.file.parent()).unwrap_or(Path::new(""));
     let mut best: Option<(f64, f32)> = None;
+    let mut worst = 0f32;
     for k in 0..=((to - from) / step + 1e-6) as usize {
         let v = from + step * k as f64;
         let mut t = toml::Value::Table(table.clone());
@@ -656,12 +714,15 @@ fn vary(file: &str, art: Option<&Path>, what: &str, [from, to, step]: [f64; 3]) 
         let spec: Spec = t.try_into()?;
         let fit = misfit(&Model::new(spec, |f| Image::load(&art.join(f)))?);
         println!("{v:>10.4}  {fit:.4}");
+        worst = worst.max(fit);
         if best.is_none_or(|b| fit < b.1) {
             best = Some((v, fit));
         }
     }
-    if let Some((v, fit)) = best {
-        println!("\nbest: {v:.4}, misfit {fit:.4}");
+    match best {
+        Some((_, fit)) if worst - fit < 1e-6 => println!("\nno best: it is the same for each, so nothing here can tell"),
+        Some((v, fit)) => println!("\nbest: {v:.4}, misfit {fit:.4}"),
+        None => println!("\nno values to try"),
     }
     Ok(())
 }

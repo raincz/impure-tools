@@ -27,6 +27,11 @@ The version is that of all three crates together. Before 1.0 the second number g
 - `straighten`, at a model: its finished textures get square texels, all alike, instead of slivers and diamonds; chosen or mixed, as large as the art or larger. *Straight pixels* in the editor. Without it nothing changes. In the library `Texel`, `Model` and `Spec` have a new field.
 - Of two pictures that are equally good for a face the first in the file is taken, and no longer whichever the arithmetic favours.
 - `stretch`, at a part: its shape longer or shorter along any direction, as often as one likes, before pictures are laid on. In the editor under *Shape*; `fit` can find how much. In the library `Part` has a new field, and `Shape::mesh` takes them.
+- **The built-in shapes will go**, from `plane` to `sheets`. Models that use one are told so; `impure own FILE` now does all models of a file. In the library `Remark::BuiltIn` is new, and `Remark` may get more.
+- `vary` no longer finds that best where the picture shows nothing, and says so if nothing can tell.
+- `--straighten` on the command line, to try it without changing the file. All commands say what they have done, `judge` also if there is nothing to complain about.
+- `resolve` returns a `Trouble` as well; `Trouble::message` is without the file, `Remark::is_hole`. `Remark::Open` and `Filled` are said however little it is, `Remark::is_little`. The revision is in `--version` and in what is exported.
+- *From a file* in the editor, under *Add shape* and for a new model: copies the shape of any other model into this one. In the library `Document::add_parts_of`.
 - `minus`, a filter: what is in one picture and not in another. `hides`, at a picture: sheets that cover what is behind them there. Both are for bars and gates.
 - `open`, at a face: what is empty in its main picture stays so. In the library `Source` has a new value for that, `Empty`, and `Picture`, `PictureSpec`, `FaceSpec` and `Wish` have new fields.
 - `show` and `judge` say why a picture has nothing for a face it is meant for, such as that it sees it from behind.

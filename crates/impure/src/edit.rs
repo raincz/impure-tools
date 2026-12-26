@@ -451,6 +451,33 @@ impl Document {
         self.add_table("part", text)
     }
 
+    /// All parts of the model in another file, copied: as geometry, where they stand there, and with names that nothing here has. What they are
+    /// called then. `text`: that whole file, with a single model.
+    pub fn add_parts_of(&mut self, text: &str) -> Result<Vec<String>> {
+        let all = crate::object::models(&crate::object::read(text)?)?;
+        let [(model, _)] = &all[..] else { return Err(format!("there are {} models in it, and it has to be one", all.len()).into()) };
+        let mut other = Document::of(text, Some(0))?;
+        let names = other.part_names()?;
+        for n in 0..names.len() {
+            other.own_shape(n)?;
+        }
+        let parts = other.top()?.get("part").and_then(|p| p.as_array_of_tables()).cloned().unwrap_or_default();
+        let mut added = Vec::new();
+        for (part, name) in parts.iter().zip(names) {
+            let taken = self.part_names().unwrap_or_default();
+            let name = if name.is_empty() { model.clone() } else { name };
+            let free = (2..).map(|k| format!("{name}-{k}"));
+            let name = std::iter::once(name.clone()).chain(free).find(|n| !taken.contains(n)).unwrap_or_default();
+            let mut part = part.clone();
+            // Its comment is about the file it was in.
+            part.decor_mut().clear();
+            part.remove("name");
+            self.add_part(&format!("name = {}\n{part}", Value::from(name.as_str())))?;
+            added.push(name);
+        }
+        Ok(added)
+    }
+
     fn add_table(&mut self, key: &str, text: &str) -> Result<usize> {
         let mut new = text.parse::<DocumentMut>()?.as_table().clone();
         new.set_implicit(false);
@@ -492,6 +519,12 @@ impl Document {
         self.set(&here, shape.mesh(&stretch)?.text().parse::<Value>()?)?;
         self.forget(&path!["part", part], "stretch")?;
         Ok(true)
+    }
+
+    /// Of all parts, empty for those without one.
+    pub fn part_names(&mut self) -> Result<Vec<String>> {
+        let all = self.top()?.get("part").and_then(|p| p.as_array_of_tables()).ok_or("the parts are not written as [[model.part]]")?;
+        Ok(all.iter().map(|p| p.get("name").and_then(|n| n.as_str()).unwrap_or_default().to_string()).collect())
     }
 
     pub fn remove_part(&mut self, part: usize) -> Result<()> {

@@ -1745,7 +1745,8 @@ fn a_picture_that_shows_more_than_the_model_says_so() {
     };
     let ((plain, bad), (scene, good)) = (judge(""), judge("scene = true\n"));
     assert!(plain.missing > 0.9 && bad > 0.9, "{} {bad}", plain.missing);
-    assert!(scene.missing == 0.0 && good < 0.1, "{} {good}", scene.missing);
+    // And alone it cannot tell whether the shape is right.
+    assert!(scene.missing == 0.0 && good == 1.0, "{} {good}", scene.missing);
 }
 
 #[test]
@@ -2175,4 +2176,72 @@ fn how_much_a_shape_is_stretched_can_be_found() {
     assert_eq!(knobs.len(), 2);
     let found = fit(&table, 0, &knobs, [200, 200]).unwrap();
     assert!((found.values[0] - 1.3).abs() < 0.01 && (found.values[1] - 0.8).abs() < 0.01, "{:?}", found.values);
+}
+
+#[test]
+fn a_built_in_shape_is_told_until_it_is_the_models_own() {
+    use impure::export::{Remark, resolve};
+    let text = "format = 1\nname = \"thing\"\n[[model]]\nname = \"m\"\n[[model.part]]\nname = \"box\"\nshape = { kind = \"block\", size = [1, 1, 1] }\n\
+        [[model.part]]\nname = \"lid\"\nshape = { kind = \"faces\", faces = [{ name = \"top\", corners = [[0, 2, 0], [1, 2, 0], [0, 2, -1]] }] }\n\
+        [[model.picture]]\nfile = \"p\"\nprojection = { kind = \"face\" }\n";
+    let notes = |t: &str| resolve(&Impure::parse(t, Path::new("m.toml"), |_| Ok(numbered(8, 8))).unwrap()).unwrap().notes;
+    let told = notes(text);
+    assert!(matches!(&told[..], [n] if n.face == "box" && n.what == Remark::BuiltIn("block") && !n.what.is_hole()), "{told:?}");
+    assert!(told[0].to_string().contains("impure own"));
+    let mut d = Document::of(text, Some(0)).unwrap();
+    assert_eq!(d.part_names().unwrap(), ["box", "lid"]);
+    d.own_shape(0).unwrap();
+    assert!(notes(&d.text()).is_empty());
+    // An error with and without the file in front of it.
+    let error = Impure::parse("format = 9", Path::new("dir/m.toml"), |_| Ok(numbered(8, 8))).err().unwrap();
+    assert_eq!(format!("dir/m.toml: {}", error.message()), error.to_string());
+    let nothing = text.replace("kind = \"face\" }", "kind = \"flat\", pixels = 4, origin = [900, 900] }");
+    let error = resolve(&Impure::parse(&nothing, Path::new("m.toml"), |_| Ok(numbered(8, 8))).unwrap()).err().unwrap();
+    assert!(error.kind == impure::object::Kind::Model && error.message().contains("nothing would be left"), "{error}");
+}
+
+#[test]
+fn a_picture_with_nothing_of_the_shape_is_no_fit() {
+    let at = |x: i32| {
+        let text = format!(
+            "{BLOCK}[[picture]]\nfile = \"p\"\nscene = true\nprojection = {{ kind = \"flat\", pixels = 20, origin = [{x}, 60] }}\n"
+        );
+        misfit(&read(&text, &numbered(80, 80)).unwrap())
+    };
+    // Of a scene its outline says nothing, so alone it cannot tell at all; with another one it can, as long as both show something.
+    assert_eq!((at(40), at(900)), (1.0, 1.0));
+    let two = |x: i32| {
+        let one = |name: &str, x: i32| {
+            format!(
+                "[[picture]]\nname = \"{name}\"\nfile = \"p\"\nscene = true\nprojection = {{ kind = \"flat\", pixels = 20, origin = [{x}, 60] }}\n"
+            )
+        };
+        misfit(&read(&format!("{BLOCK}{}{}", one("a", 40), one("b", x)), &numbered(80, 80)).unwrap())
+    };
+    assert!(two(40) < 0.01 && two(41) > two(40) && two(900) == 1.0, "{} {} {}", two(40), two(41), two(900));
+}
+
+#[test]
+fn parts_of_another_file_are_copied_as_geometry() {
+    let other = "# Of the other file.\nformat = 1\n[[model]]\nname = \"thing\"\n# A box.\n[[model.part]]\nshape = { kind = \"block\", size = [1, 1, 1] }\n\
+        stretch = [{ along = [0, 1, 0], by = 2 }]\nat = [0, 0, 3]\nturn = 20\n[[model.part]]\nname = \"lid\"\n\
+        shape = { kind = \"plane\", size = [1, 1], facing = \"up\" }\n[[model.picture]]\nfile = \"p\"\nprojection = { kind = \"face\" }\n";
+    let own = "# Mine.\nformat = 1\n\n[[model]]\nname = \"m\"\n\n[[model.part]]\nname = \"lid\"\nshape = { kind = \"block\", size = [2, 2, 2] }\n";
+    let mut d = Document::of(own, Some(0)).unwrap();
+    assert_eq!(d.add_parts_of(other).unwrap(), ["thing", "lid-2"]);
+    let text = d.text();
+    assert!(
+        text.starts_with(own.trim_end()) && !text.contains("A box") && !text.contains("stretch") && !text.contains("[[model.picture]]"),
+        "{text}"
+    );
+    let faces = |t: &str| Impure::parse(t, Path::new("m.toml"), |_| Ok(numbered(4, 4))).unwrap().models.remove(0).faces;
+    let (a, b) = (faces(other), faces(&text));
+    for f in &a {
+        let name = if f.name.starts_with("lid.") { f.name.replace("lid.", "lid-2.") } else { format!("thing.{}", f.name) };
+        let g = b.iter().find(|g| g.name == name).unwrap_or_else(|| panic!("no {name}"));
+        assert!(f.corners.iter().zip(&g.corners).all(|(p, q)| p.distance(*q) < 1e-4), "{name}");
+    }
+    let two = format!("{other}[[model]]\nname = \"another\"\n");
+    assert!(d.add_parts_of(&two).unwrap_err().to_string().contains("2 models"));
+    assert!(d.add_parts_of("nothing = 1").is_err() && d.text() == text);
 }

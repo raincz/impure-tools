@@ -257,6 +257,9 @@ pub struct State {
     pub browsed: Option<PathBuf>,
     /// Choosing a picture to add.
     pub adding: Option<crate::adding::Adding>,
+    /// Choosing a file to take a shape from, and the folder one was last in for that.
+    pub importing: Option<crate::importing::Importing>,
+    pub shapes: Option<PathBuf>,
     /// What the mouse was on in the last frame, and what it is on in this one: a face, and the place on it.
     pub pointed: Option<(usize, Vec2)>,
     pub pointing: Option<(usize, Vec2)>,
@@ -318,6 +321,8 @@ impl State {
             new: false,
             browsed: None,
             adding: None,
+            importing: None,
+            shapes: None,
             pointed: None,
             pointing: None,
             cache: Default::default(),
@@ -456,7 +461,7 @@ impl State {
     pub fn go(&mut self, to: Option<usize>) {
         self.leave();
         self.done();
-        self.adding = None;
+        (self.adding, self.importing) = (None, None);
         self.matching.forget();
         (self.pointed, self.pointing) = (None, None);
         self.whole = to.is_none();

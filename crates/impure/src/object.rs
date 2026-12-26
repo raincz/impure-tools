@@ -281,12 +281,18 @@ pub enum Kind {
 #[derive(Debug, Clone)]
 pub struct Trouble {
     pub kind: Kind,
+    file: String,
     line: String,
     whole: String,
 }
 
 impl Trouble {
-    fn new(kind: Kind, file: &Path, text: &str, e: crate::Error) -> Trouble {
+    /// The same line without the file, for who names that already.
+    pub fn message(&self) -> &str {
+        self.line.strip_prefix(&self.file).and_then(|l| l.strip_prefix(": ")).unwrap_or(&self.line)
+    }
+
+    pub(crate) fn new(kind: Kind, file: &Path, text: &str, e: crate::Error) -> Trouble {
         let whole = format!("{}: {e}", file.display());
         let line = match e.downcast_ref::<toml::de::Error>() {
             Some(e) => {
@@ -295,7 +301,7 @@ impl Trouble {
             }
             None => whole.clone(),
         };
-        Trouble { kind, line: line.lines().map(str::trim).collect::<Vec<_>>().join(" "), whole }
+        Trouble { kind, file: file.display().to_string(), line: line.lines().map(str::trim).collect::<Vec<_>>().join(" "), whole }
     }
 }
 

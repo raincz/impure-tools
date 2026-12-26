@@ -4,6 +4,7 @@
 
 mod adding;
 mod floating;
+mod importing;
 mod knobs;
 mod matching;
 mod paint;
