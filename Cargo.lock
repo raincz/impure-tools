@@ -966,7 +966,7 @@ dependencies = [
 
 [[package]]
 name = "impure"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "glam",
  "png",
@@ -977,7 +977,7 @@ dependencies = [
 
 [[package]]
 name = "impure-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "impure",
  "toml",
@@ -985,7 +985,7 @@ dependencies = [
 
 [[package]]
 name = "impure-edit"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "eframe",
  "impure",

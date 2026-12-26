@@ -29,7 +29,7 @@ Once built, the editor is `impurer` and the command line `impure`. The command l
 ## As a library
 
     [dependencies]
-    impure = { git = "https://github.com/raincz/impure-tools", tag = "v0.1.0" }
+    impure = { git = "https://github.com/raincz/impure-tools", tag = "v0.1.1" }
 
 A game's converter gives it a model and a function that finds pictures by the names in it, and gets back faces with finished textures:
 

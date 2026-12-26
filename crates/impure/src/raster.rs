@@ -31,7 +31,7 @@ const MOST: usize = 160;
 
 /// `scale`: so many places to a pixel of the picture, each way. Only what is seen from outside is there.
 pub fn hits(faces: &[Face], view: &View, w: usize, h: usize, scale: usize) -> Hits {
-    hits_where(faces, view, w, h, scale, |_, _| true)
+    hits_where(faces, view, w, h, scale, |f, on| faces[f].sheet || faces[f].hides(on))
 }
 
 /// Only of what is there: `there` says it for a face and a place on its texture. Elsewhere one looks through it.

@@ -54,6 +54,7 @@ export, look from and judge take the whole file as well.
   patch MODEL FACE EDITED.png OUT.png what was changed by hand in an exported texture, as a patch
 
 --straighten HOW: show, look, judge and export as if every model said so: off, on, or such as size=2,fine=4,mix
+                  or tall=2,each
 --version: that of this program, of the format of its files, and the revision, which goes up when something is baked differently
 --art: only for a model whose pictures were moved: where its paths begin, instead of where it is itself";
 

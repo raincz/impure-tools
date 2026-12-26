@@ -22,6 +22,9 @@ pub struct Face {
     /// One of a stack that stand one behind the other. It hides nothing when pictures are laid on, only when one looks at it, and there
     /// only where something is on it.
     pub sheet: bool,
+    /// Its texels are not cut at its edge, but stand out over it or leave a gap, like teeth. So all of the texture's rectangle is drawn, and one
+    /// looks through it where nothing is. The [outline](Face::outline) stays what it was.
+    pub overhang: bool,
     /// All of it in triangles, on the texture. They go round like the corners, and none lies on two panels.
     pub triangles: Vec<[Vec2; 3]>,
     /// Its texture is seen from behind, as in a mirror.
@@ -95,6 +98,7 @@ impl Face {
             size: most - least,
             panels: vec![Panel { from: 0.0, origin, right, down }],
             sheet: false,
+            overhang: false,
             triangles,
             mirrored: false,
         })
@@ -155,7 +159,17 @@ impl Face {
             let [a, b, c, d] = [vec2(l, high), vec2(r, high), vec2(r, 0.0), vec2(l, 0.0)];
             [[a, b, c], [a, c, d]]
         });
-        Ok(Face { name, corners, outline, size: vec2(wide, high), sheet: false, triangles: pieces.collect(), panels, mirrored: false })
+        Ok(Face {
+            name,
+            corners,
+            outline,
+            size: vec2(wide, high),
+            sheet: false,
+            overhang: false,
+            triangles: pieces.collect(),
+            panels,
+            mirrored: false,
+        })
     }
 
     /// The point in space for a place on the texture, measured in space from its upper left corner.
@@ -216,6 +230,42 @@ impl Face {
         let ends: Vec<f32> = self.panels.iter().map(|p| p.from).chain([self.size.x]).collect();
         let high = self.size.y;
         ends.windows(2).map(|x| vec![vec2(x[0], high), vec2(x[1], high), vec2(x[1], 0.0), vec2(x[0], 0.0)]).collect()
+    }
+
+    /// With [`Face::overhang`], unless its edge goes along the texels anyway.
+    pub(crate) fn overhanging(mut self) -> Face {
+        if self.is_flat() && !self.is_rectangle() {
+            let [a, b, c, d] = self.rectangle();
+            self.triangles = vec![[a, b, c], [a, c, d]];
+            self.overhang = true;
+        }
+        self
+    }
+
+    /// The corners of its texture, counter-clockwise from the lower left.
+    pub(crate) fn rectangle(&self) -> [Vec2; 4] {
+        [vec2(0.0, self.size.y), self.size, vec2(self.size.x, 0.0), Vec2::ZERO]
+    }
+
+    /// Whether it is as large as its texture.
+    pub fn is_rectangle(&self) -> bool {
+        let near = 1e-4 * self.size.max_element();
+        self.outline.len() == 4 && self.rectangle().iter().all(|e| self.outline.iter().any(|p| p.distance(*e) < near))
+    }
+
+    /// Whether all is on the face for two texels around, so that nothing there can belong to a neighbour. `step`: how large a texel is.
+    pub(crate) fn well_within(&self, at: Vec2, step: Vec2) -> bool {
+        [-2.0, 0.0, 2.0].iter().all(|&x| [-2.0, 0.0, 2.0].iter().all(|&y| self.has(at + step * vec2(x, y), Vec2::ZERO)))
+    }
+
+    /// Whether there are places on its rectangle where one looks past it.
+    pub fn see_through(&self) -> bool {
+        self.sheet || self.overhang
+    }
+
+    /// Whether it hides what is behind this place when pictures are laid on.
+    pub(crate) fn hides(&self, on: Vec2) -> bool {
+        !self.sheet && (!self.overhang || self.has(on, Vec2::ZERO))
     }
 
     /// A flat one cannot hide a part of itself.

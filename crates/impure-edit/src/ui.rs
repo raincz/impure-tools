@@ -406,6 +406,7 @@ fn textures(ui: &mut Ui, s: &mut State) {
     ui.horizontal(|ui| {
         knobs::same(ui, s);
         knobs::open(ui, s);
+        knobs::overhang(ui, s);
         knobs::add_made(ui, s);
     });
     let what = "Large, with its neighbours folded flat around it: do lines go on across the edges? And if not, drag them";

@@ -58,14 +58,48 @@ What was drawn squashed or aslant lies on its face as slivers and diamonds, each
 | `size` | so many times as large as the art the texture gets, across and down; 1. With 2 fewer pixels are lost, and it takes four times the room |
 | `fine` | supersampling: so many times as fine as the art the face is looked at first; 4. With `size = 2` that leaves 2 x 2 places for each texel. 1: only what is at its middle |
 | `mix` | false: each takes one of the colours it covers, the one there is most of, or a thin line that would be gone otherwise. No colour is made up. true: their mean, which is smoother |
+| `each` | false: each texel looks at the art under it, and takes what is most of it. So a pixel may be there twice, and another one not at all. true: the other way round, each pixel of the art is dealt out to one texel, whatever its colour, [none twice and none lost](#tiles-with-teeth) as long as there are as many texels. Those that are left over are decided as with false. Of no use with `mix` |
+| `tall` | a texel is so many times as high as wide on the face, instead of the model's `tall`; [for tiles](#tiles-with-teeth) |
 | `off` | as if it were not said |
 
 - **It costs pixels.** Every pixel, and all of one form, cannot both be had: with `size = 1` a quarter to 40 % of what was drawn aslant is gone, on floors up to half, as `lost` in `show` says. That counts what was looked at before anything is mixed.
 - **With `size = 2`** nearly nothing is, but there is room again to draw a slanted pixel as steps, and unmixed one sees that. So it suits `mix`; for straight pixels without mixing stay near 1. Which is best depends on the art, and is for the game to find: `impure look MODEL OUT.png --straighten size=2,mix` shows it without a change to the file.
 - **The size is that of the art**, by itself for each face. `density` sets another one, which `size` multiplies as well.
-- **It is about the face**, and not about how one sees it in the end. A texel is `tall` times as high as wide on every face, also on one that lies. Art that is fine across and coarse in depth stays so, and may look like streaks from aside. How a renderer samples it is its own business.
+- **It is about the face**, and not about how one sees it in the end. A texel is `tall` times as high as wide on every face, also on one that lies, unless `straighten` has a `tall` of its own. Art that is fine across and coarse in depth stays so, and may look like streaks from aside. How a renderer samples it is its own business.
 - **What is straight already** is left alone, such as a wall seen from the front.
 - **Before it** comes all that is about pictures; `fill` and patches come after it, on the texels one sees. So a patch that was painted without it does not fit any more. What moves is never mixed.
+
+#### Tiles with teeth
+
+    straighten = { tall = 2, each = true }      # [[model]]
+    overhang = true                             # [[model.face]]
+
+A floor tile drawn in the usual isometric way, 32 x 16, is a diamond whose edges are steps, and those of its neighbours fit into them. Turned by a quarter its pixels lie the wrong way round. Two models give each view pixels that are square on the screen there, one as it was drawn, which needs `overhang` only, and one for the views from its sides, and `[[show]]` says [which is seen when](#several-models-in-one):
+
+    [[model]]
+    name = "from-aside"
+    straighten = { tall = 2, each = true }
+
+    [[model.part]]
+    turn = 45                   # -45 in the model for the view it was drawn in
+    shape = { kind = "mesh", points = [
+        [0, 0, 0.70710678], [0.70710678, 0, 0], [0, 0, -0.70710678], [-0.70710678, 0, 0],
+    ], faces = [{ name = "top", polygons = [[0, 1, 2, 3]] }] }
+
+    [[model.picture]]
+    file = "tile.png"
+    projection = { kind = "linear", origin = [16, 8], x = [16, -8], y = [0, -19.596], z = [16, 8] }
+
+    [[model.face]]
+    name = "top"
+    overhang = true
+
+- **The shape** is a square that stands on its corner, turned back by the part's `turn`. So the texture goes along the diagonals, as the pixels on the screen do, and its upper end is away from who looks.
+- **`tall = 2`**, as the floor is seen half as deep as it is.
+- **`each`** is what makes it a turned tile and not another one. From aside a pixel is four times as wide as high: it has half of two texels, and the other half of both belongs to the pixel below it. No majority can decide that. So the upper one gets the left texel and the lower one the right one, everywhere alike. All pixels are there, once each, at most half a texel from their place. What it costs: lines in one of the two directions may come out dotted. Without `each` they are whole, but twice as thick.
+- **The corners of the face have to be at corners of pixels**, here by `origin = [16, 8]`. Half a pixel beside that each texel has half of two pixels, also in the view it was drawn in. Placed like this, that view gives back the picture pixel for pixel.
+- **[`overhang`](#modelface-wishes)** keeps the steps of the edge. Where the pictures of neighbours fit together, the textures do as well, without a gap and without a texel that both have.
+- **When exported** such a face is the rectangle of its texture, a [sheet](#something-uneven-in-sheets) one looks through where nothing is. Draw it with a test for alpha. Neighbours lie in the same plane, but never both have something in one place.
 
 ## `[[model.part]]`: the shape
 
@@ -255,6 +289,8 @@ In the library, `Animation::at` says which frame there is after so many seconds,
 `name` (may end in `*`), and any of `density`, `from` (only these pictures), `fill`: a list of ways, one after the other, to fill what no picture shows: `"nearest"`, `{ step = [dx, dy] }` (as so many texels further that way). Without it gaps stay open.
 
 `open = true`: **gaps that are meant.** Where the main picture of the face, the one with * in `show`, is see-through, the face is empty, whatever others have there, and `fill` leaves it alone: under a door one sees the floor, and not the stones that a view from aside has in that place. It is only about what is empty in the picture. Beyond its edges, where a filter took something away, or where it is a `piece`, others may still give something. *Gaps stay open* in the editor.
+
+`overhang = true`: **the edge as it was drawn.** Texels are not cut at the edge of the face. Each belongs to it whole or not at all, and that goes by the picture: what it has past the edge is kept, and where it has nothing, near the edge, neither has the face. It is for whatever fits into its neighbours, such as [tiles](#tiles-with-teeth), with `straighten` or without. The picture has to be cut out for that; of one with `scene = true` a texel belongs to the face if its middle is on it. Nothing stands out past the rectangle of the texture, so a face that fills it has nothing to gain.
 
 `same = "wall.front"`: this face has the texture of that one, with all that is done to it. Both have to be as large. It is written once, for both.
 

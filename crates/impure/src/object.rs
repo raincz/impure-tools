@@ -422,7 +422,8 @@ impl Scene {
             let (p, f) = (self.of[n], &self.faces[n]);
             let t = &textures[p.model][p.face];
             let i = t.texel(f, on);
-            (much[n] >= 1.0 || through(much[n], i % t.w, i / t.w, p.show % 2 == 1)) && (!clear && !f.sheet || t.px[i].color[3] > 0)
+            (much[n] >= 1.0 || through(much[n], i % t.w, i / t.w, p.show % 2 == 1))
+                && (if clear { t.px[i].color[3] > 0 } else { t.there(f, i) })
         };
         hits_in_order(&self.faces, view, w, h, 1, there, |n| self.of[n].show)
     }

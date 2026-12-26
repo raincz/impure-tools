@@ -42,6 +42,26 @@ If a true projection was found, the anchors and their filter can be taken out ag
 
 **A bar, a post, a beam** takes two pictures: the front, and a `fold` without `edge`, which is on all sides around it.
 
+## Isometric floor tiles, for all four sides
+
+A tile drawn for one view looks wrong when the floor is turned by a quarter: each pixel, square before, is then four times as wide as high. There is nothing to match here and no anchor to set, as the projection is known. The model is written once, and all tiles of a game go through it. [Tiles with teeth](format.md#tiles-with-teeth) has it to copy, and says why it is so.
+
+1. **Look at the picture**: is it cut out along the steps of its edge, with nothing around it? The steps have to be those of the art, as they are what fits into the neighbours.
+2. **Two models of one square that stands on its corner.** One for the view it was drawn in, with the part's `turn = -45`, and one from aside, with `turn = 45` and `straighten = { tall = 2, each = true }`. Both have the same picture and projection, and `overhang = true` for their face.
+3. **Put the corners of the face on corners of pixels**, by `origin`: for 32 x 16 that is `[16, 8]`, though the art itself may lie half a pixel lower.
+4. **`[[show]]`** has each model twice: as drawn `around = [-90, 0]` and `[90, 180]`, from aside `[0, 90]` and `[180, 270]`.
+5. **Check it in numbers**, with `show` and `judge`. For a tile of 32 x 16 both textures are 32 x 16 as well, nothing is open, `lost` is 0 %, and both `outline` numbers are 0.0 %. The density is 1.00 as drawn and 0.50 from aside.
+
+| What one sees | What is wrong |
+|---|---|
+| `lost` about 50 % from aside, and dashes two pixels wide | `each` is missing |
+| `open` about 19 %, along the edges | `overhang` is missing |
+| `outline` some percent as it was drawn, on both sides | `origin` is half a pixel off |
+| a texture of 23 x 23 from aside | `tall = 2` is missing |
+| a density of 1.00 from aside | the part is turned as in the other model |
+
+Then export one and lay it beside itself, each 16 to the side and 8 down from the one before: every place has to belong to one tile and one only. A thin line may come out dotted in one of its two directions. That is the price of having every pixel once, and no mistake.
+
 ## What not to trust
 
 - **How well a picture agrees with itself.** `redraw` compares it with a model that was made from it. That is best where nothing was done at all.

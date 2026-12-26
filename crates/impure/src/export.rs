@@ -24,22 +24,16 @@ pub fn part(f: &Face, t: &Texture) -> [usize; 4] {
         Some((from, (last + 2).min(most) - from))
     };
     match (ends(&|p| p.0, t.w), ends(&|p| p.1, t.h)) {
-        (Some((x, w)), Some((y, h))) if f.sheet && is_rectangle(f) => [x, y, w, h],
+        (Some((x, w)), Some((y, h))) if f.sheet && f.is_rectangle() => [x, y, w, h],
         _ => [0, 0, t.w, t.h],
     }
 }
 
-fn is_rectangle(f: &Face) -> bool {
-    let near = 1e-4 * f.size.max_element();
-    let ends = [vec2(0.0, 0.0), vec2(f.size.x, 0.0), f.size, vec2(0.0, f.size.y)];
-    f.outline().len() == 4 && ends.iter().all(|e| f.outline().iter().any(|p| p.distance(*e) < near))
-}
-
 /// The corners of what is written of a face, in space and on its picture from 0 to 1.
-fn corners(f: &Face, t: &Texture) -> (Vec<Vec3>, Vec<Vec2>) {
+fn corners(f: &Face, t: &Texture, part: [usize; 4]) -> (Vec<Vec3>, Vec<Vec2>) {
     let whole = vec2(t.w as f32, t.h as f32);
-    let [x, y, w, h] = part(f, t).map(|v| v as f32);
-    if [w, h] == whole.to_array() {
+    let [x, y, w, h] = part.map(|v| v as f32);
+    if [w, h] == whole.to_array() && !f.overhang {
         return (f.corners.clone(), f.outline().iter().map(|&p| p / f.size).collect());
     }
     // Only of a rectangle there is a part, which is one as well.
@@ -244,7 +238,7 @@ fn resolved(m: &Model, count: usize, out: &mut Baked) -> Result<Option<String>> 
     }
     let steps: Vec<Remap> = (0..if m.moves() { count } else { 0 }).map(|k| r.frame(m, k)).collect();
     // Faces that have the same texture share its picture; but of a sheet only a part is kept.
-    let own = |n: usize| r.textures[n].same.filter(|&of| m.faces[of].sheet == m.faces[n].sheet).unwrap_or(n);
+    let own = |n: usize| r.textures[n].same.filter(|&of| m.faces[of].see_through() == m.faces[n].see_through()).unwrap_or(n);
     let empty = |n: usize| r.textures[n].px.iter().all(|t| t.color[3] == 0);
     let (gone, faces): (Vec<usize>, Vec<usize>) = (0..m.faces.len()).partition(|&n| empty(n));
     gone.iter().for_each(|&n| note(n, Remark::LeftOut));
@@ -265,11 +259,13 @@ fn resolved(m: &Model, count: usize, out: &mut Baked) -> Result<Option<String>> 
     if m.tall != 1.0 {
         writeln!(t, "tall = {:?}", m.tall)?;
     }
+    // What is finished was cut already, or was to stay whole.
+    let part = |f: &Face, x: &Texture| if m.resolved { [0, 0, x.w, x.h] } else { part(f, x) };
     let (mut mesh, mut numbers) = (Mesh::default(), HashMap::new());
     for &n in &faces {
         let (f, x) = (&m.faces[n], &r.textures[n]);
         let part = f.is_flat().then(|| {
-            let (corners, uv) = corners(f, x);
+            let (corners, uv) = corners(f, x, part(f, x));
             let [_, _, w, h] = part(f, x).map(|v| v as f32);
             let size = f.size * vec2(w / x.w as f32, h / x.h as f32);
             (corners, uv.iter().map(|&q| q * size).collect())

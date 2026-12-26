@@ -2050,6 +2050,106 @@ fn a_thin_line_is_not_lost_when_pixels_are_straightened() {
     assert!(straight > 0.8 * now && straight < 2.5 * now, "{now} {straight}");
 }
 
+/// An isometric tile of 32 x 16 as old games have them, its rows 0, 4, 8 .. 32 .. 8, 4 wide. `turn`: -45 as it was drawn, 45 from aside.
+fn tile(turn: i32, more: &str, picture: &str, color: impl Fn(usize, usize) -> Rgba) -> (Model, Image) {
+    let there = |x: usize, y: usize| (2 * x + 1).abs_diff(32) < 4 * if y > 8 { 16 - y } else { y };
+    let art = Image::from_fn(32, 16, |x, y| if there(x, y) || picture.contains("scene") { color(x, y) } else { [0; 4] });
+    let straighten = if more == "off" { String::new() } else { format!("straighten = {{ tall = 2{more} }}") };
+    let text = format!(
+        "{straighten}\n[[face]]\nname = \"top\"\noverhang = true\n[[part]]\nturn = {turn}\nshape = {{ kind = \"mesh\", points = [[0, 0, 0.70710678], \
+         [0.70710678, 0, 0], [0, 0, -0.70710678], [-0.70710678, 0, 0]], faces = [{{ name = \"top\", polygons = [[0, 1, 2, 3]] }}] }}\n\
+         [[picture]]\nfile = \"p\"\n{picture}\n\
+         projection = {{ kind = \"linear\", origin = [16, 8], x = [16, -8], y = [0, -19.596], z = [16, 8] }}\n"
+    );
+    (read(&text, &art).unwrap(), art)
+}
+
+#[test]
+fn tiles_keep_their_teeth_and_fit_together_from_aside() {
+    let own = |x: usize, y: usize| [x as u8 * 8, y as u8 * 16, 90, 255];
+    for more in ["", ", each = true", ", fine = 3", ", fine = 1"] {
+        let (m, art) = tile(-45, more, "", own);
+        let t = &remap(&m, None).textures[0];
+        assert!(t.image() == art, "as it was drawn, pixel for pixel: {more}");
+        for (turn, picture) in [(45, ""), (45, "scene = true"), (-45, "scene = true")] {
+            let (m, _) = tile(turn, more, picture, own);
+            let t = &remap(&m, None).textures[0];
+            assert_eq!((t.w, t.h), (32, 16));
+            // Neighbours are 16 to the side and 8 down or up. So each place there is belongs to one tile, and one only.
+            let mut whose = [0; 32 * 8];
+            for i in (0..t.px.len()).filter(|&i| t.px[i].color[3] > 0) {
+                let (x, y) = (i % 32, i / 32);
+                whose[y % 8 * 32 + (x + 16 * (y / 8)) % 32] += 1;
+            }
+            assert!(whose.iter().all(|&n| n == 1), "{more} {picture} {turn}");
+            assert!(t.share(|x| x.source == Source::Open) == 0.0, "gaps between teeth are no holes");
+        }
+    }
+    // Finished it is the whole rectangle, looks the same, and stays like that.
+    let (m, _) = tile(45, "", "", own);
+    let t = remap(&m, None).textures.remove(0);
+    let once = bake(&alone(m)).unwrap();
+    let o = once.load().unwrap();
+    let (f, r) = (&o.models[0].faces[0], remap(&o.models[0], None));
+    assert!(f.sheet && f.outline().len() == 4 && f.frame().is_some());
+    let colors = |t: &Texture| t.px.iter().filter(|x| x.color[3] > 0).map(|x| x.color).collect::<Vec<_>>();
+    assert_eq!(colors(&t), colors(&r.textures[0]));
+    let again = bake(&o).unwrap();
+    assert!(again.text == once.text && again.pictures == once.pictures);
+    // What is missing well within it is a hole nevertheless, and can be filled.
+    let (m, _) = tile(45, "", "", |x, y| if x.abs_diff(16) < 5 && y.abs_diff(8) < 3 { [0; 4] } else { own(x, y) });
+    assert!(remap(&m, None).textures[0].share(|x| x.source == Source::Open) > 0.05);
+}
+
+#[test]
+fn what_stands_out_over_an_edge_is_kept_without_straight_pixels_too() {
+    let own = |x: usize, y: usize| [x as u8 * 8, y as u8 * 16, 90, 255];
+    let (m, art) = tile(-45, "off", "", own);
+    let t = &remap(&m, None).textures[0];
+    assert!(m.straighten.is_none() && t.image() == art, "{} x {}", t.w, t.h);
+    // From aside in texels of any size: as much of it as there is of the art, half of the rectangle, and no holes.
+    let (m, _) = tile(45, "off", "", own);
+    let t = &remap(&m, None).textures[0];
+    let there = t.px.iter().filter(|x| x.color[3] > 0).count() as f32 / t.px.len() as f32;
+    assert!((there - 0.5).abs() < 0.01 && t.share(|x| x.source == Source::Open) == 0.0, "{there} of {} x {}", t.w, t.h);
+    // Only the faces it is said of, and none that fills its rectangle.
+    let load = |more: &str| read(&format!("{BLOCK}{FRONT}{more}"), &numbered(80, 80)).unwrap();
+    assert!(load("[[face]]\nname = \"*\"\noverhang = true\n").faces.iter().all(|f| !f.overhang));
+}
+
+#[test]
+fn from_aside_each_pixel_of_a_tile_is_there_once() {
+    // Each with a colour of its own.
+    let own = |x: usize, y: usize| [x as u8 * 8, y as u8 * 16, 90, 255];
+    let colors = |i: &Image| {
+        let mut all: Vec<Rgba> = i.px.iter().copied().filter(|c| c[3] > 0).collect();
+        all.sort_unstable();
+        all
+    };
+    for fine in [2, 3, 4, 8] {
+        let more = format!(", each = true, fine = {fine}");
+        let (m, art) = tile(-45, &more, "", own);
+        assert!(remap(&m, None).textures[0].image() == art, "as it was drawn nothing changes");
+        let (m, _) = tile(45, &more, "", own);
+        let t = &remap(&m, None).textures[0];
+        assert_eq!(colors(&t.image()), colors(&art), "{fine}");
+        // And close to where it belongs.
+        for (i, x) in t.px.iter().enumerate().filter(|(_, x)| x.color[3] > 0) {
+            let at = m.pictures[0].place(&m.faces, 0, t.middle(&m.faces[0], i)).unwrap();
+            assert!((at.x - x.pixel[0] as f32 - 0.5).abs() < 0.6 && (at.y - x.pixel[1] as f32 - 0.5).abs() < 0.3, "{at} {:?}", x.pixel);
+        }
+    }
+    // Where there are not as many of both, more of them are kept than by majority, and no texel stays without.
+    let art = numbered(208, 135);
+    let kept = |more: &str| {
+        let t = remap(&read(&squashed(&format!("straighten = {{ {more} }}"), "file = \"p\""), &art).unwrap(), None).textures.remove(0);
+        assert!(t.share(|x| x.source == Source::Open) < 0.01);
+        t.px.iter().map(|x| x.pixel).collect::<std::collections::HashSet<_>>().len()
+    };
+    assert!(kept("each = true") > kept(""));
+    assert!(read(&squashed("straighten = { tall = 0 }", "file = \"p\""), &art).is_err());
+}
+
 #[test]
 fn filling_painting_and_frames_go_with_straight_pixels() {
     // Two frames, of which the second is darker; the right part is in neither.

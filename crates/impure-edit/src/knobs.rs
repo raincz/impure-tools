@@ -332,8 +332,10 @@ pub fn straighten(ui: &mut Ui, s: &mut State) {
     let Some(l) = &s.loaded else { return };
     let now = l.model.straighten.filter(|s| !s.off);
     let (mut on, mut new) = (now.is_some(), now.unwrap_or_default());
+    let usual = l.model.tall;
+    let mut tall = new.tall.unwrap_or(usual);
     let mut change = None;
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         let what = "The last thing done to the textures of this model: every face gets square texels, all alike, and about as many as the art has \
                     pixels there, instead of slivers and diamonds. Some pixels are lost by that. Filling and painting come after it";
         if ui.checkbox(&mut on, "Straight pixels").on_hover_text(what).changed() {
@@ -356,6 +358,19 @@ pub fn straighten(ui: &mut Ui, s: &mut State) {
             if ui.checkbox(&mut new.mix, "mix").on_hover_text(what).changed() {
                 change = Some("mix");
             }
+            if !new.mix {
+                let what = "Each pixel of the art gets one texel, whatever its colour: none twice, and none lost as long as there are as many \
+                            texels. For tiles turned by a quarter";
+                if ui.checkbox(&mut new.each, "each once").on_hover_text(what).changed() {
+                    change = Some("each");
+                }
+            }
+            ui.weak("tall");
+            let what = "So many times as high as wide is a texel on the face. 2 for floors drawn in the usual isometric way, with their upper end \
+                        away from who looks; 0.5 is twice as wide as high";
+            if ui.add(DragValue::new(&mut tall).speed(0.01).range(0.1..=10.0).max_decimals(3)).on_hover_text(what).changed() {
+                change = Some("tall");
+            }
         }
     });
     let Some(key) = change else { return };
@@ -372,6 +387,11 @@ pub fn straighten(ui: &mut Ui, s: &mut State) {
                 d.put(&here, "size", 1)?;
                 d.set_number(&path!["straighten", "size"], f64::from(new.size))
             }
+            "tall" => {
+                d.put(&here, "tall", 1)?;
+                d.set_number(&path!["straighten", "tall"], f64::from(tall))
+            }
+            "each" => d.put(&here, "each", new.each),
             _ => d.put(&here, "mix", new.mix),
         }
     });
@@ -423,6 +443,23 @@ pub fn open(ui: &mut Ui, s: &mut State) {
     if ui.checkbox(&mut now, "gaps stay open").on_hover_text(what).changed() {
         s.done();
         s.edit("open", |d| d.put_face(&name, "open", now.then(|| true.into())));
+    }
+}
+
+/// Whether the chosen face keeps what was drawn over its edge. Only there if its edge cuts through texels.
+pub fn overhang(ui: &mut Ui, s: &mut State) {
+    let Some(l) = &s.loaded else { return };
+    let (wish, face) = (&l.model.wishes[s.face], &l.model.faces[s.face]);
+    if wish.same.is_some() || !face.is_flat() || face.is_rectangle() {
+        return;
+    }
+    let (mut now, name) = (wish.overhang, face.name.clone());
+    let what = "Texels are not cut at the edge of this face, but stand out over it as the art does, or leave a gap: for what fits into its \
+                neighbours like teeth, such as tiles";
+    if ui.checkbox(&mut now, "overhang").on_hover_text(what).changed() {
+        s.done();
+        // Said either way, as it may be so for all faces.
+        s.edit("overhang", |d| d.put_face(&name, "overhang", Some(now.into())));
     }
 }
 

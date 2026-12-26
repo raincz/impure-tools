@@ -77,7 +77,7 @@ impl Mesh {
             let polygons = (0..all / 2 - 1).map(|i| one(i).map(|k| number(f.corners[k])).to_vec()).collect();
             (polygons, Some((0..all / 2 - 1).map(|i| one(i).map(|k| round(f.outline()[k].to_array())).to_vec()).collect()))
         };
-        self.faces.push(MeshFace { name: f.name.clone(), polygons, layout, sheet: f.sheet });
+        self.faces.push(MeshFace { name: f.name.clone(), polygons, layout, sheet: f.see_through() });
     }
 
     /// Each face in a form that can have a texture.

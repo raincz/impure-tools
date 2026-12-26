@@ -273,6 +273,9 @@ pub struct FaceSpec {
     pub from: Option<Vec<String>>,
     /// What its main picture shows as empty stays so, whatever others have there.
     pub open: Option<bool>,
+    /// Texels are never cut at the edge of the face: each belongs to it whole, or not at all, as its picture has something there or not. So
+    /// what was drawn over the edge is kept, and beside each other such faces fit like the art did.
+    pub overhang: Option<bool>,
     /// What to do about texels no picture shows, one way after the other. Without any they stay open.
     #[serde(default)]
     pub fill: Vec<Fill>,
@@ -571,6 +574,8 @@ pub struct Wish {
     pub same: Option<usize>,
     pub from: Option<Vec<usize>>,
     pub open: bool,
+    /// See [`Face::overhang`], which a rectangle does not have, whatever is wished.
+    pub overhang: bool,
     pub fill: Vec<Fill>,
 }
 
@@ -645,10 +650,11 @@ impl Model {
         if spec.straighten.is_some_and(|s| !(0.1..=16.0).contains(&s.size)) {
             return Err("straighten: size must be from 0.1 to 16".into());
         }
+        spec.straighten.and_then(|s| s.tall).map_or(Ok(()), |t| positive(t, "straighten: tall"))?;
         if spec.resolved {
             finished(&spec)?;
         }
-        let faces = faces_of(&spec.parts)?;
+        let mut faces = faces_of(&spec.parts)?;
         let built_in = spec.parts.iter().filter_map(|p| Some((p.name.clone(), p.shape.built_in()?))).collect();
         let mut pictures: Vec<Picture> = Vec::new();
         let (mut names, mut folds) = (Vec::new(), Vec::new());
@@ -733,11 +739,13 @@ impl Model {
                     w.from = Some(from.iter().map(number).collect::<std::result::Result<_, _>>()?);
                 }
                 w.open = s.open.unwrap_or(w.open);
+                w.overhang = s.overhang.unwrap_or(w.overhang);
                 if !s.fill.is_empty() {
                     w.fill.clone_from(&s.fill);
                 }
             }
         }
+        faces = faces.into_iter().zip(&wishes).map(|(f, w)| if w.overhang { f.overhanging() } else { f }).collect();
         for (f, w) in faces.iter().zip(&wishes) {
             let Some(of) = w.same else { continue };
             let other = &faces[of];

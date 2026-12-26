@@ -2,6 +2,12 @@
 
 The version is that of all three crates together. Before 1.0 the second number goes up when something has to be changed in what uses the library, the third one otherwise. The [format of the files](docs/format.md) has a number of its own, which changes far more rarely; `impure --version` tells both.
 
+## 0.1.1, format 1, revision 3
+
+- **`straighten` can do isometric tiles**: `tall` for texels that are not square on the face. See [format.md](docs/format.md#tiles-with-teeth).
+- **`overhang` for a face**: texels are not cut at its edge, but stand out over it as the art does, so that tiles fit into each other like teeth. With `straighten` or without.
+- **`each` for `straighten`**: every pixel of the art gets one texel, none twice and none lost, such as on tiles turned by a quarter.
+
 ## 0.1.0, format 1, revision 3
 
 The first version.
