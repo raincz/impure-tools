@@ -3,6 +3,8 @@ name = "impure"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
+description = "Turns pictures that were drawn in a fixed perspective, as in old games, into textures for real 3D shapes"
 publish.workspace = true
 
 [dependencies]

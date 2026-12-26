@@ -7,6 +7,8 @@ exclude = ["private"]
 version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
+# Older ones may do as well, but this is the one it is tried with.
+rust-version = "1.96"
 publish = false
 
 [workspace.dependencies]

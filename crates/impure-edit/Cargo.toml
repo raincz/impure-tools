@@ -3,6 +3,8 @@ name = "impure-edit"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
+description = "The editor of impure: models of old game art, seen and changed in 3D"
 publish.workspace = true
 
 [[bin]]

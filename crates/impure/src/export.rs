@@ -92,7 +92,7 @@ pub enum Remark {
     /// Such a part of it was filled from other texels.
     Filled(f32),
     /// This picture is said to be for it, by `shows` or `from`, and gives nothing: what it has there instead, see
-    /// [`unseen`](crate::judge::unseen).
+    /// [`judge::unseen`](crate::judge::unseen).
     Unseen(String, Glance),
     /// A patch that does not fit any more, in words.
     Patch(String),
