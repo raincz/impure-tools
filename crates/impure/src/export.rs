@@ -125,7 +125,7 @@ pub fn resolve(o: &Impure) -> Result<Resolved> {
 
 /// Goes up whenever [`bake`] makes something else of the same file and pictures, be it only one texel. Who keeps what was baked makes it anew
 /// when this is another number than it was then. A test makes sure that it is not forgotten, as far as the samples show a change.
-pub const REVISION: u32 = 2;
+pub const REVISION: u32 = 3;
 
 /// What the file is called in its folder.
 pub const FILE: &str = "impure.toml";

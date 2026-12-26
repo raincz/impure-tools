@@ -2,7 +2,7 @@
 
 use crate::Result;
 use crate::filter::{Chain, FilterSpec, flooded};
-use crate::geometry::{Face, Shape};
+use crate::geometry::{Face, Shape, Stretch};
 use crate::image::{Image, Rgba};
 use crate::projection::{Projection, View, axes};
 use crate::straighten::Straighten;
@@ -107,6 +107,9 @@ pub struct Part {
     #[serde(default)]
     pub roll: f32,
     pub shape: Shape,
+    /// Done to the shape one after the other, before it is put in its place.
+    #[serde(default)]
+    pub stretch: Vec<Stretch>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -462,7 +465,7 @@ pub(crate) fn faces_of(parts: &[Part]) -> Result<Vec<Face>> {
     for p in parts {
         let [right, up, front] = axes(p.turn, p.tilt, p.roll);
         let turn = Quat::from_mat3(&Mat3::from_cols(right, up, front));
-        for (name, form) in p.shape.faces()? {
+        for (name, form) in p.shape.stretched(&p.stretch)? {
             let name = if p.name.is_empty() { name } else { format!("{}.{name}", p.name) };
             if faces.iter().any(|f| f.name == name) {
                 return Err(format!("two faces are called {name}; give the parts names").into());

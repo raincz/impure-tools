@@ -702,7 +702,9 @@ fn pick(
     all: f32,
 ) -> (Vec<Option<usize>>, Option<usize>) {
     let mut from: Vec<Option<usize>> = vec![None; w * h];
-    let most = (0..views.len()).filter(|&k| scores[k].worth > 0.0).max_by(|&a, &b| scores[a].worth.total_cmp(&scores[b].worth));
+    // Of several that are as good it is the first in the file, or the arithmetic would decide it, and otherwise for each size.
+    let top = scores.iter().map(|s| s.worth).fold(0.0, f32::max);
+    let most = (0..views.len()).find(|&k| scores[k].worth > 0.0 && scores[k].worth >= 0.99 * top);
     let mut next = most;
     let mut left: Vec<usize> = (0..views.len()).filter(|&k| Some(k) != most).collect();
     while let Some(k) = next {

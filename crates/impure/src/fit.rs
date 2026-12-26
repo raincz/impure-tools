@@ -69,14 +69,20 @@ pub fn groups(table: &Table, picture: usize) -> Vec<Group> {
     for (n, part) in table.get("part").and_then(Value::as_array).into_iter().flatten().enumerate() {
         let name = part.get("name").and_then(Value::as_str).unwrap_or_default();
         let of = |f: &&str| if name.is_empty() { !f.contains('.') } else { f.strip_prefix(name).is_some_and(|r| r.starts_with('.')) };
+        let titled = |what: String| if name.is_empty() { what } else { format!("{name} {what}") };
+        // How much, but not along which way: that is said on purpose.
+        for (k, s) in part.get("stretch").and_then(Value::as_array).into_iter().flatten().enumerate().filter(|_| faces.iter().any(of)) {
+            if let Some(by) = s.get("by") {
+                add(titled(format!("stretch {}", k + 1)), crate::path!["part", n, "stretch", k, "by"].to_vec(), by, false);
+            }
+        }
         // Of what is given corner by corner nobody wants all numbers to move.
         let shape = part
             .get("shape")
             .and_then(Value::as_table)
             .filter(|s| !matches!(s.get("kind").and_then(Value::as_str), Some("faces" | "mesh")));
         for (k, v) in shape.into_iter().flatten().filter(|(k, _)| *k != "steps" && faces.iter().any(of)) {
-            let title = if name.is_empty() { k.clone() } else { format!("{name} {k}") };
-            add(title, crate::path!["part", n, "shape", k.as_str()].to_vec(), v, false);
+            add(titled(k.clone()), crate::path!["part", n, "shape", k.as_str()].to_vec(), v, false);
         }
     }
     out

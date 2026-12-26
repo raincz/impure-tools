@@ -25,6 +25,8 @@ The version is that of all three crates together. Before 1.0 the second number g
 - A sheet that is no rectangle keeps its outline when it is baked.
 - `mesh`, a shape: geometry of the model's own, as points, polygons and their places on the texture. `impure own` and *Make it its own* in the editor write any other shape like that, so that a model no longer depends on it. What is exported is written like that too; older exports are read as before. In the library `Shape::faces` can fail, `Shape::mesh` and `Document::own_shape` are new. The shapes there are can be copied from `samples/shapes`.
 - `straighten`, at a model: its finished textures get square texels, all alike, instead of slivers and diamonds; chosen or mixed, as large as the art or larger. *Straight pixels* in the editor. Without it nothing changes. In the library `Texel`, `Model` and `Spec` have a new field.
+- Of two pictures that are equally good for a face the first in the file is taken, and no longer whichever the arithmetic favours.
+- `stretch`, at a part: its shape longer or shorter along any direction, as often as one likes, before pictures are laid on. In the editor under *Shape*; `fit` can find how much. In the library `Part` has a new field, and `Shape::mesh` takes them.
 - `minus`, a filter: what is in one picture and not in another. `hides`, at a picture: sheets that cover what is behind them there. Both are for bars and gates.
 - `open`, at a face: what is empty in its main picture stays so. In the library `Source` has a new value for that, `Empty`, and `Picture`, `PictureSpec`, `FaceSpec` and `Wish` have new fields.
 - `show` and `judge` say why a picture has nothing for a face it is meant for, such as that it sees it from behind.

@@ -285,10 +285,61 @@ fn triangles(outline: &[Vec2]) -> Option<Vec<[Vec2; 3]>> {
     Some(out)
 }
 
+/// Everything `by` times as far from a plane as it was, the one through `from` that `along` stands square on. So what has a size along that way
+/// is so many times as long, and nothing else changes.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Stretch {
+    pub along: [f32; 3],
+    pub by: f32,
+    #[serde(default)]
+    pub from: [f32; 3],
+}
+
+impl Stretch {
+    fn form(&self, form: Form) -> Result<Form> {
+        let along = Vec3::from(self.along).try_normalize().ok_or("a stretch needs a way to go: `along` has no length")?;
+        // Less than nothing would turn it inside out.
+        if !(self.by > 0.0 && self.by.is_finite()) {
+            return Err("a stretch must be by more than 0".into());
+        }
+        let way = |v: Vec3| v + along * v.dot(along) * (self.by - 1.0);
+        let from = Vec3::from(self.from);
+        let all = |p: Vec<Vec3>| p.into_iter().map(|p| from + way(p - from)).collect::<Vec<_>>();
+        Ok(match form {
+            Form::Flat(corners) => Form::Flat(all(corners)),
+            Form::Sheet(corners) => Form::Sheet(all(corners)),
+            Form::Turned { corners, up, sheet } => Form::Turned { corners: all(corners), up: way(up), sheet },
+            Form::Laid { corners, layout, sheet } => {
+                // Its places are other ones now, but what was up on it stays up.
+                let old = Face::laid(String::new(), corners.clone(), layout)?;
+                Form::Turned { corners: all(corners), up: way(-old.panels[0].down), sheet }
+            }
+            Form::Bent { line, across } => {
+                let (line, across) = (all(line), way(across));
+                let aslant = |w: &[Vec3]| (w[1] - w[0]).normalize_or_zero().dot(across.normalize_or_zero()).abs() > 1e-3;
+                if line.windows(2).any(aslant) {
+                    return Err("what is bent can only be stretched along its bends or square to them, not aslant".into());
+                }
+                Form::Bent { line, across }
+            }
+        })
+    }
+}
+
 impl Shape {
+    /// Its faces, stretched by one after the other.
+    pub fn stretched(&self, by: &[Stretch]) -> Result<Vec<(String, Form)>> {
+        let one = |(name, form): (String, Form)| {
+            let form = by.iter().try_fold(form, |form, s| s.form(form)).map_err(|e| format!("face {name}: {e}"))?;
+            Ok((name, form))
+        };
+        self.faces()?.into_iter().map(one).collect()
+    }
+
     /// The same as geometry that no longer knows how it came about.
-    pub fn mesh(&self) -> Result<Mesh> {
-        let faces = self.faces()?.into_iter().map(|(name, form)| Face::new(name, form)).collect::<Result<Vec<_>>>()?;
+    pub fn mesh(&self, by: &[Stretch]) -> Result<Mesh> {
+        let faces = self.stretched(by)?.into_iter().map(|(name, form)| Face::new(name, form)).collect::<Result<Vec<_>>>()?;
         Ok(Mesh::of(&faces))
     }
 }

@@ -151,6 +151,50 @@ pub fn shapes(ui: &mut Ui, s: &mut State) {
     }
 }
 
+/// What a shape is stretched by, one after the other. All of them anew if one is added or taken away.
+fn stretches(ui: &mut Ui, here: &[Step], part: &toml::Table, out: &mut Vec<Change>) -> Option<Vec<String>> {
+    let all = part.get("stretch").and_then(Value::as_array).cloned().unwrap_or_default();
+    let texts = || all.iter().map(|v| v.to_string()).collect::<Vec<_>>();
+    let mut new = None;
+    for (i, one) in all.iter().enumerate() {
+        let path = with(&with(here, "stretch"), i);
+        ui.horizontal_wrapped(|ui| {
+            ui.weak("stretch");
+            if let Some(by) = one.get("by") {
+                value(ui, &with(&path, "by"), "factor", by, out);
+            }
+            for key in ["along", "from"] {
+                if let Some(v) = one.get(key) {
+                    ui.weak(key);
+                    // In space, and not in pixels as others of that name.
+                    value(ui, &with(&path, key), "place", v, out);
+                }
+            }
+            if ui.small_button("x").on_hover_text("Not stretched like that any more").clicked() {
+                let mut left = texts();
+                left.remove(i);
+                new = Some(left);
+            }
+        });
+    }
+    ui.horizontal(|ui| {
+        ui.weak(if all.is_empty() { "stretch" } else { "and" });
+        for (name, along, what) in [
+            ("wider", "[1, 0, 0]", "To the left and right of its origin"),
+            ("higher", "[0, 1, 0]", "Up from its origin, which mostly is its foot"),
+            ("deeper", "[0, 0, 1]", "To the front and back of its origin"),
+        ] {
+            let more = "The whole shape, before any picture is laid on. Any other way can then be said as `along`, and what stays where it is as \
+                        `from`";
+            if ui.small_button(name).on_hover_text(format!("{what}. {more}")).clicked() {
+                let one = format!("{{ along = {along}, by = 1.1, from = [0, 0, 0] }}");
+                new = Some(texts().into_iter().chain([one]).collect());
+            }
+        }
+    });
+    new
+}
+
 /// The part of the file the chosen face is of.
 pub fn shape(ui: &mut Ui, s: &mut State) {
     let Some(name) = s.loaded.as_ref().map(|l| l.model.faces[s.face].name.clone()) else { return };
@@ -168,10 +212,11 @@ pub fn shape(ui: &mut Ui, s: &mut State) {
         if own {
             let count = |key: &str| shape.and_then(|s| s.get(key)).and_then(Value::as_array).map_or(0, Vec::len);
             ui.weak(format!("geometry of its own: {} points, {} faces", count("points"), count("faces")));
-            table(ui, &here, part, &["name", "shape", "at", "turn", "tilt", "roll"], &mut out);
+            table(ui, &here, part, &["name", "shape", "stretch", "at", "turn", "tilt", "roll"], &mut out);
         } else {
-            table(ui, &here, part, &["name", "at", "turn", "tilt", "roll"], &mut out);
+            table(ui, &here, part, &["name", "stretch", "at", "turn", "tilt", "roll"], &mut out);
         }
+        let mut list = stretches(ui, &here, part, &mut out);
         // Where it is and how it stands can be said of every shape, also if the file does not say it yet.
         ui.horizontal(|ui| {
             ui.weak("at");
@@ -201,12 +246,19 @@ pub fn shape(ui: &mut Ui, s: &mut State) {
             s.edit("move part", |d| d.put(&here, "at", "[0.0, 0.0, 0.0]".parse::<impure::edit::Value>()?));
         }
         apply(s, out);
+        if let Some(list) = list.take() {
+            s.done();
+            s.edit("stretches", |d| match &list[..] {
+                [] => d.forget(&here, "stretch"),
+                all => d.put(&here, "stretch", format!("[{}]", all.join(", ")).parse::<impure::edit::Value>()?),
+            });
+        }
         ui.horizontal(|ui| {
             cuts(ui, s, n);
             ui.menu_button("Add shape", |ui| shapes(ui, s));
             let what = "Keeps this shape as points and polygons in the model, so that it never changes because of the kind of shape it was made \
-                        from. Nothing looks different, but there are no more sizes to change or to find: do that first";
-            if !own && ui.button("Make it its own").on_hover_text(what).clicked() {
+                        from. What it is stretched by goes into it. Nothing looks different, but there are no more sizes to change or to find: do that first";
+            if (!own || part.contains_key("stretch")) && ui.button("Make it its own").on_hover_text(what).clicked() {
                 s.done();
                 s.edit("own shape", |d| d.own_shape(n).map(|_| ()));
             }

@@ -60,7 +60,8 @@ What was drawn squashed or aslant lies on its face as slivers and diamonds, each
 | `mix` | false: each takes one of the colours it covers, the one there is most of, or a thin line that would be gone otherwise. No colour is made up. true: their mean, which is smoother |
 | `off` | as if it were not said |
 
-- **It costs pixels.** Every pixel, and all of one form, cannot both be had, and `lost` in `show` says how many are gone.
+- **It costs pixels.** Every pixel, and all of one form, cannot both be had: with `size = 1` a quarter to a third of what was drawn aslant is gone, as `lost` in `show` says.
+- **With `size = 2`** nearly nothing is, but there is room again to draw a slanted pixel as steps, and unmixed one sees that. So it suits `mix`; for straight pixels without mixing stay near 1. `{ size = 1.5, fine = 4, mix = true }` is a good one to begin with.
 - **The size is that of the art**, by itself for each face. `density` sets another one, which `size` multiplies as well.
 - **What is straight already** is left alone, such as a wall seen from the front.
 - **Before it** comes all that is about pictures; `fill` and patches come after it, on the texels one sees. So a patch that was painted without it does not fit any more. What moves is never mixed.
@@ -68,6 +69,19 @@ What was drawn squashed or aslant lies on its face as slivers and diamonds, each
 ## `[[model.part]]`: the shape
 
 `name`, `shape`, `at = [x, y, z]`, and how it stands, in degrees, turned around that place: `turn` around the upright axis, `tilt` raised, `roll` turned in itself. As with a floating picture `turn` 90 looks to the right and `tilt` 90 straight up. The texture turns with the shape: what is up on it stays up on it.
+
+### Stretching a shape
+
+    stretch = [
+        { along = [1, 0, 0], by = 1.2 },
+        { along = [0, 1, 0], by = 0.9, from = [0, 1, 0] },
+    ]
+
+Said of a part, for a shape that is nearly right: a copied one, or one that has no sizes any more. Everything gets `by` times as long in the direction `along`, one after the other as they stand there. **What stays where it is** is the plane through `from`, square to `along`: the origin of the shape if left out, so what stands on its foot grows upwards, and what is around its middle to both sides.
+
+It is done to the points themselves, in the shape's own space, before the part is turned and moved and before any picture is laid on. So nothing is stretched on the textures: they are made for the shape as it is then. That is the difference to `size` in `[[show]]`, which makes a finished model larger.
+
+`along` may be any direction, also aslant. Only what is bent, such as a lid or the inside of an arch, can be stretched just along its bends or square to them. Less than 1 presses it together; a mirror it is not, so `by` is more than 0. `impure fit MODEL PICTURE "stretch 1"` finds the first of them from anchors (`"PART stretch 1"` if the part has a name), and `vary MODEL part.0.stretch.0.by 0.8 1.2 0.05` tries values. *Make it its own* puts what is stretched into the geometry.
 
 | `kind` | Sizes | Faces |
 |---|---|---|
@@ -107,7 +121,7 @@ The other kinds are ways to begin. How they are made may change with the library
 
 These are the same three things every program for 3D models has: in an OBJ file `v`, `f` and `vt`, with the axes as they are here. They can say more than the library can do. **So far a face is one flat polygon, or a strip of rectangles side by side that is bent one way**, like a lid or the inside of an arch, and its layout does not stretch it. Anything else is refused with a word about why. When more becomes possible, what is written today stays as it is.
 
-**Shapes to copy** are in [samples/shapes](../samples/shapes), each a file of its own: the built-in ones in this form, and whatever is added to them. Copy the `shape` into a part of your model, also in place of one of the built-in kinds: the faces are called the same. The copy is yours, and nothing that happens to the sample changes it. They have the sizes their first line says; for others begin with the kind, set its sizes, and make it your own.
+**Shapes to copy** are in [samples/shapes](../samples/shapes), each a file of its own: the built-in ones in this form, and whatever is added to them. Copy the `shape` into a part of your model, also in place of one of the built-in kinds: the faces are called the same. The copy is yours, and nothing that happens to the sample changes it. They have the sizes their first line says; for others [stretch](#stretching-a-shape) them, or begin with the kind, set its sizes, and make it your own.
 
 ## `[[model.picture]]`
 

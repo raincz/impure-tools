@@ -2078,3 +2078,101 @@ fn filling_painting_and_frames_go_with_straight_pixels() {
     let r = remap(&Model::new(toml::from_str::<Spec>(&more).unwrap(), load).unwrap(), None);
     assert!(r.warnings.is_empty() && r.textures[0].px[5].color == [1, 2, 3, 255]);
 }
+
+#[test]
+fn of_two_that_are_as_good_the_first_is_taken_at_any_size() {
+    // From both ends of something that lies there, in a view without perspective.
+    let one = |name: &str, turn: u32| {
+        format!(
+            "[[picture]]\nname = \"{name}\"\nfile = \"{name}\"\nturn = {turn}\n\
+             projection = {{ kind = \"linear\", origin = [40, 40], x = [16, -8], y = [0, -19.6], z = [16, 8] }}\n"
+        )
+    };
+    let part = "[[part]]\nshape = { kind = \"plane\", size = [1.37, 0.62], facing = \"up\" }\n";
+    for (first, second) in [(one("a", 0), one("b", 180)), (one("b", 180), one("a", 0))] {
+        for more in ["", "density = 41\n", "straighten = {}\n", "straighten = { size = 1.7 }\n", "straighten = { size = 2, fine = 7 }\n"] {
+            let m = read(&format!("{more}{part}{first}{second}"), &numbered(80, 80)).unwrap();
+            let t = &remap(&m, None).textures[0];
+            assert!(t.base == Some(0) && t.scores[0].used > 0.9, "{more}: {:?}", t.scores.iter().map(|s| s.used).collect::<Vec<_>>());
+        }
+    }
+}
+
+#[test]
+fn a_stretched_shape_is_the_one_with_other_sizes() {
+    let faces = |part: &str| read(&format!("[[part]]\nat = [0.3, 0, 0]\nturn = 25\n{part}\n"), &numbered(2, 2)).unwrap().faces;
+    let same = |a: &str, b: &str| {
+        let (a, b) = (faces(a), faces(b));
+        assert_eq!(a.len(), b.len());
+        for (a, b) in a.iter().zip(&b) {
+            assert!(a.name == b.name && a.size.distance(b.size) < 1e-4, "{}: {} {}", a.name, a.size, b.size);
+            for on in [glam::vec2(0.0, 0.0), glam::vec2(1.0, 0.3), glam::vec2(0.4, 1.0)] {
+                assert!(a.at(on * a.size).distance(b.at(on * b.size)) < 1e-4, "{} at {on}", a.name);
+            }
+        }
+    };
+    let wide = "{ along = [2, 0, 0], by = 1.5 }";
+    same(
+        &format!("shape = {{ kind = \"block\", size = [1, 1, 1] }}\nstretch = [{wide}, {{ along = [0, 1, 0], by = 0.5 }}]"),
+        "shape = { kind = \"block\", size = [1.5, 0.5, 1] }",
+    );
+    // One after the other, and from where one says: from above the upper end stays.
+    same(
+        "shape = { kind = \"block\", size = [1, 1, 1] }\nstretch = [{ along = [0, 1, 0], by = 3 }, { along = [0, 1, 0], by = 0.5, from = [0, 4, 0] }]",
+        "shape = { kind = \"faces\", faces = [{ name = \"front\", corners = [[-0.5, 2, 0.5], [0.5, 2, 0.5], [0.5, 3.5, 0.5], [-0.5, 3.5, 0.5]] }, \
+         { name = \"right\", corners = [[0.5, 2, 0.5], [0.5, 2, -0.5], [0.5, 3.5, -0.5], [0.5, 3.5, 0.5]] }, \
+         { name = \"back\", corners = [[0.5, 2, -0.5], [-0.5, 2, -0.5], [-0.5, 3.5, -0.5], [0.5, 3.5, -0.5]] }, \
+         { name = \"left\", corners = [[-0.5, 2, -0.5], [-0.5, 2, 0.5], [-0.5, 3.5, 0.5], [-0.5, 3.5, -0.5]] }, \
+         { name = \"top\", corners = [[-0.5, 3.5, 0.5], [0.5, 3.5, 0.5], [0.5, 3.5, -0.5], [-0.5, 3.5, -0.5]] }, \
+         { name = \"bottom\", corners = [[-0.5, 2, -0.5], [0.5, 2, -0.5], [0.5, 2, 0.5], [-0.5, 2, 0.5]] }] }",
+    );
+    // An arch, with its lining: as it is, and as geometry of its own.
+    let arch = "shape = { kind = \"arch\", size = [1, 1], depth = 0.2, opening = [0.5, 0.8], rise = 0.25 }\n";
+    let deep = "stretch = [{ along = [0, 0, 1], by = 2 }]";
+    same(&format!("{arch}{deep}"), &arch.replace("depth = 0.2", "depth = 0.4"));
+    let own = |text: &str| {
+        let mut d = Document::new(&format!("[[part]]\n{text}\n")).unwrap();
+        assert!(d.own_shape(0).unwrap());
+        d.text().replace("[[part]]\n", "")
+    };
+    let mesh = own(arch);
+    same(&format!("{mesh}{deep}"), &format!("{arch}{deep}"));
+    // Which takes in what it is stretched by, at first or later.
+    for all in [own(&format!("{arch}{deep}")), own(&format!("{mesh}{deep}"))] {
+        assert!(!all.contains("stretch"), "{all}");
+        same(&all, &arch.replace("depth = 0.2", "depth = 0.4"));
+    }
+}
+
+#[test]
+fn a_shape_may_be_stretched_aslant_unless_it_is_bent() {
+    let load = |shape: &str, stretch: &str| read(&format!("[[part]]\nshape = {shape}\nstretch = [{stretch}]\n"), &numbered(2, 2));
+    let (block, aslant) = ("{ kind = \"block\", size = [1, 1, 1] }", "{ along = [1, 1, 0], by = 2 }");
+    let faces = load(block, aslant).unwrap().faces;
+    // Its corner on the diagonal is twice as far from the origin.
+    let far = faces[0].corners.iter().map(|c| c.dot(glam::vec3(1.0, 1.0, 0.0).normalize())).fold(0.0, f32::max);
+    assert!((far - 2.0 * 1.5 / 2f32.sqrt()).abs() < 1e-4, "{far}");
+    let arch = "{ kind = \"arch\", size = [1, 1], depth = 0.2, opening = [0.5, 0.8], rise = 0.25 }";
+    assert!(load(arch, aslant).is_ok(), "square to the way through it");
+    let error = |shape: &str, stretch: &str| load(shape, stretch).err().unwrap().to_string();
+    assert!(error(arch, "{ along = [1, 0, 1], by = 2 }").contains("aslant"));
+    assert!(error(block, "{ along = [0, 0, 0], by = 2 }").contains("no length"));
+    assert!(error(block, "{ along = [1, 0, 0], by = -1 }").contains("more than 0"));
+}
+
+#[test]
+fn how_much_a_shape_is_stretched_can_be_found() {
+    // Drawn of a block that is 1.3 wide and 0.8 high.
+    let look = "[[picture]]\nfile = \"p-200x200\"\nprojection = { kind = \"flat\", pixels = 100, origin = [100, 150] }\n";
+    let real = model(&format!("[[part]]\nshape = {{ kind = \"block\", size = [1.3, 0.8, 1] }}\n{look}"), None);
+    let anchors = clicked(&real, &CORNERS[..4]);
+    let begin = format!(
+        "[[part]]\nshape = {{ kind = \"block\", size = [1, 1, 1] }}\nstretch = [{{ along = [1, 0, 0], by = 1 }}, {{ along = [0, 1, 0], by = 1 }}]\n{look}{anchors}\n"
+    );
+    let table: toml::Table = toml::from_str(&begin).unwrap();
+    let all = groups(&table, 0);
+    let knobs: Vec<_> = all.iter().filter(|g| g.name.starts_with("stretch")).flat_map(|g| g.knobs.iter().cloned()).collect();
+    assert_eq!(knobs.len(), 2);
+    let found = fit(&table, 0, &knobs, [200, 200]).unwrap();
+    assert!((found.values[0] - 1.3).abs() < 0.01 && (found.values[1] - 0.8).abs() < 0.01, "{:?}", found.values);
+}

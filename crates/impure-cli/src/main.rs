@@ -40,7 +40,7 @@ export, look from and judge take the whole file as well.
   vary MODEL WHAT FROM TO STEP        try values for a number of the model, such as part.0.shape.ridge, and say which fits best
   fit MODEL PICTURE [WHAT ...] [--write]
                                       find where a picture was drawn from by its anchors; WHAT: other numbers than the usual ones, such as
-                                      at, eye, sizes or size of a shape; --write: put it into the model
+                                      at, eye, sizes, size of a shape or 'stretch 1'; --write: put it into the model
   kinds MODEL PICTURE [--write]       which kind of projection suits its anchors best: a plane, a camera that looks level, or any camera
   duplicate MODEL PICTURE [--mirrored] the picture once more in the model, with all that is said of it; --mirrored: turned over and from the
                                       other side, for the other half of what is known to be even

@@ -467,20 +467,30 @@ impl Document {
     }
 
     /// Its shape as geometry of the model's own, in place of the kind and sizes it was made from: nothing changes, and nothing can any more
-    /// because of that kind of shape. Its place and how it stands are left as they are. False if it is so already.
+    /// because of that kind of shape. What it was stretched by goes into it as well. Its place and how it stands are left as they are. False if
+    /// it is so already.
     pub fn own_shape(&mut self, part: usize) -> Result<bool> {
         #[derive(serde::Deserialize)]
         struct Only {
             shape: crate::geometry::Shape,
+            #[serde(default)]
+            stretch: Vec<crate::geometry::Stretch>,
         }
         let here = path!["part", part, "shape"];
         let now = self.item(&here).map_err(|_| format!("there is no part {part} with a shape"))?;
         let value = now.as_value().ok_or("its shape is not written as `shape = { ... }`")?.clone().decorated("", "");
-        let Only { shape } = toml::from_str(&format!("shape = {value}"))?;
-        if matches!(shape, crate::geometry::Shape::Mesh(_)) {
+        let by = self
+            .item(&path!["part", part])?
+            .get("stretch")
+            .map(|s| s.as_value().ok_or("its stretch is not written as a list"))
+            .transpose()?;
+        let by = by.map_or(String::new(), |b| format!("stretch = {}\n", b.clone().decorated("", "")));
+        let Only { shape, stretch } = toml::from_str(&format!("shape = {value}\n{by}"))?;
+        if matches!(shape, crate::geometry::Shape::Mesh(_)) && stretch.is_empty() {
             return Ok(false);
         }
-        self.set(&here, shape.mesh()?.text().parse::<Value>()?)?;
+        self.set(&here, shape.mesh(&stretch)?.text().parse::<Value>()?)?;
+        self.forget(&path!["part", part], "stretch")?;
         Ok(true)
     }
 
