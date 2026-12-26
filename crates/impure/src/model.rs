@@ -5,6 +5,7 @@ use crate::filter::{Chain, FilterSpec, flooded};
 use crate::geometry::{Face, Shape};
 use crate::image::{Image, Rgba};
 use crate::projection::{Projection, View, axes};
+use crate::straighten::Straighten;
 use glam::{Mat3, Quat, Vec2, Vec3};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -24,6 +25,8 @@ pub struct Spec {
     pub resolved: bool,
     #[serde(default)]
     pub pick: Pick,
+    /// The finished textures in a raster of their own, with square texels.
+    pub straighten: Option<Straighten>,
     #[serde(default, rename = "part")]
     pub parts: Vec<Part>,
     #[serde(default, rename = "picture")]
@@ -581,6 +584,7 @@ pub struct Model {
     pub resolved: bool,
     pub tall: f32,
     pub pick: Pick,
+    pub straighten: Option<Straighten>,
     pub faces: Vec<Face>,
     /// One for each face.
     pub wishes: Vec<Wish>,
@@ -630,6 +634,12 @@ impl Model {
     pub fn new(spec: Spec, mut picture: impl FnMut(&Path) -> Result<Image>) -> Result<Model> {
         let positive = |v: f32, what: &str| if v > 0.0 && v.is_finite() { Ok(()) } else { Err(format!("{what} must be more than 0")) };
         positive(spec.tall, "tall")?;
+        if spec.straighten.is_some_and(|s| !(1..=32).contains(&s.fine)) {
+            return Err("straighten: fine must be from 1 to 32".into());
+        }
+        if spec.straighten.is_some_and(|s| !(0.1..=16.0).contains(&s.size)) {
+            return Err("straighten: size must be from 0.1 to 16".into());
+        }
         if spec.resolved {
             finished(&spec)?;
         }
@@ -742,14 +752,24 @@ impl Model {
             }
             patches.push(Patch { face, image: picture(&p.file)?, file: p.file, made_for: p.made_for });
         }
-        Ok(Model { name: spec.name, resolved: spec.resolved, tall: spec.tall, pick: spec.pick, faces, wishes, pictures, patches })
+        Ok(Model {
+            name: spec.name,
+            resolved: spec.resolved,
+            tall: spec.tall,
+            pick: spec.pick,
+            straighten: spec.straighten,
+            faces,
+            wishes,
+            pictures,
+            patches,
+        })
     }
 }
 
 /// Whoever says that nothing is left to be found out is taken at their word, so what would then be passed over must not be there.
 fn finished(spec: &Spec) -> Result<()> {
     let wrong = |what: &str| Err(format!("{what}, but the file is resolved: change what it was made from, or take that word out").into());
-    if !spec.patches.is_empty() || !spec.faces.is_empty() {
+    if !spec.patches.is_empty() || !spec.faces.is_empty() || spec.straighten.is_some() {
         return wrong("there are patches or wishes for faces");
     }
     for p in &spec.pictures {

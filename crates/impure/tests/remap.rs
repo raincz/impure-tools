@@ -1981,3 +1981,100 @@ fn a_shape_that_is_the_models_own_changes_nothing() {
         assert!(again.text == b.text && again.pictures == b.pictures, "{shape}\n{}\n{}", b.text, again.text);
     }
 }
+
+/// A floor in perspective, each pixel of which is another one.
+fn squashed(more: &str, picture: &str) -> String {
+    format!(
+        "tall = 1.2\n{more}\n[[part]]\nshape = {{ kind = \"plane\", size = [1, 1], facing = \"up\" }}\n[[picture]]\n{picture}\nat = [0, 0, -0.5]\n\
+         projection = {{ kind = \"steps\", sizes = [170, 102], between = \"perspective\", middle = [104, 68.5], eye = 0.39 }}\n"
+    )
+}
+
+#[test]
+fn straightened_pixels_are_square_and_still_those_of_the_art() {
+    let art = numbered(208, 135);
+    let load = |more: &str| read(&squashed(more, "file = \"p\""), &art).unwrap();
+    let texture = |more: &str| remap(&load(more), None).textures.remove(0);
+    let (now, straight) = (texture(""), texture("straighten = {}"));
+    // As many as there are pixels, on a square of the screen.
+    let pixels = now.px.iter().map(|x| x.pixel).collect::<std::collections::HashSet<_>>().len() as f32;
+    assert!((straight.w as f32 / straight.h as f32 / 1.2 - 1.0).abs() < 0.03, "{} x {}", straight.w, straight.h);
+    assert!(((straight.w * straight.h) as f32 / pixels - 1.0).abs() < 0.05, "{} x {} and {pixels}", straight.w, straight.h);
+    assert!(straight.px.iter().all(|x| x.color == art.get(x.pixel[0], x.pixel[1])), "none that is not in the art");
+    // Each is one that lies there.
+    let m = load("");
+    for (i, x) in straight.px.iter().enumerate() {
+        let at = m.pictures[0].place(&m.faces, 0, straight.middle(&m.faces[0], i)).unwrap();
+        assert!((at.x - x.pixel[0] as f32 - 0.5).abs() < 3.0 && (at.y - x.pixel[1] as f32 - 0.5).abs() < 1.6, "{at} {:?}", x.pixel);
+    }
+    let mixed = texture("straighten = { mix = true }");
+    assert!((mixed.w, mixed.h) == (straight.w, straight.h) && mixed.px.iter().any(|x| x.color != art.get(x.pixel[0], x.pixel[1])));
+    // The size may be said, and switched off it is as if it were not there.
+    let said = texture("density = 48\nstraighten = { fine = 2 }");
+    assert_eq!((said.w, said.h), (48, 40));
+    // Twice as large, and what is left of the pixels is more.
+    let large = texture("straighten = { size = 2 }");
+    assert!(large.w.abs_diff(2 * straight.w) <= 1 && large.h.abs_diff(2 * straight.h) <= 1);
+    let kept = |t: &Texture| t.px.iter().map(|x| x.pixel).collect::<std::collections::HashSet<_>>().len() as f32 / pixels;
+    assert!(kept(&large) > 0.9 && kept(&large) > kept(&straight) + 0.1, "{} {}", kept(&straight), kept(&large));
+    // Looked at once only each texel is what is at its middle, mixed or not.
+    let [once, same] = ["", ", mix = true"].map(|m| texture(&format!("straighten = {{ fine = 1{m} }}")));
+    assert!(once.px.iter().zip(&same.px).all(|(a, b)| a.color == b.color));
+    let half = texture("straighten = { size = 4, fine = 4 }");
+    assert!(half.px.iter().all(|x| x.color == art.get(x.pixel[0], x.pixel[1])) && half.w.abs_diff(4 * straight.w) <= 2);
+    assert!(read(&squashed("straighten = { size = 0 }", "file = \"p\""), &art).is_err());
+    let off = texture("straighten = { off = true }");
+    assert!((off.w, off.h) == (now.w, now.h) && off.px.iter().zip(&now.px).all(|(a, b)| a.color == b.color));
+    assert!(read(&squashed("straighten = { fine = 0 }", "file = \"p\""), &art).is_err());
+}
+
+#[test]
+fn what_is_straight_is_left_alone() {
+    for more in ["", "tall = 1.2\n"] {
+        let text = |s: &str| format!("{more}{s}\n{BLOCK}{FRONT}");
+        let [a, b] = ["", "straighten = {}"].map(|s| remap(&read(&text(s), &numbered(80, 80)).unwrap(), None).textures.remove(0));
+        assert!((a.w, a.h) == (b.w, b.h) && a.px.iter().zip(&b.px).all(|(a, b)| a.color == b.color), "{more}");
+    }
+}
+
+#[test]
+fn a_thin_line_is_not_lost_when_pixels_are_straightened() {
+    // Joints one pixel wide that go away from who looks, on a floor of one colour.
+    let art = Image::from_fn(208, 135, |x, y| if (x + y / 9) % 17 == 0 { [20, 20, 20, 255] } else { [160, 120, 90, 255] });
+    let share = |more: &str| {
+        let t = remap(&read(&squashed(more, "file = \"p\""), &art).unwrap(), None).textures.remove(0);
+        t.share(|t| t.color[0] == 20)
+    };
+    let (now, straight) = (share(""), share("straighten = {}"));
+    assert!(straight > 0.8 * now && straight < 2.5 * now, "{now} {straight}");
+}
+
+#[test]
+fn filling_painting_and_frames_go_with_straight_pixels() {
+    // Two frames, of which the second is darker; the right part is in neither.
+    let art = |dark: u8| Image::from_fn(208, 135, |x, y| if x < 120 { [x as u8, y as u8, 90 - dark, 255] } else { [0; 4] });
+    let text = squashed("straighten = { mix = true }", "name = \"p\"\nframes = [\"0\", \"50\"]")
+        + "[[face]]\nname = \"top\"\nfill = [\"nearest\"]\n";
+    let load = |f: &Path| f.to_str().unwrap().parse().map(art).map_err(|_| "none".into());
+    let m = Model::new(toml::from_str::<Spec>(&text).unwrap(), load).unwrap();
+    let r = remap(&m, None);
+    let t = &r.textures[0];
+    assert!(t.share(|t| t.source == Source::Filled) > 0.1 && t.share(|t| t.source == Source::Open) == 0.0);
+    let (a, b) = (r.frame(&m, 0), r.frame(&m, 1));
+    for (a, b) in a.textures[0].px.iter().zip(&b.textures[0].px) {
+        assert!(
+            a.color[..2] == b.color[..2] && (a.color[2], b.color[2]) == (90, 40),
+            "the same pixel of each frame: {:?} {:?}",
+            a.color,
+            b.color
+        );
+    }
+    // A patch is as large as what one sees, and lies on it untouched.
+    let mut edited = t.image();
+    edited.px[5] = [1, 2, 3, 255];
+    let laid = patch(t, &edited).unwrap();
+    let more = format!("{text}[[patch]]\nface = \"top\"\nfile = \"laid\"\nmade_for = {:?}\n", t.made_for);
+    let load = |f: &Path| if f == Path::new("laid") { Ok(laid.clone()) } else { load(f) };
+    let r = remap(&Model::new(toml::from_str::<Spec>(&more).unwrap(), load).unwrap(), None);
+    assert!(r.warnings.is_empty() && r.textures[0].px[5].color == [1, 2, 3, 255]);
+}

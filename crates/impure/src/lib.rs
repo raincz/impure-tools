@@ -37,6 +37,7 @@ pub mod relief;
 pub mod remap;
 pub mod slice;
 pub mod solid;
+pub mod straighten;
 
 pub use glam;
 

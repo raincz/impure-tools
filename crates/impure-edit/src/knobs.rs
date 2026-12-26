@@ -265,6 +265,56 @@ pub fn pick(ui: &mut Ui, s: &mut State) {
     }
 }
 
+/// Whether the finished textures get a raster of their own.
+pub fn straighten(ui: &mut Ui, s: &mut State) {
+    let Some(l) = &s.loaded else { return };
+    let now = l.model.straighten.filter(|s| !s.off);
+    let (mut on, mut new) = (now.is_some(), now.unwrap_or_default());
+    let mut change = None;
+    ui.horizontal(|ui| {
+        let what = "The last thing done to the textures of this model: every face gets square texels, all alike, and about as many as the art has \
+                    pixels there, instead of slivers and diamonds. Some pixels are lost by that. Filling and painting come after it";
+        if ui.checkbox(&mut on, "Straight pixels").on_hover_text(what).changed() {
+            change = Some("off");
+        }
+        if now.is_some() {
+            ui.weak("size");
+            let what = "So many times as large as the art. 2: twice as wide and high, so fewer pixels are lost, and those that are left are drawn \
+                        with several texels";
+            if ui.add(DragValue::new(&mut new.size).speed(0.01).range(0.1..=16.0).max_decimals(2).suffix("x")).on_hover_text(what).changed() {
+                change = Some("size");
+            }
+            ui.weak("supersampling");
+            let what = "So many times as fine as the art it is looked at first. With 4x and a size of 2x each texel is made of 2 x 2 places: \
+                        their mean if mixed, or else the colour most of them have";
+            if ui.add(DragValue::new(&mut new.fine).speed(0.05).range(1..=32).suffix("x")).on_hover_text(what).changed() {
+                change = Some("fine");
+            }
+            let what = "The mean of all colours a texel covers. Otherwise it is one of them, and always a pixel of the art";
+            if ui.checkbox(&mut new.mix, "mix").on_hover_text(what).changed() {
+                change = Some("mix");
+            }
+        }
+    });
+    let Some(key) = change else { return };
+    s.edit(&format!("straighten {key}"), |d| {
+        if !d.has("straighten") {
+            return d.put(&[], "straighten", "{}".parse::<impure::edit::Value>()?);
+        }
+        let here = path!["straighten"];
+        match key {
+            "off" if on => d.forget(&here, "off"),
+            "off" => d.put(&here, "off", true),
+            "fine" => d.put(&here, "fine", new.fine as i64),
+            "size" => {
+                d.put(&here, "size", 1)?;
+                d.set_number(&path!["straighten", "size"], f64::from(new.size))
+            }
+            _ => d.put(&here, "mix", new.mix),
+        }
+    });
+}
+
 pub fn same(ui: &mut Ui, s: &mut State) {
     let Some(l) = &s.loaded else { return };
     let (faces, wishes) = (&l.model.faces, &l.model.wishes);

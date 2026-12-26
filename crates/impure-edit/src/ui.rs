@@ -412,6 +412,7 @@ fn textures(ui: &mut Ui, s: &mut State) {
         s.flat = true;
     }
     knobs::pick(ui, s);
+    knobs::straighten(ui, s);
     knobs::shape(ui, s);
     ui.separator();
     let faces = s.loaded.as_ref().map_or(0, |l| l.model.faces.len());

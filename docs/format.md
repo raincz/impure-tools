@@ -44,7 +44,26 @@ A picture is never tied to a face. It lands on what is before it, unless `shows`
 | `name` | has to be there: a folder is called like it when it is exported |
 | `tall` | if it is another one for this model |
 | `density` | texels to a unit, across; down there are as many divided by `tall`, so that each is square on such a screen. Left out, each face has as many as it takes, across and down, to keep every pixel of the pictures it is made of |
+| `straighten` | all pixels square and alike: [below](#straight-pixels) |
 | `pick` | `{ margin = 0.25, patch = 0.05, least = 0.05 }`: when one picture takes over from another. `margin`: it must be so much finer, here a quarter; 0 is always the finest, with a seam wherever that changes. `patch`: on such a part of the face at least, in one piece. `least`: where a picture has less than this part of the pixels to a unit that the finest one of the face has, it counts as not there, however fine the texture is; 0 leaves nothing out. In the editor the first two are above the textures, where several pictures show the chosen face. See [picking](design.md#picking) |
+
+### Straight pixels
+
+    straighten = { size = 1, fine = 4, mix = false }
+
+What was drawn squashed or aslant lies on its face as slivers and diamonds, each of another form, and that looks wrong even if every one is in its place. This lays each finished texture out anew: **square texels, all alike, and about as many as the art has pixels there.** On the model they may well be seen aslant, but that is as one expects. It is said of a `[[model]]`; `{}` is enough. In the editor it is *Straight pixels*, above the textures.
+
+| | |
+|---|---|
+| `size` | so many times as large as the art the texture gets, across and down; 1. With 2 fewer pixels are lost, and it takes four times the room |
+| `fine` | supersampling: so many times as fine as the art the face is looked at first; 4. With `size = 2` that leaves 2 x 2 places for each texel. 1: only what is at its middle |
+| `mix` | false: each takes one of the colours it covers, the one there is most of, or a thin line that would be gone otherwise. No colour is made up. true: their mean, which is smoother |
+| `off` | as if it were not said |
+
+- **It costs pixels.** Every pixel, and all of one form, cannot both be had, and `lost` in `show` says how many are gone.
+- **The size is that of the art**, by itself for each face. `density` sets another one, which `size` multiplies as well.
+- **What is straight already** is left alone, such as a wall seen from the front.
+- **Before it** comes all that is about pictures; `fill` and patches come after it, on the texels one sees. So a patch that was painted without it does not fit any more. What moves is never mixed.
 
 ## `[[model.part]]`: the shape
 
@@ -432,7 +451,7 @@ Tiles of a floor that were drawn one by one have jagged edges, which fit only in
 - **All commands and the editor read it**, so anybody can look into it: `impure show`, `impure look`, `impurer`. What each picture gave, and what was lost, `show` and `judge` tell of the file it was made from.
 - To bake it again changes nothing.
 - **The same comes out every time**, to the byte.
-- **No colour is made up.** Every texel is one pixel of one picture, never a mixture. As long as nothing changes colours (`gain`, `gamma`, `gradient`, `make`), a game can hand over numbers of its palette as grey and gets them back exactly. This is a promise.
+- **No colour is made up.** Every texel is one pixel of one picture, never a mixture. As long as nothing changes colours (`gain`, `gamma`, `gradient`, `make`, `straighten` with `mix`), a game can hand over numbers of its palette as grey and gets them back exactly. This is a promise.
 - **It says what may be a mistake**: faces that nothing is on, or that are partly open or filled, and pictures that have nothing for a face they are meant for. What is an error is for the game to say.
 
 Each texture is as fine as it takes to keep the pixels it is made of, see `density`. Faces with nothing on them are left out, and named. Of a sheet only the part with something on it is kept. Faces that are the `same` share a picture. See-through pixels have the colour of the nearest one that is there, so that smoothed edges stay clean. Of a face that moves `NAME.png` is the first frame and the others are `NAME.frame2.png` and so on; one that looks like an earlier one is not written again. `--mesh` adds an OBJ file for each model.

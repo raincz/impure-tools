@@ -6,6 +6,7 @@ use crate::model::{Fill, Glance, Model, Picture};
 use crate::projection::View;
 use crate::projection::density;
 use crate::raster::{Hits, hits_where};
+use crate::straighten::{Raster, raster, straighten};
 use glam::{Vec2, Vec3, Vec3Swizzles, vec2};
 use std::collections::{HashSet, VecDeque};
 
@@ -32,13 +33,15 @@ pub struct Texel {
     pub pixel: [usize; 2],
     /// Pixels of that picture to a texel, in the worse direction; 0 without a picture.
     pub density: f32,
+    /// If it moves and does not show what is at its middle: the place on the face that it shows.
+    pub on: Option<Vec2>,
     /// If it is filled: the texel it was taken from in the end.
     pub like: Option<usize>,
     /// If it is from a picture with frames: what the best picture that stands still has there, to be seen where a frame has nothing.
     pub below: Rgba,
 }
 
-const NOTHING: Texel = Texel { color: [0; 4], source: Source::Open, pixel: [0; 2], density: 0.0, like: None, below: [0; 4] };
+const NOTHING: Texel = Texel { color: [0; 4], source: Source::Open, pixel: [0; 2], density: 0.0, on: None, like: None, below: [0; 4] };
 
 /// What one picture has to give to one face, in parts of the face.
 #[derive(Debug, Clone, Copy, Default)]
@@ -130,7 +133,7 @@ impl Remap {
                     if let Source::Picture(k) = t.px[i].source
                         && !m.pictures[k].frames.is_empty()
                     {
-                        let at = m.pictures[k].place(&m.faces, n, t.middle(face, i));
+                        let at = m.pictures[k].place(&m.faces, n, t.px[i].on.unwrap_or(t.middle(face, i)));
                         let color = at.map_or([0; 4], |at| m.pictures[k].color(frame, Some(n), at.xy() + ASIDE));
                         t.px[i].color = if color[3] > 0 { color } else { t.px[i].below };
                     }
@@ -172,6 +175,10 @@ struct FaceSight {
     on: Vec<bool>,
     /// How fine a picture is that has a pixel for each texel, in pixels to a unit. More than that is of no use.
     full: f32,
+    /// With fewer pixels to a unit a picture was left out.
+    least: f32,
+    /// If something else is made of it in the end.
+    raster: Option<Raster>,
     /// For each picture, texel by texel. Empty if it is not to be used here.
     views: Vec<Vec<Option<Seen>>>,
 }
@@ -190,7 +197,7 @@ impl Sight {
             (!p.off).then(|| hits_where(&m.faces, &p.view, p.image.w, p.image.h, FINE, |f, _| !m.faces[f].sheet))
         });
         hide(m, &mut seen);
-        Sight { faces: each(&m.faces, |n, _| face_sight(m, n, &seen)) }
+        Sight { faces: each(&m.faces, |n, _| straight_sight(m, n, &seen)) }
     }
 
     /// `without`: as if that picture were not there. The textures stay as large as they are with it.
@@ -217,7 +224,7 @@ fn hide(m: &Model, seen: &mut [Option<Hits>]) {
     let mut sheets: Vec<usize> = pictures.iter().flat_map(|&k| m.pictures[k].hides.iter().map(|&f| own(f))).collect();
     sheets.sort_unstable();
     sheets.dedup();
-    let textures = each(&sheets, |_, &n| texture(m, n, &face_sight(m, n, seen), None, &mut Vec::new()));
+    let textures = each(&sheets, |_, &n| texture(m, n, &face_sight(m, n, seen, m.wishes[n].density), None, &mut Vec::new()));
     let there = |f: usize, on: Vec2| {
         let t = sheets.iter().position(|&s| s == own(f)).map(|k| &textures[k]);
         t.is_some_and(|t| t.px[t.texel(&m.faces[f], on)].color[3] > 0)
@@ -360,7 +367,21 @@ fn finest(m: &Model, n: usize, allowed: &[bool], seen: &[Option<Hits>]) -> Optio
     best
 }
 
-fn face_sight(m: &Model, n: usize, seen: &[Option<Hits>]) -> FaceSight {
+/// The same, if it is to be [straightened](crate::straighten) as fine as that takes.
+fn straight_sight(m: &Model, n: usize, seen: &[Option<Hits>]) -> FaceSight {
+    let Some(how) = m.straighten.filter(|s| !s.off && m.wishes[n].same.is_none()) else {
+        return face_sight(m, n, seen, m.wishes[n].density);
+    };
+    // As many texels as it takes, whatever is wished for in the end.
+    let s = face_sight(m, n, seen, None);
+    let t = picked(m, n, &s, None);
+    let Some(r) = raster(how, &t, &m.faces[n], m.tall, m.wishes[n].density, LARGEST as usize) else { return s };
+    let size = vec2((r.size[0] * r.parts[0]) as f32, (r.size[1] * r.parts[1]) as f32);
+    let allowed: Vec<bool> = s.views.iter().map(|v| !v.is_empty()).collect();
+    FaceSight { full: s.full, raster: Some(r), ..sight_of(m, n, seen, &allowed, size / m.faces[n].size, s.least) }
+}
+
+fn face_sight(m: &Model, n: usize, seen: &[Option<Hits>], density: Option<f32>) -> FaceSight {
     let wish = &m.wishes[n];
     let wanted =
         |k: usize| wish.from.as_ref().is_none_or(|f| f.contains(&k)) && m.pictures[k].shows.as_ref().is_none_or(|f| f.contains(&n));
@@ -375,7 +396,7 @@ fn face_sight(m: &Model, n: usize, seen: &[Option<Hits>]) -> FaceSight {
     let best = finest(m, n, &real, seen).or_else(|| finest(m, n, &allowed, seen));
     // Measured against the finest picture and not in texels, or a finer texture would have less on it.
     let least = m.pick.least * best.unwrap_or(0.0);
-    if let Some(d) = wish.density {
+    if let Some(d) = density {
         return sight_of(m, n, seen, &allowed, square(d), least);
     }
     let Some(rate) = best else {
@@ -484,7 +505,7 @@ fn sight_of(m: &Model, n: usize, seen: &[Option<Hits>], allowed: &[bool], rate: 
     let views = (0..m.pictures.len()).map(view).collect();
     // Not by what a texel has of it: with texels that are not square one picture would win for how it lies.
     let full = rate.x.max(rate.y * m.tall).max(1e-6);
-    FaceSight { w, h, on, full, views }
+    FaceSight { w, h, on, full, raster: None, least, views }
 }
 
 /// The middle of a texel, measured in space.
@@ -493,6 +514,37 @@ fn middle(face: &Face, w: usize, h: usize, i: usize) -> Vec2 {
 }
 
 fn texture(m: &Model, n: usize, sight: &FaceSight, without: Option<usize>, warnings: &mut Vec<(usize, String)>) -> Texture {
+    let (face, wish) = (&m.faces[n], &m.wishes[n]);
+    let mut t = picked(m, n, sight, without);
+    if let Some(r) = sight.raster {
+        let [w, h] = r.size;
+        t = Texture { w, h, px: straighten(&t, face, r, NOTHING), made_for: made_for(face, w, h), ..t };
+    }
+    let (w, h) = (t.w, t.h);
+    wish.fill.iter().for_each(|&way| fill(&mut t, way));
+    for p in m.patches.iter().filter(|p| p.face == n) {
+        if p.made_for != t.made_for || (p.image.w, p.image.h) != (w, h) {
+            warnings.push((
+                n,
+                format!(
+                    "{}: the patch {} was painted for another shape or size of this face ({}, now {}, {w} x {h}) and is left out",
+                    face.name,
+                    p.file.display(),
+                    p.made_for,
+                    t.made_for
+                ),
+            ));
+            continue;
+        }
+        for (texel, &c) in t.px.iter_mut().zip(&p.image.px).filter(|(t, c)| c[3] > 0 && t.source != Source::Outside) {
+            *texel = Texel { color: if c[3] == ERASE { [0; 4] } else { [c[0], c[1], c[2], 255] }, source: Source::Patch, ..NOTHING };
+        }
+    }
+    t
+}
+
+/// What each texel is of the pictures, before anything is filled or painted.
+fn picked(m: &Model, n: usize, sight: &FaceSight, without: Option<usize>) -> Texture {
     let (face, wish, on) = (&m.faces[n], &m.wishes[n], &sight.on);
     let (w, h) = (sight.w, sight.h);
     let mut t = Texture {
@@ -538,8 +590,17 @@ fn texture(m: &Model, n: usize, sight: &FaceSight, without: Option<usize>, warni
         } else if empty(i) {
             texel.source = Source::Empty;
         } else if let Some((k, s)) = from.0[i].and_then(|k| Some((k, at(&views, k, i)?))) {
-            *texel =
-                Texel { color: s.color, source: Source::Picture(k), pixel: s.pixel, density: s.density, like: None, below: below(k, i) };
+            // Only what moves has to know it later.
+            let on = (!m.pictures[k].frames.is_empty() && sight.raster.is_some()).then(|| middle(face, w, h, i));
+            *texel = Texel {
+                color: s.color,
+                source: Source::Picture(k),
+                pixel: s.pixel,
+                density: s.density,
+                on,
+                like: None,
+                below: below(k, i),
+            };
             used[k] += 1;
         }
     }
@@ -550,25 +611,6 @@ fn texture(m: &Model, n: usize, sight: &FaceSight, without: Option<usize>, warni
         }
     }
 
-    wish.fill.iter().for_each(|&way| fill(&mut t, way));
-    for p in m.patches.iter().filter(|p| p.face == n) {
-        if p.made_for != t.made_for || (p.image.w, p.image.h) != (w, h) {
-            warnings.push((
-                n,
-                format!(
-                    "{}: the patch {} was painted for another shape or size of this face ({}, now {}, {w} x {h}) and is left out",
-                    face.name,
-                    p.file.display(),
-                    p.made_for,
-                    t.made_for
-                ),
-            ));
-            continue;
-        }
-        for (texel, &c) in t.px.iter_mut().zip(&p.image.px).filter(|(t, c)| c[3] > 0 && t.source != Source::Outside) {
-            *texel = Texel { color: if c[3] == ERASE { [0; 4] } else { [c[0], c[1], c[2], 255] }, source: Source::Patch, ..NOTHING };
-        }
-    }
     t
 }
 
