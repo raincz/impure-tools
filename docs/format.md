@@ -350,7 +350,7 @@ One object that is something else from each side. What it consists of are models
 
 In the editor *Impure*, above everything else, is for what is shown from where. Beside it is each model, to be changed by itself, and + for another one. A model can be duplicated there, to give it another picture. What was drawn from one side only needs no copy for the other: *repeat*, *mirrored, on the other side*, shows the same model once more, turned over. On the command line `FILE.toml:NAME` is one of them.
 
-In the library, `object::angles` gives the angles for the way from the object to the eye, and `Show::much` how much of a model is there.
+In the library, `object::angles` gives the angles for the way from the object to the eye, and `Show::much` how much of a model is there. Where two that take turns lie in the same place, mix their colours by that. Laid over each other with that much opacity, they would let what is behind shine through.
 
 ## `[[model.patch]]`: by hand
 

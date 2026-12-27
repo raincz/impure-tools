@@ -301,12 +301,18 @@ fn one(ui: &mut Ui, s: &mut State, n: usize, a: &Show, count: usize, from: [f32;
             // What is always there neither comes nor goes.
             let always = a.around[1] - a.around[0] >= 360.0 && a.above[1] - a.above[0] >= 180.0;
             if !always {
-                ui.weak("fade").on_hover_text("So many degrees it takes to come or go");
+                ui.weak("fade").on_hover_text("So many degrees it takes to come or go, half of them on each side of an end");
             }
             let most = (a.around[1] - a.around[0]).min(a.above[1] - a.above[0]);
-            if !always && number(ui, &mut new.fade, 0.2, 0.0..=most) {
-                let to = new.fade;
-                change = Some(("fade", Box::new(move |d| put(d, n, "fade", &[to]))));
+            if !always {
+                let r = ui.add(DragValue::new(&mut new.fade).speed(0.2).range(0.0..=most).max_decimals(2).suffix("°"));
+                if r.changed() {
+                    let to = new.fade;
+                    change = Some(("fade", Box::new(move |d| put(d, n, "fade", &[to]))));
+                }
+                if a.fade > 0.0 {
+                    ui.weak(format!("±{}°", (a.fade * 50.0).round() / 100.0)).on_hover_text("On each side of where the range ends");
+                }
             }
         });
         // How high one looks from matters seldom, and is easily taken for the other angle.

@@ -2,6 +2,10 @@
 
 The version is that of all three crates together. Before 1.0 the second number goes up when something has to be changed in what uses the library, the third one otherwise. The [format of the files](docs/format.md) has a number of its own, which changes far more rarely; `impure --version` tells both.
 
+## Not released yet
+
+- **What fades is blended**, in the editor and in `look`: the models that take turns are mixed by how much of each is there, 100 % together, and nothing behind them shines through. Until now each texel was of one or the other. For who draws with the library: `Scene::blend` and `object::mixed`.
+
 ## 0.1.1, format 1, revision 3
 
 - **`straighten` can do isometric tiles**: `tall` for texels that are not square on the face. See [format.md](docs/format.md#tiles-with-teeth).

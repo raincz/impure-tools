@@ -9,10 +9,10 @@
 
 use crate::Result;
 use crate::geometry::Face;
-use crate::image::Image;
+use crate::image::{Image, Rgba};
 use crate::model::{Model, Spec};
 use crate::projection::View;
-use crate::raster::{Hits, hits_in_order};
+use crate::raster::{Hit, Hits, hits_in_order};
 use crate::remap::Texture;
 use glam::{Quat, Vec2, Vec3};
 use serde::Deserialize;
@@ -145,16 +145,35 @@ impl Show {
 }
 
 /// [`Show::much`] for who keeps these numbers in a way of their own.
-pub fn much([a, b]: [f32; 2], [low, high]: [f32; 2], fade: f32, [around, above]: [f32; 2]) -> f32 {
+pub fn much(around: [f32; 2], above: [f32; 2], fade: f32, from: [f32; 2]) -> f32 {
+    let [along, high] = turns(around, above, fade, from);
+    along.much * high.much
+}
+
+/// How much of something is there by one of its two ranges, and which end of that is near: whether it comes there or goes.
+#[derive(Clone, Copy)]
+struct Turn {
+    much: f32,
+    comes: bool,
+}
+
+impl Turn {
+    /// Its share of the way from 0 to 1. What goes has the beginning and what comes the end, so that these two never meet.
+    fn share(self) -> [f32; 2] {
+        if self.comes { [1.0 - self.much, 1.0] } else { [0.0, self.much] }
+    }
+}
+
+/// Around, and how high. No range is narrower than its fade, so only one of its ends is near.
+fn turns([a, b]: [f32; 2], [low, high]: [f32; 2], fade: f32, [around, above]: [f32; 2]) -> [Turn; 2] {
     let along = if b - a >= 360.0 {
-        1.0
+        Turn { much: 1.0, comes: false }
     } else if fade == 0.0 {
         // Where one ends the next begins, and never both.
-        f32::from((around - a).rem_euclid(360.0) < b - a)
+        Turn { much: f32::from((around - a).rem_euclid(360.0) < b - a), comes: false }
     } else {
-        let middle = (a + b) / 2.0;
-        let off = ((around - middle + 180.0).rem_euclid(360.0) - 180.0).abs();
-        (((b - a) / 2.0 - off) / fade + 0.5).clamp(0.0, 1.0)
+        let off = (around - (a + b) / 2.0 + 180.0).rem_euclid(360.0) - 180.0;
+        Turn { much: (((b - a) / 2.0 - off.abs()) / fade + 0.5).clamp(0.0, 1.0), comes: off < 0.0 }
     };
     // Beyond straight up and down there is nothing to come from.
     let end = |inside: f32, pole: bool| match (pole, fade == 0.0) {
@@ -163,7 +182,8 @@ pub fn much([a, b]: [f32; 2], [low, high]: [f32; 2], fade: f32, [around, above]:
         _ => (inside / fade + 0.5).clamp(0.0, 1.0),
     };
     let below = if fade == 0.0 && high < 90.0 { f32::from(above < high) } else { end(high - above, high >= 90.0) };
-    along * end(above - low, low <= -90.0) * below
+    let over = end(above - low, low <= -90.0);
+    [along, Turn { much: over * below, comes: over < below }]
 }
 
 /// A sequence of frames that is played over and over, by all models of an object in step.
@@ -414,7 +434,53 @@ impl Scene {
         self.of.iter().map(|p| shows[p.show]).collect()
     }
 
-    /// What one sees of it. `textures`: those of each model. What is only partly there has holes in a pattern. `clear`: one looks through
+    /// What is there while something fades: several states, each with its weight, 1 together. In each a model is there or not, and never two
+    /// that take turns, nor neither of them. So a mixture of finished pictures of these has nothing shining through from behind.
+    fn states(&self, from: [f32; 2]) -> Vec<(f32, Vec<bool>)> {
+        // Less than that nobody sees.
+        const LEAST: f32 = 1e-3;
+        let turns: Vec<[Turn; 2]> = self.shows.iter().map(|s| turns(s.around, s.above, s.fade, from)).collect();
+        let steps = |k: usize| {
+            let seen = turns.iter().filter(|t| t.iter().all(|t| t.much > LEAST));
+            let mut at: Vec<f32> = seen.flat_map(|t| t[k].share()).filter(|v| (LEAST..=1.0 - LEAST).contains(v)).chain([0.0]).collect();
+            at.sort_by(f32::total_cmp);
+            at.dedup_by(|b, a| *b - *a < LEAST);
+            at.push(1.0);
+            at.windows(2).map(|w| ((w[0] + w[1]) / 2.0, w[1] - w[0])).collect::<Vec<_>>()
+        };
+        let mut out: Vec<(f32, Vec<bool>)> = Vec::new();
+        for (around, wide) in steps(0) {
+            for (above, high) in steps(1) {
+                let within = |t: Turn, at: f32| t.share()[0] <= at && at < t.share()[1];
+                let there: Vec<bool> = turns.iter().map(|t| within(t[0], around) && within(t[1], above)).collect();
+                match out.iter_mut().find(|o| o.1 == there) {
+                    Some(o) => o.0 += wide * high,
+                    None => out.push((wide * high, there)),
+                }
+            }
+        }
+        out
+    }
+
+    /// What one sees of it, to be [`mixed`]: one picture, or while something fades one for each state it is between, with its weight. For
+    /// `textures` and `clear` see [`seen`](Scene::seen).
+    pub fn blend(&self, textures: &[&[Texture]], view: &View, from: [f32; 2], clear: bool, w: usize, h: usize) -> Vec<(f32, Hits)> {
+        let one = |(weight, shown): (f32, Vec<bool>)| {
+            let there = |n: usize, on: Vec2| shown[self.of[n].show] && self.solid(textures, clear, n, on);
+            (weight, hits_in_order(&self.faces, view, w, h, 1, there, |n| self.of[n].show))
+        };
+        self.states(from).into_iter().map(one).collect()
+    }
+
+    fn solid(&self, textures: &[&[Texture]], clear: bool, n: usize, on: Vec2) -> bool {
+        let (p, f) = (self.of[n], &self.faces[n]);
+        let t = &textures[p.model][p.face];
+        let i = t.texel(f, on);
+        if clear { t.px[i].color[3] > 0 } else { t.there(f, i) }
+    }
+
+    /// The same as a single picture, for who can see only one thing in each place: what is only partly there has holes in a pattern. Two
+    /// textures that lie differently have different holes, so [`blend`](Scene::blend) looks better. `textures`: those of each model. `clear`: one looks through
     /// whatever has nothing on it, as in a game, and not only through sheets.
     pub fn seen(&self, textures: &[&[Texture]], view: &View, from: [f32; 2], clear: bool, w: usize, h: usize) -> Hits {
         let much = self.much(from);
@@ -422,11 +488,31 @@ impl Scene {
             let (p, f) = (self.of[n], &self.faces[n]);
             let t = &textures[p.model][p.face];
             let i = t.texel(f, on);
-            (much[n] >= 1.0 || through(much[n], i % t.w, i / t.w, p.show % 2 == 1))
-                && (if clear { t.px[i].color[3] > 0 } else { t.there(f, i) })
+            (much[n] >= 1.0 || through(much[n], i % t.w, i / t.w, p.show % 2 == 1)) && self.solid(textures, clear, n, on)
         };
         hits_in_order(&self.faces, view, w, h, 1, there, |n| self.of[n].show)
     }
+}
+
+/// The picture of a [`blend`](Scene::blend). `color` is that of a place, None where nothing is; how opaque a pixel is says how much of it is
+/// not the background.
+pub fn mixed(blend: &[(f32, Hits)], color: impl Fn(&Hit) -> Option<Rgba>) -> Vec<Rgba> {
+    let one = |i: usize| {
+        let (mut sum, mut there) = ([0.0; 3], 0.0);
+        for (weight, hits) in blend {
+            if let Some(c) = hits.px[i].as_ref().and_then(&color) {
+                let much = weight * f32::from(c[3]) / 255.0;
+                (0..3).for_each(|k| sum[k] += much * f32::from(c[k]));
+                there += much;
+            }
+        }
+        if there <= 0.0 {
+            return [0; 4];
+        }
+        let [r, g, b] = sum.map(|v| (v / there).round() as u8);
+        [r, g, b, (there * 255.0).round() as u8]
+    };
+    (0..blend.first().map_or(0, |b| b.1.px.len())).map(one).collect()
 }
 
 /// From where one looks at something, as `around` and `above`: `to` is the way from it to the eye, in its own space. For what goes by the
@@ -464,6 +550,52 @@ mod tests {
         }
         let behind = show([135.0, 225.0], [-90.0, 90.0], 0.0);
         assert_eq!([180.0, -180.0, -140.0, 0.0, 134.0].map(|a| behind.much([a, 0.0])), [1.0, 1.0, 1.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn what_fades_is_mixed_to_a_whole() {
+        // Four quarters, each once for low and once for high, over something that is always there.
+        let mut shows = vec![Show::always(0)];
+        for k in 0..4 {
+            let m = k as f32 * 90.0;
+            shows.extend([[-90.0, 40.0], [40.0, 90.0]].map(|above| show([m - 45.0, m + 45.0], above, 20.0)));
+        }
+        let scene = Scene { faces: Vec::new(), of: Vec::new(), shows };
+        for from in (-180..180).flat_map(|a| [0.0, 33.0, 40.0, 45.5, 80.0].map(|h| [a as f32 + 0.3, h])) {
+            let states = scene.states(from);
+            assert!((states.iter().map(|s| s.0).sum::<f32>() - 1.0).abs() < 1e-3);
+            assert!(states.iter().all(|s| s.1[0] && s.1[1..].iter().filter(|t| **t).count() == 1), "{from:?}: {states:?}");
+            for (n, s) in scene.shows.iter().enumerate() {
+                let much: f32 = states.iter().filter(|t| t.1[n]).map(|t| t.0).sum();
+                assert!((much - s.much(from)).abs() < 5e-3, "{from:?}, {n}: {much}");
+            }
+        }
+        assert_eq!((scene.states([0.0, 0.0]).len(), scene.states([45.0, 0.0]).len(), scene.states([45.0, 40.0]).len()), (1, 2, 4));
+    }
+
+    #[test]
+    fn fades_that_do_not_fit_together_are_still_one_picture() {
+        let shows = vec![show([-90.0, 0.0], [-90.0, 90.0], 20.0), show([0.0, 90.0], [-90.0, 90.0], 10.0)];
+        let scene = Scene { faces: Vec::new(), of: Vec::new(), shows };
+        let weights = |around: f32| {
+            let states = scene.states([around, 0.0]);
+            let of = |there: [bool; 2]| states.iter().filter(|s| s.1 == there).map(|s| s.0).sum::<f32>();
+            [of([true, false]), of([true, true]), of([false, true]), of([false, false])]
+        };
+        // Too little: the background has the rest. Too much: both are there for as long as they overlap.
+        for (around, is) in [(-5.0, [0.75, 0.0, 0.0, 0.25]), (2.5, [0.25, 0.125, 0.625, 0.0]), (5.0, [0.0, 0.25, 0.75, 0.0])] {
+            let now = weights(around);
+            assert!(now.iter().zip(is).all(|(a, b)| (a - b).abs() < 1e-3), "{around}: {now:?}");
+        }
+    }
+
+    #[test]
+    fn two_colours_are_mixed_and_nothing_stays_nothing() {
+        let hits = |face: Option<usize>| Hits { w: 1, h: 1, px: vec![face.map(|face| Hit { face, on: Vec2::ZERO, away: 1.0 })] };
+        let color = |h: &Hit| Some([[200, 0, 0, 255], [0, 100, 0, 255]][h.face]);
+        assert_eq!(mixed(&[(0.5, hits(Some(0))), (0.5, hits(Some(1)))], color), [[100, 50, 0, 255]]);
+        assert_eq!(mixed(&[(0.4, hits(Some(0))), (0.6, hits(None))], color), [[200, 0, 0, 102]]);
+        assert_eq!(mixed(&[(1.0, hits(None))], color), [[0; 4]]);
     }
 
     #[test]

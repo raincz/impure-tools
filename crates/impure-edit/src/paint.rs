@@ -6,6 +6,7 @@ use impure::check::Fit;
 use impure::glam::Vec2;
 use impure::image::Rgba;
 use impure::model::Model;
+use impure::object::mixed;
 use impure::raster::Hits;
 use impure::remap::{Source, Texture, seen, with_neighbours};
 use std::collections::HashMap;
@@ -248,13 +249,15 @@ pub fn whole(ctx: &egui::Context, s: &mut State, size: [usize; 2]) -> Option<egu
         let [w, h] = size;
         let Ok(view) = orbit.view(w, h) else { return image(w, h, vec![Color32::TRANSPARENT; w * h]) };
         let textures = o.textures(frame);
-        let hits = o.scene.seen(&textures, &view, [orbit.yaw, orbit.pitch], clear, w, h);
+        let blend = o.scene.blend(&textures, &view, [orbit.yaw, orbit.pitch], clear, w, h);
         let look = |h: &impure::raster::Hit| {
             let p = o.scene.of[h.face];
             let t = &textures[p.model][p.face];
-            texel(t, t.texel(&o.scene.faces[h.face], h.on), colors, false)
+            let c = texel(t, t.texel(&o.scene.faces[h.face], h.on), colors, false);
+            // Whole or not at all.
+            (c != Color32::TRANSPARENT).then(|| c.to_array())
         };
-        image(w, h, hits.px.iter().map(|h| h.as_ref().map_or(Color32::TRANSPARENT, look)).collect())
+        image(w, h, mixed(&blend, look).into_iter().map(|[r, g, b, a]| Color32::from_rgba_unmultiplied(r, g, b, a)).collect())
     };
     Some(s.cache.get(ctx, Place::Model, key, draw))
 }

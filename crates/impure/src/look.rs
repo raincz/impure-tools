@@ -4,7 +4,7 @@ use crate::Result;
 use crate::geometry::Face;
 use crate::image::{Image, Rgba};
 use crate::model::Model;
-use crate::object::Impure;
+use crate::object::{Impure, mixed};
 use crate::projection::{Projection, View};
 use crate::raster::{Hit, Hits};
 use crate::remap::{Remap, Texture, seen};
@@ -356,7 +356,7 @@ struct Thing<'a> {
 pub fn model(m: &Model, r: &Remap, yaw: f32, pitch: f32, plain: bool) -> Result<Image> {
     let color = |h: Hit| r.textures[h.face].px[r.textures[h.face].texel(&m.faces[h.face], h.on)].color;
     let thing = Thing { faces: &m.faces, there: vec![true; m.faces.len()], names: m.faces.iter().map(|f| f.name.clone()).collect() };
-    outside(&thing, yaw, pitch, plain, |view, w, h| seen(m, &r.textures, view, w, h), color)
+    outside(&thing, yaw, pitch, plain, |view, w, h| vec![(1.0, seen(m, &r.textures, view, w, h))], color)
 }
 
 /// A whole object, as one sees it from there, with the names of the models that are shown. `r`: for each of its models.
@@ -373,7 +373,7 @@ pub fn object(o: &Impure, r: &[Remap], yaw: f32, pitch: f32, plain: bool) -> Res
         there: scene.much([yaw, pitch]).into_iter().map(|m| m > 0.0).collect(),
         names: scene.of.iter().map(|p| o.models[p.model].name.clone()).collect(),
     };
-    outside(&thing, yaw, pitch, plain, |view, w, h| scene.seen(&textures, view, [yaw, pitch], true, w, h), color)
+    outside(&thing, yaw, pitch, plain, |view, w, h| scene.blend(&textures, view, [yaw, pitch], true, w, h), color)
 }
 
 fn outside(
@@ -381,7 +381,7 @@ fn outside(
     yaw: f32,
     pitch: f32,
     plain: bool,
-    seen: impl Fn(&View, usize, usize) -> Hits,
+    seen: impl Fn(&View, usize, usize) -> Vec<(f32, Hits)>,
     color: impl Fn(Hit) -> Rgba,
 ) -> Result<Image> {
     let [w, h] = [1000, 750];
@@ -395,8 +395,12 @@ fn outside(
         Projection::Camera { eye: eye.to_array(), to: middle.to_array(), focal: h as f32 * 1.4, middle: [w as f32 / 2.0, h as f32 / 2.0] };
     let view = View::new(&camera, 0.0, [0.0; 3], 1.0, |_| None)?;
     let hits = seen(&view, w, h);
-    let mut out =
-        Image::from_fn(w, h, |x, y| hits.px[y * w + x].map(&color).filter(|c| c[3] > 0).map_or(BACK, |c| [c[0], c[1], c[2], 255]));
+    let px = mixed(&hits, |h| Some(color(*h)).filter(|c| c[3] > 0).map(|c| [c[0], c[1], c[2], 255]));
+    let over = |c: Rgba, k: usize| ((u32::from(c[k]) * u32::from(c[3]) + u32::from(BACK[k]) * (255 - u32::from(c[3])) + 127) / 255) as u8;
+    let mut out = Image::from_fn(w, h, |x, y| {
+        let c = px[y * w + x];
+        [over(c, 0), over(c, 1), over(c, 2), 255]
+    });
     if !plain {
         let place = |f: usize, on: Vec2| view.place(t.faces[f].at(on), f, on).map(|p| p.truncate());
         let faces: Vec<usize> = (0..t.faces.len()).filter(|&f| t.there[f] && looks_here(&view, t.faces, f)).collect();
@@ -410,9 +414,8 @@ fn outside(
         for of in faces.chunk_by(|&a, &b| t.names[a] == t.names[b]) {
             // In the middle of what one sees of it.
             let (sum, count) = hits
-                .px
                 .iter()
-                .enumerate()
+                .flat_map(|(_, h)| h.px.iter().enumerate())
                 .filter(|(_, h)| h.is_some_and(|h| of.contains(&h.face)))
                 .fold((Vec2::ZERO, 0), |(s, n), (i, _)| (s + vec2((i % w) as f32, (i / w) as f32), n + 1));
             if count > 0 {
