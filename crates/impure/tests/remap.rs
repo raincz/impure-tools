@@ -16,6 +16,7 @@ use impure::path;
 use impure::raster::hits;
 use impure::remap::{Remap, Source, Texture, lost, patch, remap, with_neighbours};
 use impure::slice::propose;
+use impure::straighten::Straighten;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -275,6 +276,12 @@ fn colours_that_differ_in_tone_are_measured() {
     let m = model(&[BLOCK, FRONT, &dark].concat(), None);
     let tone = remap(&m, None).textures[0].scores[1].tone.unwrap();
     assert!(tone.iter().all(|t| (t - 2.0).abs() < 1e-3), "{tone:?}");
+    // Also under something made up that goes before all others, which has none itself.
+    let over = "[[picture]]\nname = \"over\"\nmake = { kind = \"gradient\", from = [0, 0, 0], to = [0, 0, 0], size = [80, 8] }\nweight = 9999\n\
+                projection = { kind = \"flat\", pixels = 80, origin = [40, 60] }\n";
+    let scores =
+        remap(&model(&[BLOCK, FRONT, &dark, over].concat(), Some(&[BLOCK, FRONT, &dark].concat())), None).textures[0].scores.clone();
+    assert!(scores[1].tone == Some(tone) && scores[2].tone.is_none(), "{:?}", scores.iter().map(|s| s.tone).collect::<Vec<_>>());
 }
 
 #[test]
@@ -2027,6 +2034,182 @@ fn straightened_pixels_are_square_and_still_those_of_the_art() {
     let off = texture("straighten = { off = true }");
     assert!((off.w, off.h) == (now.w, now.h) && off.px.iter().zip(&now.px).all(|(a, b)| a.color == b.color));
     assert!(read(&squashed("straighten = { fine = 0 }", "file = \"p\""), &art).is_err());
+}
+
+#[test]
+fn pixels_are_straightened_into_the_projection_they_are_seen_in() {
+    let art = numbered(208, 135);
+    let text = |more: &str| squashed(more, "file = \"p\"").replace("68.5", "68");
+    let load = |more: &str| read(&text(more), &art);
+    let texture = |more: &str| remap(&load(more).unwrap(), None).textures.remove(0);
+    let into = |eye: &str, more: &str| format!("density = 600\nstraighten = {{ angle = 90, {eye}, focal = 255{more} }}");
+    let differ = |a: &Texture, b: &Texture| {
+        assert_eq!((a.w, a.h), (b.w, b.h));
+        a.px.iter().zip(&b.px).filter(|(a, b)| a.color != b.color).count() as f32 / a.px.len() as f32
+    };
+    // Into that it was drawn in: 170 wide at its near edge and 102 at the far one is 1.5 and 2.5 away. Each pixel is as it was.
+    let drawn = texture("density = 600");
+    let face = &load("").unwrap().faces[0];
+    // The colours in the middle of each pixel of the screen, seen from there.
+    let on_the_screen = |t: &Texture, before: f32| {
+        let mut all = Vec::new();
+        for y in 1..200 {
+            let away = 0.39 / 1.2 * 255.0 / (y as f32 + 0.5);
+            for x in (-104..104).filter(|_| (before..before + 1.0).contains(&away)) {
+                let on = Vec2::new((x as f32 + 0.5) * away / 255.0 + 0.5, 1.0 - (away - before));
+                if (0.0..1.0).contains(&on.x) {
+                    all.push(t.px[t.texel(face, on)].color);
+                }
+            }
+        }
+        all
+    };
+    let near = texture(&into("eye = [0.39, 1.5]", ""));
+    let [a, b] = [&drawn, &near].map(|t| on_the_screen(t, 1.5));
+    let same = a.iter().zip(&b).filter(|(a, b)| a == b).count() as f32 / a.len() as f32;
+    assert!(a.len() > 2000 && same > 0.99, "{same} of {}", a.len());
+    // As large as it takes, four texels for the smallest pixel, and no larger further away.
+    assert_eq!((near.w, near.h), (680, 147));
+    // It is looked at finely enough by itself: with a line in every fifth column all of it gets its share, however small the pixels are.
+    let lines = Image::from_fn(208, 135, |x, _| if x % 5 == 0 { [0, 0, 0, 255] } else { [250, 250, 250, 255] });
+    for size in [1, 2, 4] {
+        let how = format!("straighten = {{ angle = 90, eye = [0.39, 1.5], focal = 255, mix = true, size = {size} }}");
+        let t = remap(&read(&text(&how), &lines).unwrap(), None).textures.remove(0);
+        let light = t.px.iter().map(|x| (f32::from(x.color[0]) / 250.0).powf(2.2)).sum::<f32>() / t.px.len() as f32;
+        assert!((light - 0.8).abs() < 0.03, "{size}: {light}");
+    }
+    // Pixels half as large are the same as those of a screen that is twice as fine.
+    let half = texture(&into("eye = [0.39, 2.5]", ", size = 2"));
+    assert_eq!(differ(&half, &texture(&into("eye = [0.39, 2.5]", "").replace("focal = 255", "focal = 510"))), 0.0);
+    // Seen from a step back a pixel of the screen has several of the art, and gets the colour of one of them, or their mean.
+    let further = texture(&into("eye = [0.39, 2.5]", ""));
+    assert!(further.w * further.h * 4 < near.w * near.h && further.px.iter().all(|x| x.color == art.get(x.pixel[0], x.pixel[1])));
+    let checked = Image::from_fn(208, 135, |x, y| if (x + y) % 2 == 0 { [250, 250, 250, 255] } else { [0, 0, 0, 255] });
+    let grey = |more: &str| {
+        let m = read(&text(&into("eye = [0.39, 2.5]", more)), &checked).unwrap();
+        remap(&m, None).textures[0].share(|x| (1..250).contains(&x.color[0]))
+    };
+    assert!(grey("") == 0.0 && grey(", mix = true") > 0.5);
+    // What there is most of in a pixel has it, though the mean is nearer to something else.
+    let lined =
+        Image::from_fn(208, 135, |x, _| if x % 5 < 3 { [0, 0, 0, 255] } else { [[120, 120, 120, 255], [250, 250, 250, 255]][x % 5 - 3] });
+    let m = read(&text(&into("eye = [0.39, 6]", "").replace("focal = 255", "focal = 60")), &lined).unwrap();
+    let dark = remap(&m, None).textures[0].share(|x| x.color[0] == 0);
+    assert!(dark > 0.7, "{dark}");
+    // All of one pixel of that screen has one colour. From the side it is another one.
+    let on_screen = |t: &Texture, aside: f32| {
+        let mut all = std::collections::HashMap::new();
+        for (i, x) in t.px.iter().enumerate() {
+            let p = Vec2::new((i % t.w) as f32 + 0.5, (i / t.w) as f32 + 0.5) / Vec2::new(t.w as f32, t.h as f32);
+            let away = 2.5 + 1.0 - p.y;
+            let at = [(p.x - 0.5 - aside) * 255.0 / away, 0.39 / 1.2 * 255.0 / away].map(|v| (v + 1e-4).floor() as i32);
+            all.entry(at).or_insert_with(std::collections::HashSet::new).insert(x.color);
+        }
+        all.values().filter(|c| c.len() > 1).count() as f32 / all.len() as f32
+    };
+    let aside = texture(&into("eye = [0.39, 2.5]", ", aside = 1"));
+    let of = [on_screen(&further, 0.0), on_screen(&aside, 1.0), on_screen(&aside, 0.0)];
+    assert!(of[0] < 0.03 && of[1] < 0.03 && of[2] > 0.5, "{of:?}");
+    // Without an eye an angle only says how high a texel is: at 60 degrees twice.
+    assert_eq!(differ(&texture("straighten = { angle = 60 }"), &texture("straighten = { tall = 2.4 }")), 0.0);
+    for wrong in ["angle = 90", "eye = [0.4, 1]", "focal = 9", "aside = 1", "angle = 91, eye = [1, 1], focal = 9"] {
+        assert!(load(&format!("straighten = {{ {wrong} }}")).is_err(), "{wrong}");
+    }
+}
+
+#[test]
+fn a_square_is_straightened_for_all_places_at_once() {
+    let text = squashed("density = 300", "file = \"p\"").replace("[[p", "[[model.p").replace("tall = 1.2\n", "");
+    let text = format!("format = 1\ntall = 1.2\n[[model]]\nname = \"m\"\n{text}");
+    let art = numbered(208, 135);
+    let o = Impure::parse(&text, std::path::Path::new("a.toml"), |_| Ok(art.clone())).unwrap();
+    let ahead = Straighten { angle: 90.0, eye: Some([0.39, 1.0]), focal: Some(200.0), ..Default::default() };
+    let all = ahead.places(2, 1);
+    assert_eq!(all.len(), 9);
+    let there = |a: usize, s: i32| all.iter().position(|p| (p.ahead, p.side) == (a, s)).unwrap();
+    // The eye may be right above the near edge of the square one stands on, and what is ahead to the right has it on its left.
+    assert_eq!((all[there(0, 0)].how.eye, all[there(1, 0)].how), (Some([0.39, 0.0]), ahead));
+    assert_eq!((all[there(2, 1)].how.eye, all[there(2, 1)].how.aside), (Some([0.39, 2.0]), -1.0));
+    let ways: Vec<Straighten> =
+        all.iter().map(|p| p.how).chain([Straighten::default(), Straighten { off: true, ..Default::default() }]).collect();
+    let done = impure::export::resolve_each(&o, &ways).unwrap();
+    assert_eq!(done.len(), 11);
+    for (how, one) in ways.iter().zip(&done) {
+        let mut alone = o.clone();
+        alone.models[0].straighten = Some(*how);
+        let alone = impure::export::resolve(&alone).unwrap();
+        assert!(alone.impure.models[0].pictures[0].image == one.impure.models[0].pictures[0].image, "{how:?}: the same as by itself");
+    }
+    let image = |a, s| &done[there(a, s)].impure.models[0].pictures[0].image;
+    assert!(image(0, 0) != image(1, 0) && image(1, 0) != image(1, 1));
+    assert!(impure::export::resolve_each(&o, &[Straighten { focal: None, ..ahead }]).is_err());
+}
+
+#[test]
+fn a_joint_gets_thinner_with_the_distance_and_is_never_gone() {
+    // White stone with a black line across, as deep as one line of the screen from 1.5 away.
+    let texture = |eye: f32, keep: &str| {
+        let text = format!(
+            "density = 1000\nstraighten = {{ angle = 90, eye = [0.4, {eye}], focal = 250 }}\n\
+             [[part]]\nshape = {{ kind = \"plane\", size = [1, 1], facing = \"up\" }}\n\
+             [[picture]]\nname = \"stone\"\nmake = {{ kind = \"gradient\", from = [200, 200, 200], to = [200, 200, 200], size = [8, 8] }}\n\
+             projection = {{ kind = \"face\" }}\n\
+             [[picture]]\nname = \"joint\"\nweight = 9999\n{keep}make = {{ kind = \"gradient\", from = [0, 0, 0], to = [0, 0, 0], size = [100, 2] }}\n\
+             projection = {{ kind = \"flat\", pixels = 100, origin = [50, 1], from = \"above\" }}\n"
+        );
+        remap(&read(&text, &numbered(1, 1)).unwrap(), None).textures.remove(0)
+    };
+    let darkest = |t: &Texture| (0..t.h).map(|y| t.px[y * t.w + t.w / 2].color[0]).min().unwrap();
+    let kept: Vec<u8> = [1.0, 2.5, 4.0, 6.0].map(|e| darkest(&texture(e, "keep = 0.3\n"))).to_vec();
+    assert!(kept[0] == 0 && kept.windows(2).all(|w| w[0] <= w[1]) && kept[3] > 50 && kept[3] <= 141, "{kept:?}");
+    assert_eq!(darkest(&texture(6.0, "")), 200, "gone, if nobody asks for it");
+    assert_eq!(darkest(&texture(6.0, "keep = 1\n")), 0, "or always wholly there");
+}
+
+#[test]
+fn where_pictures_meet_they_fade_and_share_their_grain() {
+    // On the left a coarse picture that shows all of it, on the right a fine one that begins in the middle; a third lies over both.
+    let picture = |f: &std::path::Path| {
+        Ok(match f.to_str().unwrap() {
+            "coarse" => Image::from_fn(10, 10, |_, _| [100, 100, 100, 255]),
+            "fine" => Image::from_fn(50, 100, |x, y| if (x + y) % 2 == 0 { [220, 220, 220, 255] } else { [180, 180, 180, 255] }),
+            _ => Image::from_fn(100, 4, |_, _| [0, 0, 0, 255]),
+        })
+    };
+    let texture = |pick: &str| {
+        let one = |file: &str, pixels: u32, origin: &str, more: &str| {
+            format!(
+                "[[model.picture]]\nfile = \"{file}\"\n{more}projection = {{ kind = \"flat\", pixels = {pixels}, origin = {origin} }}\n"
+            )
+        };
+        let text = format!(
+            "format = 1\n[[model]]\nname = \"m\"\ndensity = 100\n{pick}\n[[model.part]]\nshape = {{ kind = \"plane\", size = [1, 1], facing = \"front\" }}\n{}{}{}",
+            one("coarse", 10, "[5, 10]", ""),
+            one("fine", 100, "[0, 100]", ""),
+            one("over", 100, "[50, 52]", "weight = 9999\n")
+        );
+        let o = Impure::parse(&text, std::path::Path::new("a.toml"), picture).unwrap();
+        remap(&o.models[0], None).textures.remove(0)
+    };
+    let at = |t: &Texture, x: usize, y: usize| i32::from(t.px[y * t.w + x].color[0]);
+    let mean = |t: &Texture, x: std::ops::Range<usize>| {
+        let (a, n) = ((x.start..x.end).flat_map(|x| (10..30).map(move |y| (x, y))), 20 * x.len() as i32);
+        a.map(|(x, y)| at(t, x, y)).sum::<i32>() / n
+    };
+    let restless = |t: &Texture, x: usize| (10..30).map(|y| (at(t, x, y) - at(t, x, y + 1)).abs()).sum::<i32>() / 20;
+    let cut = texture("");
+    assert_eq!((cut.w, mean(&cut, 48..50), mean(&cut, 50..52), restless(&cut, 45)), (100, 100, 200, 0));
+    // The fine one ends in the middle, so all of it happens where both are: from the coarse one there to itself.
+    let fade = texture("pick = { fade = 0.2 }");
+    let steps = [40..50, 50..52, 59..61, 72..80].map(|x| mean(&fade, x));
+    assert!(steps[0] == 100 && steps[1] < 110 && (140..160).contains(&steps[2]) && steps[3] == 200, "{steps:?}");
+    // The grain comes to the coarse one, and its brightness stays.
+    let grain = texture("pick = { grain = 1 }");
+    assert!(restless(&grain, 45) > 25 && restless(&grain, 5) > 25 && restless(&cut, 55) == restless(&grain, 55));
+    assert!((95..=105).contains(&mean(&grain, 40..50)), "{}", mean(&grain, 40..50));
+    // What goes before all others by its weight stays as it is.
+    let both = texture("pick = { fade = 0.2, grain = 1 }");
+    assert!((0..100).all(|x| at(&both, x, 50) == 0 && at(&both, x, 53) == 0), "{}", at(&both, 45, 50));
 }
 
 #[test]

@@ -6,7 +6,8 @@ use crate::model::{Fill, Glance, Model, Picture};
 use crate::projection::View;
 use crate::projection::density;
 use crate::raster::{Hits, hits_where};
-use crate::straighten::{Raster, raster, straighten};
+use crate::seam::{Side, soften};
+use crate::straighten::{Raster, Straighten, raster, straighten};
 use glam::{Vec2, Vec3, Vec3Swizzles, vec2};
 use std::collections::{HashSet, VecDeque};
 
@@ -193,16 +194,67 @@ pub fn remap(m: &Model, without: Option<usize>) -> Remap {
     Sight::new(m).remap(m, without)
 }
 
+/// The same model straightened in several ways, instead of the one it says itself. What does not depend on that is done only once.
+pub fn remap_each(m: &Model, ways: &[Straighten]) -> Vec<Remap> {
+    if m.resolved {
+        return ways.iter().map(|_| remap(m, None)).collect();
+    }
+    let seen = all_seen(m);
+    let mut out: Vec<Remap> = ways.iter().map(|_| Remap { textures: Vec::new(), warnings: Vec::new() }).collect();
+    for n in 0..m.faces.len() {
+        let plain = (face_sight(m, n, &seen, None), face_sight(m, n, &seen, m.wishes[n].density));
+        let art = before(m, n, &plain.0, None);
+        let rasters: Vec<Option<Raster>> = ways.iter().map(|&how| raster_of(m, n, how, &art)).collect();
+        // Most of them are looked at equally finely.
+        let mut fine: Vec<(Vec2, Texture)> = Vec::new();
+        for r in rasters.iter().flatten().filter(|r| r.before() != Vec2::ZERO) {
+            if fine.iter().all(|f| f.0 != r.before()) {
+                fine.push((r.before(), before(m, n, &finer(m, n, &seen, &plain.0, *r), None)));
+            }
+        }
+        let done = each(&rasters, |k, r| {
+            let mut warnings = Vec::new();
+            let t = match r {
+                Some(r) => fine.iter().find(|f| f.0 == r.before()).map(|f| after(m, n, &f.1, Some(*r), &mut warnings)),
+                None => None,
+            };
+            let as_it_is = || if ways[k].off || m.wishes[n].same.is_some() { before(m, n, &plain.1, None) } else { art.clone() };
+            (t.unwrap_or_else(|| after(m, n, &as_it_is(), None, &mut Vec::new())), warnings)
+        });
+        for (o, (t, w)) in out.iter_mut().zip(done) {
+            o.textures.push(t);
+            o.warnings.extend(w);
+        }
+    }
+    out.iter_mut().for_each(|r| share_same(m, &mut r.textures));
+    out
+}
+
+/// The faces that have the texture of another one get it.
+fn share_same(m: &Model, textures: &mut [Texture]) {
+    for n in 0..textures.len() {
+        if let Some(of) = m.wishes[n].same {
+            textures[n] = Texture { same: Some(of), ..textures[of].clone() };
+        }
+    }
+}
+
+/// What each picture sees of the model.
+fn all_seen(m: &Model) -> Vec<Option<Hits>> {
+    let mut seen: Vec<Option<Hits>> = each(&m.pictures, |_, p| {
+        // Each sheet is drawn on as if the others were not there, and what is behind them as well.
+        (!p.off).then(|| hits_where(&m.faces, &p.view, p.image.w, p.image.h, FINE, |f, on| m.faces[f].hides(on)))
+    });
+    hide(m, &mut seen);
+    seen
+}
+
 impl Sight {
     pub fn new(m: &Model) -> Sight {
         if m.resolved {
             return Sight { faces: Vec::new() };
         }
-        let mut seen: Vec<Option<Hits>> = each(&m.pictures, |_, p| {
-            // Each sheet is drawn on as if the others were not there, and what is behind them as well.
-            (!p.off).then(|| hits_where(&m.faces, &p.view, p.image.w, p.image.h, FINE, |f, on| m.faces[f].hides(on)))
-        });
-        hide(m, &mut seen);
+        let seen = all_seen(m);
         Sight { faces: each(&m.faces, |n, _| straight_sight(m, n, &seen)) }
     }
 
@@ -213,11 +265,7 @@ impl Sight {
         }
         let mut warnings = Vec::new();
         let mut textures: Vec<Texture> = self.faces.iter().enumerate().map(|(n, f)| texture(m, n, f, without, &mut warnings)).collect();
-        for n in 0..textures.len() {
-            if let Some(of) = m.wishes[n].same {
-                textures[n] = Texture { same: Some(of), ..textures[of].clone() };
-            }
-        }
+        share_same(m, &mut textures);
         Remap { textures, warnings }
     }
 }
@@ -381,7 +429,20 @@ fn straight_sight(m: &Model, n: usize, seen: &[Option<Hits>]) -> FaceSight {
     // As many texels as it takes, whatever is wished for in the end.
     let s = face_sight(m, n, seen, None);
     let t = picked(m, n, &s, None);
-    let Some(r) = raster(how, &t, &m.faces[n], m.tall, m.wishes[n].density, LARGEST as usize) else { return s };
+    let Some(r) = raster_of(m, n, how, &t) else { return s };
+    finer(m, n, seen, &s, r)
+}
+
+/// `art`: with a texel for each pixel at least.
+fn raster_of(m: &Model, n: usize, how: Straighten, art: &Texture) -> Option<Raster> {
+    if how.off || m.wishes[n].same.is_some() {
+        return None;
+    }
+    raster(how, art, &m.faces[n], m.tall, m.wishes[n].density, LARGEST as usize)
+}
+
+/// The same pictures, looked at as finely as that takes.
+fn finer(m: &Model, n: usize, seen: &[Option<Hits>], s: &FaceSight, r: Raster) -> FaceSight {
     let allowed: Vec<bool> = s.views.iter().map(|v| !v.is_empty()).collect();
     FaceSight { full: s.full, ..sight_of(m, n, seen, &allowed, r.before() / m.faces[n].size, s.least, Some(r)) }
 }
@@ -537,12 +598,30 @@ fn middle(face: &Face, w: usize, h: usize, i: usize) -> Vec2 {
 }
 
 fn texture(m: &Model, n: usize, sight: &FaceSight, without: Option<usize>, warnings: &mut Vec<(usize, String)>) -> Texture {
-    let (face, wish) = (&m.faces[n], &m.wishes[n]);
+    after(m, n, &before(m, n, sight, without), sight.raster, warnings)
+}
+
+/// All that is about pictures.
+fn before(m: &Model, n: usize, sight: &FaceSight, without: Option<usize>) -> Texture {
     let mut t = picked(m, n, sight, without);
-    if let Some(r) = sight.raster {
-        let [w, h] = r.size;
-        t = Texture { w, h, px: straighten(&t, face, r, NOTHING), made_for: made_for(face, w, h), ..t };
+    if m.pick.fade > 0.0 || m.pick.grain > 0.0 {
+        soften_seams(m, sight, &mut t, m.faces[n].size);
     }
+    t
+}
+
+/// All that is about the texture.
+fn after(m: &Model, n: usize, t: &Texture, raster: Option<Raster>, warnings: &mut Vec<(usize, String)>) -> Texture {
+    let (face, wish) = (&m.faces[n], &m.wishes[n]);
+    let mut t = match raster {
+        Some(r) => {
+            let [w, h] = r.size;
+            let keep: Vec<f32> = m.pictures.iter().map(|p| p.keep).collect();
+            let (px, scores) = (straighten(t, face, r, NOTHING, &keep), t.scores.clone());
+            Texture { w, h, px, scores, base: t.base, same: t.same, made_for: made_for(face, w, h) }
+        }
+        None => t.clone(),
+    };
     let (w, h) = (t.w, t.h);
     wish.fill.iter().for_each(|&way| fill(&mut t, way));
     for p in m.patches.iter().filter(|p| p.face == n) {
@@ -564,6 +643,27 @@ fn texture(m: &Model, n: usize, sight: &FaceSight, without: Option<usize>, warni
         }
     }
     t
+}
+
+/// As the model's `pick` says it. What moves is left out: it would need this for each of its frames.
+fn soften_seams(m: &Model, sight: &FaceSight, t: &mut Texture, size: Vec2) {
+    let from: Vec<_> = t.px.iter().map(|x| if let Source::Picture(k) = x.source { Some((k, x.pixel)) } else { None }).collect();
+    let still = |k: usize| m.pictures[k].frames.is_empty() && m.pictures[k].weight > 0.0;
+    let all = 0..m.pictures.len();
+    let alike: Vec<Vec<bool>> = (all.clone())
+        .map(|a| all.clone().map(|b| still(a) && still(b) && m.pictures[a].weight == m.pictures[b].weight).collect())
+        .collect();
+    let color = |k: usize, i: usize| {
+        let c = sight.views[k].get(i).copied().flatten()?.color;
+        (c[3] > 0).then(|| Vec3::new(c[0].into(), c[1].into(), c[2].into()))
+    };
+    let side = Side { w: t.w, h: t.h, step: size / vec2(t.w as f32, t.h as f32), from: &from, color, alike: &alike };
+    for (x, c) in t.px.iter_mut().zip(soften(&side, m.pick.fade, m.pick.grain)) {
+        if let Some(c) = c {
+            let [r, g, b] = c.round().to_array().map(|v| v as u8);
+            x.color = [r, g, b, x.color[3]];
+        }
+    }
 }
 
 /// What each texel is of the pictures, before anything is filled or painted.
@@ -632,8 +732,11 @@ fn picked(m: &Model, n: usize, sight: &FaceSight, without: Option<usize>) -> Tex
         }
     }
     t.scores.iter_mut().zip(used).for_each(|(s, n)| s.used = n as f32 / all);
-    if let Some(b) = t.base {
-        for k in (0..m.pictures.len()).filter(|&k| k != b) {
+    // One that is made up, such as a joint laid over all, says nothing of how bright the art is.
+    let drawn = |k: &usize| m.pictures[*k].file.is_some();
+    let most = (0..m.pictures.len()).filter(drawn).max_by(|a, b| t.scores[*a].used.total_cmp(&t.scores[*b].used));
+    if let Some(b) = t.base.map(|b| Some(b).filter(drawn).or(most).unwrap_or(b)) {
+        for k in (0..m.pictures.len()).filter(|&k| k != b && (drawn(&k) || !drawn(&b))) {
             t.scores[k].tone = tone(b, k, &views);
         }
     }

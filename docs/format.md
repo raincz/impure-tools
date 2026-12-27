@@ -45,7 +45,18 @@ A picture is never tied to a face. It lands on what is before it, unless `shows`
 | `tall` | if it is another one for this model |
 | `density` | texels to a unit, across; down there are as many divided by `tall`, so that each is square on such a screen. Left out, each face has as many as it takes, across and down, to keep every pixel of the pictures it is made of |
 | `straighten` | all pixels square and alike: [below](#straight-pixels) |
-| `pick` | `{ margin = 0.25, patch = 0.05, least = 0.05 }`: when one picture takes over from another. `margin`: it must be so much finer, here a quarter; 0 is always the finest, with a seam wherever that changes. `patch`: on such a part of the face at least, in one piece. `least`: where a picture has less than this part of the pixels to a unit that the finest one of the face has, it counts as not there, however fine the texture is; 0 leaves nothing out. In the editor the first two are above the textures, where several pictures show the chosen face. See [picking](design.md#picking) |
+| `pick` | `{ margin = 0.25, patch = 0.05, least = 0.05, fade = 0, grain = 0 }`: when one picture takes over from another, and [how](#where-two-pictures-meet). `margin`: it must be so much finer, here a quarter; 0 is always the finest, with a seam wherever that changes. `patch`: on such a part of the face at least, in one piece. `least`: where a picture has less than this part of the pixels to a unit that the finest one of the face has, it counts as not there, however fine the texture is; 0 leaves nothing out. In the editor the first two are above the textures, where several pictures show the chosen face. See [picking](design.md#picking) |
+
+### Where two pictures meet
+
+    pick = { fade = 0.07, grain = 1 }
+
+Usually one picture ends where the next begins, and each texel is of one of them. On a flat surface without joints to hide it that may be seen as a line. Both of these make up colours that nobody drew, so they are only done if a file asks for it:
+
+- **`fade`**: the pictures go over into each other, so wide, in units of space, and as far as both show the place. It costs detail, as two patterns lie over each other there. Keep it narrow.
+- **`grain`**: the coarser one gets the fine detail of the finer one beside it, so much of what it lacks: 1 is all of it. Its own pattern and brightness stay. The nearer both are in how fine they are, the less there is of it.
+
+A picture with another `weight` than its neighbour is meant to end where it ends, and has no part in it. Nor has one with several frames.
 
 ### Straight pixels
 
@@ -68,6 +79,28 @@ What was drawn squashed or aslant lies on its face as slivers and diamonds, each
 - **It is about the face**, and not about how one sees it in the end. A texel is `tall` times as high as wide on every face, also on one that lies, unless `straighten` has a `tall` of its own. Art that is fine across and coarse in depth stays so, and may look like streaks from aside. How a renderer samples it is its own business.
 - **What is straight already** is left alone, such as a wall seen from the front.
 - **Before it** comes all that is about pictures; `fill` and patches come after it, on the texels one sees. So a patch that was painted without it does not fit any more. What moves is never mixed.
+
+#### Into a projection
+
+    straighten = { size = 2, fine = 3, angle = 90, eye = [0.39, 1.5], focal = 255 }
+
+What is square on a face is not so on a screen that shows it aslant. On a flat floor in perspective that is hard to bear: pixels that are squashed and run together with the distance, beside others that are not. This makes them **square on the screen**, for one place of the eye. It is for games in which one stands on squares and turns by quarters.
+
+| | |
+|---|---|
+| `angle` | between the face and the screen, in degrees. 0: seen straight on, as without it. 60: the ground of isometric art, the same as `tall = 2`. 90: a floor before somebody who looks level. The upper edge of the texture is the far one; below 0 the lower one is, as on a ceiling |
+| `eye` | how far it is above the near edge of the face, and how far before it; 0 or less if that edge is below or behind the eye, as with the square one stands on. Without it there is no perspective, and the angle has to stay below 85 |
+| `aside` | how far to the right of the middle of the face the eye is; 0 |
+| `focal` | how many pixels wide something of width 1 is at distance 1, as with a camera. It makes the pixels larger or smaller, and not less even. Take what the art was drawn with, and choose by `size` |
+| `size` | as without it, a multiplier: the pixels are so many times as small as those of the art. 1: quite even, but soft; 2: sharp and still even; 4: slants begin to show |
+| `tall` | a pixel of that screen is so many times as high as wide |
+
+- **The texture is as large as it takes there**: `fine` texels, across and down, for the smallest pixel it has. So what is far away is small, and a floor may go on as far as one likes. It is looked at much more finely first, and each pixel then gets one colour out of all it covers: without that thin lines fall to pieces. By itself that is at least 4 places across and down for each pixel; `density` says something else, as texels to a unit. `each` is of no use here.
+- **One texture is for one place.** A square further ahead or to the side needs its own, with another `eye` and `aside`. The mirror image of one is the same square on the other side, turned over.
+- **On the way** from one spot to the next a game fades from the textures for the one into those for the other. All of it, step by step: [agents.md](agents.md#flat-floors-in-perspective).
+- **Each pixel gets a colour that was drawn**: the one there is most of, if it covers more than a third, so that a joint does not close up in the distance; or else the one nearest to the mean of all; with `mix` the mean itself.
+- **A joint stays**, if its picture says `keep = 0.3`: where it is thinner than a pixel it gets fainter, but never less than that. With 1 it is a whole dark pixel at any distance, as pixel art often has it. Without it, joints across the view are gone a square or two ahead, as distance presses depth together much more than width.
+- **It is about one face**, laid out flat, and not about the whole object as seen from there.
 
 #### Tiles with teeth
 
@@ -172,6 +205,7 @@ These are the same three things every program for 3D models has: in an OBJ file 
 | `piece` | true: a piece cut out by itself. Where it is see-through it says nothing; otherwise, that nothing is there |
 | `shows` | only these faces, such as `["wall.*"]` |
 | `anchors` | places on the model tied to places in the picture: [below](#anchors) |
+| `keep` | from 0 to 1; 0. For joints and other thin lines when the model is straightened [into a projection](#into-a-projection): at least so much of its colour is left where it is thinner than a pixel |
 | `weight` | its density counts so many times before it is compared with that of the others: a slider between them. 1 for all, if nothing is said; 9999 takes all it shows; 0 is only used where no other picture shows anything |
 | `hides` | sheets that cover something in this picture, such as `["bars.*"]`: what is behind them gets nothing from it, [below](#bars-before-something) |
 | `off` | as if it were not there |
@@ -502,7 +536,7 @@ Tiles of a floor that were drawn one by one have jagged edges, which fit only in
 - **All commands and the editor read it**, so anybody can look into it: `impure show`, `impure look`, `impurer`. What each picture gave, and what was lost, `show` and `judge` tell of the file it was made from.
 - To bake it again changes nothing.
 - **The same comes out every time**, to the byte.
-- **No colour is made up.** Every texel is one pixel of one picture, never a mixture. As long as nothing changes colours (`gain`, `gamma`, `gradient`, `make`, `straighten` with `mix`), a game can hand over numbers of its palette as grey and gets them back exactly. This is a promise.
+- **No colour is made up.** Every texel is one pixel of one picture, never a mixture. As long as nothing changes colours (`gain`, `gamma`, `gradient`, `make`, `straighten` with `mix`, `pick` with `fade` or `grain`), a game can hand over numbers of its palette as grey and gets them back exactly. This is a promise.
 - **It says what may be a mistake**: faces that nothing is on, or that are partly open or filled, and pictures that have nothing for a face they are meant for. What is an error is for the game to say.
 
 Each texture is as fine as it takes to keep the pixels it is made of, see `density`. Faces with nothing on them are left out, and named. Of a sheet only the part with something on it is kept. Faces that are the `same` share a picture. See-through pixels have the colour of the nearest one that is there, so that smoothed edges stay clean. Of a face that moves `NAME.png` is the first frame and the others are `NAME.frame2.png` and so on; one that looks like an earlier one is not written again. `--mesh` adds an OBJ file for each model.

@@ -333,6 +333,7 @@ impl std::fmt::Display for Trouble {
 
 impl std::error::Error for Trouble {}
 
+#[derive(Clone)]
 pub struct Impure {
     pub name: String,
     pub models: Vec<Model>,

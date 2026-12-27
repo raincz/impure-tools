@@ -55,7 +55,7 @@ A hidden or see-through point has density 0. Hidden by the shape itself counts t
 
 ## Picking
 
-**Settled: one picture per texel, never a blend.** Fading may become an option per seam. Two pixel grids laid over one another give neither.
+**Settled: one picture per texel, never a blend**, unless a file asks for it where two of them meet (`fade` and `grain`, built). Two pixel grids laid over one another give neither.
 
 Taken alone, "the densest wins" switches back and forth, and puts pixels of two sizes side by side. So, for each face (built):
 
@@ -83,7 +83,7 @@ Only what does not exist before pictures are put together belongs to the face: w
 
 **Anchors** do the same for many places at once, and more: a place on the model tied to one in the picture first tells where the picture was drawn from, and what then still does not meet is what the picture has in the wrong place. Which of the two it is, the tool cannot know: a wrong click and a wrong shape leave a distance as well. So it says how far off each anchor is, and bends only when asked.
 
-Perhaps later: a proposal by the tool, from the dark lines on both sides of an edge.
+Later: a proposal by the tool, from lines [found in the picture](#wished-for).
 
 ## Shading
 
@@ -163,6 +163,16 @@ Still open: trees. What stands behind the first ones may have to come from elsew
 6. *Done:* sheets, with a first proposal for the cuts. Test: a wall of rock, against one taken apart by hand.
 7. *Done:* impures. A model stays what it was, and an object wires several together. Test: a figure from eight sides, a floor by quarters.
 8. More models, and what they turn out to need: seams along dark lines, other shapes. A chest with four pictures.
+
+## Wished for
+
+**Lines found in the picture**, as a method of the library and in the editor. Hunting for the pixel of a corner or a joint with the mouse is the most tedious part of making a model, and the least exact. Simple image processing can propose a wireframe that mostly matches the outline of the model already; what is left are a few clicks that snap to it.
+
+- **By colour**, within a tolerance: a joint is a dark line between two slopes of brightness, and its place is the middle between them, finer than a pixel.
+- **By edges**: where something ends. On an edge drawn as a sawtooth the line may run along the inner corners, the outer ones, or balanced between both, as one chooses.
+- **Straight lines through all of it**, not pixel by pixel: what strays, such as a vein as dark as the joint or light that spills into it, must not pull the line aside, and how many pixels agree with it is to be told. Tried on the joints of a floor: such a line was within a pixel of the art all along, where corners read off by eye were up to three beside it.
+- **Where lines cross** are the corners. These are what [anchors](format.md#anchors) and `corners` snap to, and a proposal could tie the wireframe to the edges of the model by itself.
+- It proposes and does not decide: what is a joint and what a vein is for a person to say.
 
 ## Open
 

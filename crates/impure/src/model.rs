@@ -82,11 +82,15 @@ pub struct Pick {
     pub patch: f32,
     /// With less than this part of the pixels the finest picture of the face has to a unit, in the worse direction, it is as good as not there.
     pub least: f32,
+    /// Where one picture takes over from another they fade over into each other, so far, in units of space. 0: a cut.
+    pub fade: f32,
+    /// The coarser one of them gets the fine grain of the other, so much of what is missing: 0 none, 1 all of it.
+    pub grain: f32,
 }
 
 impl Default for Pick {
     fn default() -> Pick {
-        Pick { margin: 0.25, patch: 0.05, least: 0.05 }
+        Pick { margin: 0.25, patch: 0.05, least: 0.05, fade: 0.0, grain: 0.0 }
     }
 }
 
@@ -143,6 +147,10 @@ pub struct PictureSpec {
     /// other picture shows anything.
     #[serde(default = "one")]
     pub weight: f32,
+    /// Straightened into a projection, what it shows is never lost, however thin it gets: a pixel that has some of it has at least so much of its
+    /// colour. 1: all of it. 0, if nothing is said: it is as any other.
+    #[serde(default)]
+    pub keep: f32,
     /// Places on the model tied to places in the picture.
     #[serde(default)]
     pub anchors: Vec<AnchorSpec>,
@@ -299,6 +307,7 @@ pub struct PatchSpec {
     pub made_for: String,
 }
 
+#[derive(Clone)]
 pub struct Picture {
     pub name: String,
     /// None if it is made here. Of several frames the first.
@@ -314,6 +323,8 @@ pub struct Picture {
     /// The numbers of the faces it is for, if not all.
     pub shows: Option<Vec<usize>>,
     pub weight: f32,
+    /// How much of its colour is left where it is thinner than a pixel. See [`PictureSpec::keep`].
+    pub keep: f32,
     pub anchors: Vec<Anchor>,
     /// The numbers of the sheets that hide something in it.
     pub hides: Vec<usize>,
@@ -560,6 +571,7 @@ fn folded(
         scene: true,
         shows: Some(onto),
         weight: p.weight,
+        keep: p.keep,
         anchors: Vec::new(),
         hides: Vec::new(),
         fold: true,
@@ -579,6 +591,7 @@ pub struct Wish {
     pub fill: Vec<Fill>,
 }
 
+#[derive(Clone)]
 pub struct Patch {
     pub face: usize,
     pub file: PathBuf,
@@ -586,6 +599,7 @@ pub struct Patch {
     pub made_for: String,
 }
 
+#[derive(Clone)]
 pub struct Model {
     pub name: String,
     /// Each picture is the finished texture of the faces it shows.
@@ -644,13 +658,13 @@ impl Model {
     pub fn new(spec: Spec, mut picture: impl FnMut(&Path) -> Result<Image>) -> Result<Model> {
         let positive = |v: f32, what: &str| if v > 0.0 && v.is_finite() { Ok(()) } else { Err(format!("{what} must be more than 0")) };
         positive(spec.tall, "tall")?;
-        if spec.straighten.is_some_and(|s| !(1..=32).contains(&s.fine)) {
-            return Err("straighten: fine must be from 1 to 32".into());
+        if spec.pictures.iter().any(|p| !(0.0..=1.0).contains(&p.keep)) {
+            return Err("keep of a picture must be from 0 to 1".into());
         }
-        if spec.straighten.is_some_and(|s| !(0.1..=16.0).contains(&s.size)) {
-            return Err("straighten: size must be from 0.1 to 16".into());
+        if !(spec.pick.fade >= 0.0 && spec.pick.fade.is_finite() && (0.0..=4.0).contains(&spec.pick.grain)) {
+            return Err("pick: fade must be at least 0, and grain from 0 to 4".into());
         }
-        spec.straighten.and_then(|s| s.tall).map_or(Ok(()), |t| positive(t, "straighten: tall"))?;
+        spec.straighten.map_or(Ok(()), |s| s.check()).map_err(|e| format!("straighten: {e}"))?;
         if spec.resolved {
             finished(&spec)?;
         }
@@ -710,6 +724,7 @@ impl Model {
                 scene: p.scene,
                 shows,
                 weight: p.weight,
+                keep: p.keep,
                 anchors,
                 hides,
                 fold: false,

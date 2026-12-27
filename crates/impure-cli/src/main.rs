@@ -21,8 +21,11 @@ A file is one object, made of one model or of several that are wired together. I
 export, look from and judge take the whole file as well.
 
   show MODEL                          what each picture gives to each face
-  export MODEL FOLDER [--mesh]        the finished thing: impure.toml, which all commands read as well, with only faces and a texture for each;
+  export MODEL FOLDER [--mesh] [--places AxS]
+                                      the finished thing: impure.toml, which all commands read as well, with only faces and a texture for each;
                                       with --mesh also NAME.obj for each model
+                                      with --places it is a square of size 1 on a floor, straightened once for each place in the view: so many
+                                      squares ahead and to each side, in folders such as 2_-1. --straighten is for the one right ahead
   unfold MODEL FACE OUT.png           a face with its neighbours folded flat around it: do lines go on across the edge?
   look MODEL OUT.png [WHAT] [--plain] a picture to work by, enlarged and with a grid whose numbers are those of the file. WHAT:
       from YAW PITCH                    the model from there, in degrees: 0 0 is the front, 90 0 its right, 0 90 from above (30 20)
@@ -54,7 +57,7 @@ export, look from and judge take the whole file as well.
   patch MODEL FACE EDITED.png OUT.png what was changed by hand in an exported texture, as a patch
 
 --straighten HOW: show, look, judge and export as if every model said so: off, on, or such as size=2,fine=4,mix
-                  or tall=2,each
+                  or tall=2,each, or angle=90,eye=[0.5,1],focal=300
 --version: that of this program, of the format of its files, and the revision, which goes up when something is baked differently
 --art: only for a model whose pictures were moved: where its paths begin, instead of where it is itself";
 
@@ -82,7 +85,7 @@ fn main() -> std::process::ExitCode {
 fn run() -> Result<()> {
     let (mut words, mut art, mut mesh) = (Vec::new(), None, false);
     let (mut turned, mut plain, mut write, mut mirrored) = (false, false, false, false);
-    let (mut frame, mut straighten) = (0, None);
+    let (mut frame, mut straighten, mut places) = (0, None, None);
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -93,6 +96,10 @@ fn run() -> Result<()> {
             "--write" => write = true,
             "--straighten" => straighten = Some(straightened(&args.next().ok_or("--straighten needs to know how, such as size=2,mix")?)?),
             "--mirrored" => mirrored = true,
+            "--places" => {
+                let two = args.next().and_then(|p| p.split_once('x').and_then(|(a, b)| Some([a.parse().ok()?, b.parse().ok()?])));
+                places = Some(two.ok_or("--places needs how many squares ahead and to each side, such as 3x2")?);
+            }
             "--frame" => {
                 let n: Option<usize> = args.next().and_then(|n| n.parse().ok());
                 frame = n.and_then(|n| n.checked_sub(1)).ok_or("--frame needs a number, from 1")?;
@@ -126,6 +133,20 @@ fn run() -> Result<()> {
         ["export", file, to] => {
             let (o, to) = (open(file)?, Path::new(to));
             let o = if o.name.is_none() { o.all } else { Impure::of(o.model()?) };
+            if let Some([ahead, side]) = places {
+                let how = o.models.first().and_then(|m| m.straighten).filter(|s| s.eye.is_some());
+                let all = how
+                    .ok_or("--places needs an eye: --straighten angle=90,eye=[0.5,1],focal=300, or the same in the file")?
+                    .places(ahead, side);
+                let baked = export::bake_each(&o, &all.iter().map(|p| p.how).collect::<Vec<_>>())?;
+                for (p, b) in all.iter().zip(&baked) {
+                    b.load()?;
+                    b.save(&to.join(format!("{}_{}", p.ahead, p.side)))?;
+                }
+                baked[0].notes.iter().filter(|n| !n.what.is_little()).for_each(|n| eprintln!("{n}"));
+                println!("{} places, each in {}/AHEAD_SIDE", all.len(), to.display());
+                return Ok(());
+            }
             let baked = export::bake(&o)?;
             // Only what can be loaded again is written.
             let done = baked.load()?;
@@ -417,13 +438,23 @@ const MORE: f32 = 0.6;
 /// So far off on average, in pixels, and a face is not where the projection has it.
 const OFF: f32 = 2.0;
 
+/// At the commas, but not at those within brackets.
+fn parts(text: &str) -> Vec<&str> {
+    let mut deep = 0;
+    let at = |c: char| {
+        deep += i32::from(c == '[') - i32::from(c == ']');
+        c == ',' && deep == 0
+    };
+    text.split(at).collect()
+}
+
 /// `off`, or `size=2,fine=4,mix`, as it would stand in the file.
 fn straightened(how: &str) -> Result<toml::Table> {
     if how == "off" {
         return Ok(toml::Table::from_iter([("off".to_string(), true.into())]));
     }
     let word = |w: &str| if w.contains('=') { w.to_string() } else { format!("{w} = true") };
-    let text = if how == "on" { String::new() } else { how.split(',').map(word).collect::<Vec<_>>().join("\n") };
+    let text = if how == "on" { String::new() } else { parts(how).into_iter().map(word).collect::<Vec<_>>().join("\n") };
     let table: toml::Table = toml::from_str(&text).map_err(|_| format!("--straighten {how}? on, off, or such as size=2,fine=4,mix"))?;
     table.clone().try_into::<impure::straighten::Straighten>().map_err(|e| format!("--straighten {how}: {}", e.message()))?;
     Ok(table)

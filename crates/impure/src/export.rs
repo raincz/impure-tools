@@ -8,7 +8,8 @@ use crate::mesh::Mesh;
 use crate::model::{Glance, Model};
 use crate::object::{FORMAT, Impure, Kind, Show, Trouble, VERSION};
 use crate::relief::nearest;
-use crate::remap::{Remap, Source, Texture, remap};
+use crate::remap::{Remap, Source, Texture, remap, remap_each};
+use crate::straighten::Straighten;
 use glam::{Vec2, Vec3, vec2};
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -141,6 +142,14 @@ pub fn resolve(o: &Impure) -> std::result::Result<Resolved, Trouble> {
     Ok(Resolved { impure: baked.load().map_err(trouble)?, notes: baked.notes })
 }
 
+/// The same object straightened in several ways, instead of the one its models say themselves, such as for all
+/// [places](Straighten::places) in a view. What does not depend on that is done only once.
+pub fn resolve_each(o: &Impure, ways: &[Straighten]) -> std::result::Result<Vec<Resolved>, Trouble> {
+    let trouble = |e| Trouble::new(Kind::Model, Path::new(&o.name), "", e);
+    let one = |b: Baked| Ok(Resolved { impure: b.load().map_err(trouble)?, notes: b.notes });
+    bake_each(o, ways).map_err(trouble)?.into_iter().map(one).collect()
+}
+
 /// Goes up whenever [`bake`] makes something else of the same file and pictures, be it only one texel. Who keeps what was baked makes it anew
 /// when this is another number than it was then. A test makes sure that it is not forgotten, as far as the samples show a change.
 pub const REVISION: u32 = 3;
@@ -171,15 +180,27 @@ impl Baked {
 /// All that has to be found out, found out: an impure that looks the same, but consists of nothing but faces where they are in the end, each
 /// with a picture that is its texture. What it was made from is no longer needed. To bake it again changes nothing.
 pub fn bake(o: &Impure) -> Result<Baked> {
+    baked(o, &o.models.iter().map(|m| remap(m, None)).collect::<Vec<_>>())
+}
+
+/// [`bake`] for [`resolve_each`].
+pub fn bake_each(o: &Impure, ways: &[Straighten]) -> Result<Vec<Baked>> {
+    ways.iter().try_for_each(|w| w.check()).map_err(|e| format!("straighten: {e}"))?;
+    let mut models: Vec<_> = o.models.iter().map(|m| remap_each(m, ways).into_iter()).collect();
+    ways.iter().map(|_| baked(o, &models.iter_mut().filter_map(Iterator::next).collect::<Vec<_>>())).collect()
+}
+
+/// `done`: for each of its models.
+fn baked(o: &Impure, done: &[Remap]) -> Result<Baked> {
     let mut out = Baked { text: String::new(), pictures: Vec::new(), notes: Vec::new() };
     let mut models = String::new();
     let mut there = Vec::new();
-    for m in &o.models {
+    for (m, r) in o.models.iter().zip(done) {
         // It becomes a folder, and without it that would be the root of all.
         if m.name.is_empty() {
             return Err("a model needs a name to be baked".into());
         }
-        let text = resolved(m, o.frames(), &mut out)?;
+        let text = resolved(m, r, o.frames(), &mut out)?;
         there.push(text.is_some());
         models += &text.unwrap_or_default();
     }
@@ -227,13 +248,12 @@ pub fn bake(o: &Impure) -> Result<Baked> {
 }
 
 /// One of the models as text; its pictures are added to what there is. None if nothing is on it. `count`: how many frames there are in all.
-fn resolved(m: &Model, count: usize, out: &mut Baked) -> Result<Option<String>> {
-    let r = remap(m, None);
+fn resolved(m: &Model, r: &Remap, count: usize, out: &mut Baked) -> Result<Option<String>> {
     let mut note = |face: usize, what: Remark| out.notes.push(Note { model: m.name.clone(), face: m.faces[face].name.clone(), what });
     for (face, w) in &r.warnings {
         note(*face, Remark::Patch(w.clone()));
     }
-    for (k, face, why) in unseen(m, &r) {
+    for (k, face, why) in unseen(m, r) {
         note(face, Remark::Unseen(m.pictures[k].name.clone(), why));
     }
     let steps: Vec<Remap> = (0..if m.moves() { count } else { 0 }).map(|k| r.frame(m, k)).collect();

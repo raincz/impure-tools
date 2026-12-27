@@ -35,6 +35,7 @@ pub mod projection;
 pub mod raster;
 pub mod relief;
 pub mod remap;
+mod seam;
 pub mod slice;
 pub mod solid;
 pub mod straighten;
