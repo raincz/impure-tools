@@ -8,12 +8,15 @@
 //! Very often there is only one model, shown from everywhere, and then nothing needs to be said about that.
 
 use crate::Result;
+use crate::cutout::Source;
 use crate::geometry::Face;
 use crate::image::{Image, Rgba};
 use crate::model::{Model, Spec};
 use crate::projection::View;
-use crate::raster::{Hit, Hits, hits_in_order};
+use crate::raster::{Hit, Hits, hits_in_order, hits_of};
 use crate::remap::Texture;
+use crate::step::Near;
+pub use crate::step::{DURING, Late, Movement, Way, comes, ways};
 use glam::{Quat, Vec2, Vec3};
 use serde::Deserialize;
 use std::path::Path;
@@ -69,6 +72,8 @@ struct ShowSpec {
     turn: f32,
     #[serde(default)]
     at: [f32; 3],
+    step: Option<String>,
+    during: Option<[f32; 2]>,
 }
 
 fn as_it_is() -> f32 {
@@ -110,12 +115,27 @@ pub struct Show {
     pub mirror: bool,
     pub turn: f32,
     pub at: Vec3,
+    /// It is there only during a [`Movement`] of that name, as what is there for the next spot. None: it is there where one stands.
+    pub step: Option<String>,
+    /// From which part of the movement to which it comes. None: [`DURING`], but for [late](Late) faces.
+    pub during: Option<[f32; 2]>,
 }
 
 impl Show {
     /// From everywhere, as it is.
     pub fn always(model: usize) -> Show {
-        Show { model, around: all_around(), above: any_height(), fade: 0.0, size: 1.0, mirror: false, turn: 0.0, at: Vec3::ZERO }
+        Show {
+            model,
+            around: all_around(),
+            above: any_height(),
+            fade: 0.0,
+            size: 1.0,
+            mirror: false,
+            turn: 0.0,
+            at: Vec3::ZERO,
+            step: None,
+            during: None,
+        }
     }
 
     fn new(s: ShowSpec, names: &[String]) -> std::result::Result<Show, String> {
@@ -135,12 +155,38 @@ impl Show {
         if !(s.size > 0.0 && s.size.is_finite()) {
             return Err("size must be more than 0".into());
         }
-        Ok(Show { model, around: [a, b], above: [low, high], fade: s.fade, size: s.size, mirror: s.mirror, turn: s.turn, at: s.at.into() })
+        if s.step.as_ref().is_some_and(|w| w.trim().is_empty()) {
+            return Err("step needs the word a game has for that movement".into());
+        }
+        if s.during.is_some() && s.step.is_none() {
+            return Err("during is about a movement, so it needs a step".into());
+        }
+        s.during.map_or(Ok(()), crate::step::check)?;
+        Ok(Show {
+            model,
+            around: [a, b],
+            above: [low, high],
+            fade: s.fade,
+            size: s.size,
+            mirror: s.mirror,
+            turn: s.turn,
+            at: s.at.into(),
+            step: s.step,
+            during: s.during,
+        })
     }
 
-    /// How much of it is seen from there, from 0 to 1. Of two that follow each other with the same `fade` it is 1 together.
+    /// How much of it is seen from there, from 0 to 1, while one stands. Of two that follow each other with the same `fade` it is 1 together.
+    /// 0 for what is only there during a step: [`Scene::much_during`].
     pub fn much(&self, from: [f32; 2]) -> f32 {
-        much(self.around, self.above, self.fade, from)
+        if self.step.is_some() { 0.0 } else { much(self.around, self.above, self.fade, from) }
+    }
+
+    /// The same as in a mirror that stands from front to back, for a spot where all of the object is turned over.
+    pub fn mirrored(&self) -> Show {
+        let [a, b] = self.around;
+        let at = Vec3::new(-self.at.x, self.at.y, self.at.z);
+        Show { around: [-b, -a], mirror: !self.mirror, turn: -self.turn, at, ..self.clone() }
     }
 }
 
@@ -148,6 +194,17 @@ impl Show {
 pub fn much(around: [f32; 2], above: [f32; 2], fade: f32, from: [f32; 2]) -> f32 {
     let [along, high] = turns(around, above, fade, from);
     along.much * high.much
+}
+
+/// The words of all movements something is there for, each once. Any word will do in a file, so this is how to find one that no game says.
+pub fn steps(shows: &[Show]) -> Vec<&str> {
+    let mut out: Vec<&str> = Vec::new();
+    for word in shows.iter().filter_map(|s| s.step.as_deref()) {
+        if !out.contains(&word) {
+            out.push(word);
+        }
+    }
+    out
 }
 
 /// How much of something is there by one of its two ranges, and which end of that is near: whether it comes there or goes.
@@ -277,6 +334,102 @@ pub fn models(file: &Table) -> Result<Vec<(String, Table)>> {
     Ok(out)
 }
 
+/// Which model a picture means by `model`, and which face of it, if that is said.
+pub(crate) fn named<'a>(names: &[impl AsRef<str>], said: &'a str) -> Option<(usize, Option<&'a str>)> {
+    let whole = names.iter().position(|m| m.as_ref() == said).map(|n| (n, None));
+    // Names of both may have dots in them: the longest one of a model that fits.
+    let face = |(n, m): (usize, &_)| Some((n, Some(said.strip_prefix(AsRef::<str>::as_ref(m))?.strip_prefix('.')?)));
+    whole.or_else(|| names.iter().enumerate().filter_map(face).max_by_key(|(n, _)| names[*n].as_ref().len()))
+}
+
+fn meant<'a>(all: &[(String, Table)], said: &'a str) -> Option<(usize, Option<&'a str>)> {
+    named(&all.iter().map(|m| m.0.as_str()).collect::<Vec<_>>(), said)
+}
+
+/// The models one of them takes pictures from, and those these take theirs from, by their numbers: each only after all it needs itself.
+/// `all`: the [models] of a file.
+pub fn sources(all: &[(String, Table)], n: usize) -> Result<Vec<usize>> {
+    fn more(all: &[(String, Table)], way: &mut Vec<usize>, out: &mut Vec<usize>) -> Result<()> {
+        let n = way[way.len() - 1];
+        let name = |n: usize| all[n].0.as_str();
+        for p in all[n].1.get("picture").and_then(Value::as_array).into_iter().flatten() {
+            let Some(said) = p.get("model").and_then(Value::as_str) else { continue };
+            let Some((k, _)) = meant(all, said) else {
+                let picture = p.get("name").and_then(Value::as_str).unwrap_or(said);
+                return Err(format!("model {}: picture {picture}: there is no model {said}", name(n)).into());
+            };
+            if let Some(from) = way.iter().position(|&w| w == k) {
+                let round: Vec<&str> = way[from..].iter().chain([&k]).map(|&n| name(n)).collect();
+                return Err(
+                    format!("model {}: its pictures go round in a circle, each from the next: {}", name(k), round.join(", ")).into()
+                );
+            }
+            if !out.contains(&k) {
+                way.push(k);
+                more(all, way, out)?;
+                way.pop();
+                out.push(k);
+            }
+        }
+        Ok(())
+    }
+    if n >= all.len() {
+        return Err(format!("there is no model {n}").into());
+    }
+    let mut out = Vec::new();
+    more(all, &mut vec![n], &mut out)?;
+    Ok(out)
+}
+
+/// Makes the models of a file. One that others take pictures from is resolved once, however often they do, and for as long as this is kept: for
+/// who makes a model again and again while something is changed.
+#[derive(Default)]
+pub struct Cutouts {
+    /// Each with all that was said of it and of those it needs itself: if any of that is changed, it is made anew.
+    known: Vec<(Vec<(String, Table)>, Source)>,
+}
+
+impl Cutouts {
+    /// One of the [models] of a file, by its number. `picture`: see [`Impure::parse`]. If a picture is not what it was, begin with a new
+    /// one of these.
+    pub fn model(&mut self, all: &[(String, Table)], n: usize, mut picture: impl FnMut(&Path) -> Result<Image>) -> Result<Model> {
+        for k in sources(all, n)? {
+            if self.known(all, k).is_none() {
+                let made = self.make(all, k, &mut picture)?;
+                let said = with_sources(all, k)?;
+                self.known.retain(|s| s.0.last().is_some_and(|m| m.0 != all[k].0));
+                self.known.push((said, Source::new(made)));
+            }
+        }
+        match self.known(all, n) {
+            Some(s) => Ok(s.model.clone()),
+            None => self.make(all, n, &mut picture),
+        }
+    }
+
+    fn known(&mut self, all: &[(String, Table)], n: usize) -> Option<&mut Source> {
+        let said = with_sources(all, n).ok()?;
+        self.known.iter_mut().find(|s| s.0 == said).map(|s| &mut s.1)
+    }
+
+    /// `n`: all it needs is known.
+    fn make(&mut self, all: &[(String, Table)], n: usize, picture: &mut dyn FnMut(&Path) -> Result<Image>) -> Result<Model> {
+        let cutout = |said: &str| {
+            let found = meant(all, said).and_then(|(k, face)| Some((self.known(all, k)?, face)));
+            let (source, face) = found.ok_or_else(|| format!("there is no model {said}"))?;
+            source.cutout(face)
+        };
+        let spec = all[n].1.clone().try_into::<Spec>().map_err(|e| e.message().to_string());
+        let made = spec.map_err(Into::into).and_then(|s| Model::with(s, picture, cutout));
+        made.map_err(|e| format!("model {}: {e}", all[n].0).into())
+    }
+}
+
+/// A model with all it needs, itself last: the same as long as nothing of these is changed.
+pub fn with_sources(all: &[(String, Table)], n: usize) -> Result<Vec<(String, Table)>> {
+    Ok(sources(all, n)?.into_iter().chain([n]).map(|k| all[k].clone()).collect())
+}
+
 /// What is shown, in its order. If nothing is said about that, all models are, from everywhere.
 pub fn shows(file: &Table) -> Result<Vec<Show>> {
     let names: Vec<String> = models(file)?.into_iter().map(|m| m.0).collect();
@@ -382,10 +535,8 @@ impl Impure {
         let name = table.get("name").and_then(Value::as_str).map_or_else(stem, String::from);
         let shows = shows(table)?;
         let own = models(table)?;
-        let mut models = Vec::new();
-        for (name, t) in own {
-            models.push(Model::of(t, &mut picture).map_err(|e| format!("model {name}: {e}"))?);
-        }
+        let mut cutouts = Cutouts::default();
+        let models = (0..own.len()).map(|n| cutouts.model(&own, n, &mut picture)).collect::<Result<Vec<_>>>()?;
         let frames = models.iter().map(Model::frames).max().unwrap_or(1);
         let animations = animations(table, frames)?;
         Ok(Impure { name, models, shows, animations })
@@ -395,6 +546,12 @@ impl Impure {
         self.scene_with(&self.shows)
     }
 
+    /// As it is on a spot that is turned over: all of it as in a mirror. Left is right there, so for a step to the left the word for one to the
+    /// right has to be given.
+    pub fn scene_mirrored(&self) -> Scene {
+        self.scene_with(&self.shows.iter().map(Show::mirrored).collect::<Vec<_>>())
+    }
+
     /// The same models placed in another way, such as all of them mirrored.
     pub fn scene_with(&self, shows: &[Show]) -> Scene {
         Scene::new(&self.models.iter().collect::<Vec<_>>(), shows)
@@ -402,11 +559,15 @@ impl Impure {
 }
 
 /// All faces of an object in their places, to be looked at.
+#[derive(Clone)]
 pub struct Scene {
     pub faces: Vec<Face>,
     /// For each of them, by their numbers: what is shown, and which model and face that is.
     pub of: Vec<Part>,
     shows: Vec<Show>,
+    /// For each face the time it has of its own, and the number of its place. Empty if there are no steps.
+    late: Vec<Option<[f32; 2]>>,
+    places: Vec<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -426,7 +587,79 @@ impl Scene {
                 of.push(Part { show, model: s.model, face });
             }
         }
-        Scene { faces, of, shows: shows.to_vec() }
+        let (mut late, mut places) = (Vec::new(), Vec::new());
+        if shows.iter().any(|s| s.step.is_some()) {
+            let own = |p: &Part| models[p.model].late.as_ref().filter(|l| l.faces.contains(&p.face)).map(|l| l.during);
+            (late, places) = (of.iter().map(own).collect(), crate::step::places(&faces));
+        }
+        Scene { faces, of, shows: shows.to_vec(), late, places }
+    }
+
+    /// The same going on beyond its edge, such as a floor on which one can walk without end: each movement that only moves, and does not turn,
+    /// tells how what is there goes on from one spot to the next, and so it is laid again and again, as many times as `steps` says. Only where
+    /// nothing is yet, by the shortest way, and without what is [`Late`], which belongs to the spot. What comes during a movement goes on
+    /// likewise. The faces that were there keep their numbers, and all others come after them.
+    pub fn endless(&self, steps: usize) -> Scene {
+        let mut out = self.clone();
+        let words = self::steps(&self.shows);
+        let ways: Vec<_> = words.iter().flat_map(|w| ways(&self.shows, w)).collect();
+        let middle = |f: &Face| f.corners.iter().sum::<Vec3>() / f.corners.len() as f32;
+        // Also not where another one lies in part, or a step that is too short would pile them up.
+        let reach = |f: &Face| 0.49 * f.size.min_element();
+        let most = self.faces.iter().map(reach).fold(0.0, f32::max);
+        for (show, _) in self.shows.iter().enumerate().filter(|(_, s)| s.step.is_none()) {
+            let goes = || ways.iter().filter(|w| w.0[0] == show);
+            let level = goes().map(|w| w.1).filter(|w| w.turn.rem_euclid(360.0) == 0.0 && w.at != Vec3::ZERO);
+            let moves: Vec<Way> = level.flat_map(|w| [w, w.back()]).collect();
+            let faces: Vec<usize> = (0..self.of.len()).filter(|&n| self.of[n].show == show && self.late.get(n) == Some(&None)).collect();
+            let mut taken = Near::new(most);
+            for (f, _) in self.faces.iter().zip(&self.of).filter(|(_, p)| self.shows[p.show].step.is_none()) {
+                taken.put(middle(f), f.normal());
+            }
+            // All spots there are, the nearest first. Short steps beside long ones make many thousands.
+            let mut spots = vec![(0, Way::HERE)];
+            let same = |m: &Way| 0.01 * m.at.length();
+            let mut known = Near::new(moves.iter().map(same).fold(0.0, f32::max));
+            known.put(Vec3::ZERO, ());
+            let mut k = 0;
+            while k < spots.len() {
+                let (far, spot) = spots[k];
+                k += 1;
+                for m in moves.iter().filter(|_| far < steps) {
+                    let next = spot.then(*m);
+                    if !known.around(next.at, same(m)).any(|s| s.0.distance(next.at) < same(m)) {
+                        known.put(next.at, ());
+                        spots.push((far + 1, next));
+                    }
+                }
+                for &n in &faces {
+                    let f = self.faces[n].placed(spot.mirror, spot.quat(), spot.at);
+                    let (at, out_of, near) = (middle(&f), f.normal(), reach(&f));
+                    if taken.around(at, near).any(|t| t.0.distance(at) < near && t.1.dot(out_of) > 0.9) {
+                        continue;
+                    }
+                    taken.put(at, out_of);
+                    let there = goes().map(|([_, to], way)| (*to, f.placed(way.mirror, way.quat(), way.at)));
+                    let there: Vec<_> = there.chain([(show, f.clone())]).collect();
+                    for (show, f) in there {
+                        out.faces.push(f);
+                        out.of.push(Part { show, ..self.of[n] });
+                        out.late.push(None);
+                    }
+                }
+            }
+        }
+        if !words.is_empty() {
+            out.places = crate::step::places(&out.faces);
+        }
+        out
+    }
+
+    /// For each face the number of its place, if anything is said about steps: faces with the same one have the same corners and look the same
+    /// way. During a step those that go and those that come there take turns, and what is alone in its place is there as a whole. With this and
+    /// [`comes`] a game can do that by itself.
+    pub fn places(&self) -> &[usize] {
+        &self.places
     }
 
     /// How much of each face is there from these [`angles`], from 0 to 1.
@@ -435,12 +668,52 @@ impl Scene {
         self.of.iter().map(|p| shows[p.show]).collect()
     }
 
+    /// The same while one moves on. Of faces in the same place where one goes and one comes it is 1 together.
+    pub fn much_during(&self, from: [f32; 2], step: Option<Movement>) -> Vec<f32> {
+        let Some(step) = step else { return self.much(from) };
+        let mut out = vec![0.0; self.of.len()];
+        for (weight, shown) in self.states(from, Some(step)) {
+            for ((much, p), comes) in out.iter_mut().zip(&self.of).zip(self.coming(&shown, step)) {
+                *much += weight * f32::from(shown[p.show]) * comes;
+            }
+        }
+        out
+    }
+
+    /// Of what is shown, how much of each face is there by the movement alone.
+    fn coming(&self, shown: &[bool], step: Movement) -> Vec<f32> {
+        /// One that goes and one that comes, if there are such, each with a time of its own, if it has one.
+        #[derive(Clone, Default)]
+        struct Place {
+            ends: [Option<Option<[f32; 2]>>; 2],
+            during: Option<[f32; 2]>,
+        }
+        let mut all = vec![Place::default(); self.places.len()];
+        for ((p, &at), late) in self.of.iter().zip(&self.places).zip(&self.late).filter(|((p, _), _)| shown[p.show]) {
+            let (s, place) = (&self.shows[p.show], &mut all[at]);
+            let end = &mut place.ends[usize::from(s.step.is_some())];
+            *end = Some(end.flatten().or(*late));
+            place.during = place.during.or(s.during);
+        }
+        let one = |n: usize| {
+            let Place { ends: [Some(goes), Some(comes)], during } = all[*self.places.get(n)?] else { return None };
+            let much = crate::step::comes(step.part.clamp(0.0, 1.0), during, [goes, comes]);
+            Some(if self.shows[self.of[n].show].step.is_some() { much } else { 1.0 - much })
+        };
+        (0..self.of.len()).map(|n| one(n).unwrap_or(1.0)).collect()
+    }
+
     /// What is there while something fades: several states, each with its weight, 1 together. In each a model is there or not, and never two
-    /// that take turns, nor neither of them. So a mixture of finished pictures of these has nothing shining through from behind.
-    fn states(&self, from: [f32; 2]) -> Vec<(f32, Vec<bool>)> {
+    /// that take turns, nor neither of them. So a mixture of finished pictures of these has nothing shining through from behind. `step`: what
+    /// goes and what comes are both in it.
+    fn states(&self, from: [f32; 2], step: Option<Movement>) -> Vec<(f32, Vec<bool>)> {
         // Less than that nobody sees.
         const LEAST: f32 = 1e-3;
-        let turns: Vec<[Turn; 2]> = self.shows.iter().map(|s| turns(s.around, s.above, s.fade, from)).collect();
+        let turned = |s: &Show| match (&s.step, step) {
+            (Some(own), now) if now.is_none_or(|now| now.word != own) => [Turn { much: 0.0, comes: false }; 2],
+            _ => turns(s.around, s.above, s.fade, from),
+        };
+        let turns: Vec<[Turn; 2]> = self.shows.iter().map(turned).collect();
         let steps = |k: usize| {
             let seen = turns.iter().filter(|t| t.iter().all(|t| t.much > LEAST));
             let mut at: Vec<f32> = seen.flat_map(|t| t[k].share()).filter(|v| (LEAST..=1.0 - LEAST).contains(v)).chain([0.0]).collect();
@@ -466,11 +739,50 @@ impl Scene {
     /// What one sees of it, to be [`mixed`]: one picture, or while something fades one for each state it is between, with its weight. For
     /// `textures` and `clear` see [`seen`](Scene::seen).
     pub fn blend(&self, textures: &[&[Texture]], view: &View, from: [f32; 2], clear: bool, w: usize, h: usize) -> Vec<(f32, Hits)> {
+        self.blend_during(textures, view, from, None, clear, w, h)
+    }
+
+    /// The same while one moves on.
+    #[allow(clippy::too_many_arguments)]
+    pub fn blend_during(
+        &self,
+        textures: &[&[Texture]],
+        view: &View,
+        from: [f32; 2],
+        step: Option<Movement>,
+        clear: bool,
+        w: usize,
+        h: usize,
+    ) -> Vec<(f32, Hits)> {
         let one = |(weight, shown): (f32, Vec<bool>)| {
-            let there = |n: usize, on: Vec2| shown[self.of[n].show] && self.solid(textures, clear, n, on);
-            (weight, hits_in_order(&self.faces, view, w, h, 1, there, |n| self.of[n].show))
+            let there = |n: usize, on: Vec2| self.solid(textures, clear, n, on);
+            (weight, hits_of(&self.faces, view, [w, h, 1], |n| shown[n], there, |n| self.of[n].show))
         };
-        self.states(from).into_iter().map(one).collect()
+        self.pictures(from, step).into_iter().map(one).collect()
+    }
+
+    /// For who draws in a way of their own what [`blend_during`](Scene::blend_during) draws: the pictures to be mixed, each with its weight, 1
+    /// together, and for every face whether it is in it. While one moves on, in each of them a place has either what goes or what comes.
+    pub fn pictures(&self, from: [f32; 2], step: Option<Movement>) -> Vec<(f32, Vec<bool>)> {
+        let faces = |shown: &[bool]| self.of.iter().map(|p| shown[p.show]).collect::<Vec<_>>();
+        let states = self.states(from, step);
+        let Some(step) = step else { return states.into_iter().map(|(weight, shown)| (weight, faces(&shown))).collect() };
+        let mut out = Vec::new();
+        for (weight, shown) in states {
+            let (faces, much) = (faces(&shown), self.coming(&shown, step));
+            let is_new = |n: usize| self.shows[self.of[n].show].step.is_some();
+            // What comes has the beginning of the way from 0 to 1, and what goes the end. So they take turns where one place does.
+            let ends = (0..faces.len()).filter(|&n| faces[n] && is_new(n)).map(|n| much[n]);
+            let mut at: Vec<f32> = ends.filter(|m| *m > 0.0 && *m < 1.0).chain([0.0, 1.0]).collect();
+            at.sort_by(f32::total_cmp);
+            at.dedup();
+            for w in at.windows(2) {
+                let middle = (w[0] + w[1]) / 2.0;
+                let there = |n: usize| faces[n] && if is_new(n) { middle < much[n] } else { middle > 1.0 - much[n] };
+                out.push((weight * (w[1] - w[0]), (0..faces.len()).map(there).collect()));
+            }
+        }
+        out
     }
 
     fn solid(&self, textures: &[&[Texture]], clear: bool, n: usize, on: Vec2) -> bool {
@@ -539,6 +851,10 @@ mod tests {
         Show { around, above, fade, ..Show::always(0) }
     }
 
+    fn bare(shows: Vec<Show>) -> Scene {
+        Scene { faces: Vec::new(), of: Vec::new(), shows, late: Vec::new(), places: Vec::new() }
+    }
+
     #[test]
     fn of_eight_sides_there_is_always_exactly_one() {
         for fade in [0.0, 10.0, 45.0] {
@@ -561,9 +877,9 @@ mod tests {
             let m = k as f32 * 90.0;
             shows.extend([[-90.0, 40.0], [40.0, 90.0]].map(|above| show([m - 45.0, m + 45.0], above, 20.0)));
         }
-        let scene = Scene { faces: Vec::new(), of: Vec::new(), shows };
+        let scene = bare(shows);
         for from in (-180..180).flat_map(|a| [0.0, 33.0, 40.0, 45.5, 80.0].map(|h| [a as f32 + 0.3, h])) {
-            let states = scene.states(from);
+            let states = scene.states(from, None);
             assert!((states.iter().map(|s| s.0).sum::<f32>() - 1.0).abs() < 1e-3);
             assert!(states.iter().all(|s| s.1[0] && s.1[1..].iter().filter(|t| **t).count() == 1), "{from:?}: {states:?}");
             for (n, s) in scene.shows.iter().enumerate() {
@@ -571,15 +887,18 @@ mod tests {
                 assert!((much - s.much(from)).abs() < 5e-3, "{from:?}, {n}: {much}");
             }
         }
-        assert_eq!((scene.states([0.0, 0.0]).len(), scene.states([45.0, 0.0]).len(), scene.states([45.0, 40.0]).len()), (1, 2, 4));
+        assert_eq!(
+            (scene.states([0.0, 0.0], None).len(), scene.states([45.0, 0.0], None).len(), scene.states([45.0, 40.0], None).len()),
+            (1, 2, 4)
+        );
     }
 
     #[test]
     fn fades_that_do_not_fit_together_are_still_one_picture() {
         let shows = vec![show([-90.0, 0.0], [-90.0, 90.0], 20.0), show([0.0, 90.0], [-90.0, 90.0], 10.0)];
-        let scene = Scene { faces: Vec::new(), of: Vec::new(), shows };
+        let scene = bare(shows);
         let weights = |around: f32| {
-            let states = scene.states([around, 0.0]);
+            let states = scene.states([around, 0.0], None);
             let of = |there: [bool; 2]| states.iter().filter(|s| s.1 == there).map(|s| s.0).sum::<f32>();
             [of([true, false]), of([true, true]), of([false, true]), of([false, false])]
         };

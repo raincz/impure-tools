@@ -1,12 +1,13 @@
 //! Pictures for the screen.
 
+use crate::ground::Ground;
 use crate::state::{Colors, Orbit, Side, State};
 use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureOptions};
 use impure::check::Fit;
 use impure::glam::Vec2;
 use impure::image::Rgba;
 use impure::model::Model;
-use impure::object::mixed;
+use impure::object::{Movement, angles, mixed};
 use impure::raster::Hits;
 use impure::remap::{Source, Texture, seen, with_neighbours};
 use std::collections::HashMap;
@@ -18,6 +19,7 @@ pub enum Key {
     Side { version: usize, picture: usize, side: Side, frame: usize, faint: bool },
     Model { version: usize, frame: usize, colors: Colors, seams: bool, orbit: Orbit, size: [usize; 2] },
     Whole { version: usize, frame: usize, colors: Colors, clear: bool, orbit: Orbit, size: [usize; 2] },
+    Walk { version: usize, frame: usize, colors: Colors, clear: bool, seen: crate::walking::Seen, size: [usize; 2] },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -260,4 +262,38 @@ pub fn whole(ctx: &egui::Context, s: &mut State, size: [usize; 2]) -> Option<egu
         image(w, h, mixed(&blend, look).into_iter().map(|[r, g, b, a]| Color32::from_rgba_unmultiplied(r, g, b, a)).collect())
     };
     Some(s.cache.get(ctx, Place::Model, key, draw))
+}
+
+/// The same for somebody who stands in it, and for whom it goes on without end. None as long as it does not.
+pub fn walk(ctx: &egui::Context, s: &mut State, seen: crate::walking::Seen, size: [usize; 2]) -> Option<egui::TextureId> {
+    let (colors, clear, frame) = (s.colors, s.clear, s.play.frame);
+    s.whole()?;
+    let o = s.object.as_mut()?;
+    let word = s.walk.said(&o.shows);
+    o.ready(frame);
+    o.go_on(seen.over);
+    let o = s.object.as_ref()?;
+    let key = Key::Walk { version: s.version, frame, colors, clear, seen, size };
+    let mut took = None;
+    let draw = || {
+        let began = std::time::Instant::now();
+        let (scene, textures) = (o.endless(seen.over), o.textures(frame));
+        let step = Some(Movement { word: &word, part: seen.part }).filter(|s| s.part > 0.0);
+        let pictures = scene.pictures(angles(seen.look.eye), step);
+        let [w, h] = size;
+        let ground =
+            Ground { faces: &scene.faces, pictures: &pictures, look: seen.look, focal: w.min(h) as f32 * 1.4, size, far: seen.far };
+        let texture = |n: usize| &textures[scene.of[n].model][scene.of[n].face];
+        let solid = |n: usize, on: Vec2| {
+            let (t, f) = (texture(n), &scene.faces[n]);
+            if clear { t.px[t.texel(f, on)].color[3] > 0 } else { !f.see_through() || t.there(f, t.texel(f, on)) }
+        };
+        let color = |n: usize, on: Vec2| texel(texture(n), texture(n).texel(&scene.faces[n], on), colors, false).to_array();
+        let px = ground.draw(solid, |n| scene.of[n].show, color);
+        took = Some(began.elapsed().as_secs_f32() / (w * h) as f32);
+        image(w, h, px.into_iter().map(|[r, g, b, a]| Color32::from_rgba_unmultiplied(r, g, b, a)).collect())
+    };
+    let id = s.cache.get(ctx, Place::Model, key, draw);
+    s.walk.took = took.unwrap_or(s.walk.took);
+    Some(id)
 }

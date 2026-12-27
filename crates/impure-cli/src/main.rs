@@ -8,9 +8,9 @@ use impure::fit::{Group, ODD, deep, fit, groups, kinds, unparallel};
 use impure::glam::Vec2;
 use impure::image::Image;
 use impure::look::{self, Look, Mirrored, shown, taken};
-use impure::model::{Model, Spec};
-use impure::object::{FORMAT, Impure, VERSION, models, read};
-use impure::remap::{Remap, Sight, Source, lost, patch, remap, with_neighbours};
+use impure::model::Model;
+use impure::object::{Cutouts, FORMAT, Impure, Movement, VERSION, models, read, sources, steps, ways};
+use impure::remap::{Remap, Sight, Source, drawn, lost, patch, remap, with_neighbours};
 use impure::slice::propose;
 use std::path::{Path, PathBuf};
 
@@ -26,6 +26,7 @@ export, look from and judge take the whole file as well.
                                       with --mesh also NAME.obj for each model
                                       with --places it is a square of size 1 on a floor, straightened once for each place in the view: so many
                                       squares ahead and to each side, in folders such as 2_-1. --straighten is for the one right ahead
+                                      a model that nothing shows and others have pictures from is left out
   unfold MODEL FACE OUT.png           a face with its neighbours folded flat around it: do lines go on across the edge?
   look MODEL OUT.png [WHAT] [--plain] a picture to work by, enlarged and with a grid whose numbers are those of the file. WHAT:
       from YAW PITCH                    the model from there, in degrees: 0 0 is the front, 90 0 its right, 0 90 from above (30 20)
@@ -36,6 +37,7 @@ export, look from and judge take the whole file as well.
                                         the texture as a tile, 3x3 times, every other one turned over by columns, rows or both; and how well
                                         its edges meet, in numbers
     --plain: nothing drawn over it but the grid; --frame N: that frame of what is animated, instead of the first
+    --step WORD=PART: from YAW PITCH, but during that movement, so much of it done, from 0 to 1, such as ahead=0.4
   where MODEL PICTURE X Y             on which place of which face a pixel is laid
   where MODEL PICTURE FACE U V        where in the picture's file a place on a face, from 0 to 1, is taken from
   judge MODEL                         how good it is: where anchors, outlines and other pictures do not agree
@@ -57,7 +59,8 @@ export, look from and judge take the whole file as well.
   patch MODEL FACE EDITED.png OUT.png what was changed by hand in an exported texture, as a patch
 
 --straighten HOW: show, look, judge and export as if every model said so: off, on, or such as size=2,fine=4,mix
-                  or tall=2,each, or angle=90,eye=[0.5,1],focal=300
+                  or tall=2,each, or angle=90,eye=[0.5,1],focal=300, or eye=[0,0.5,1],focal=300 for one eye at that place;
+                  but not a model that others have pictures from, as these are straightened already
 --version: that of this program, of the format of its files, and the revision, which goes up when something is baked differently
 --art: only for a model whose pictures were moved: where its paths begin, instead of where it is itself";
 
@@ -86,6 +89,7 @@ fn run() -> Result<()> {
     let (mut words, mut art, mut mesh) = (Vec::new(), None, false);
     let (mut turned, mut plain, mut write, mut mirrored) = (false, false, false, false);
     let (mut frame, mut straighten, mut places) = (0, None, None);
+    let mut step: Option<(String, f32)> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -99,6 +103,11 @@ fn run() -> Result<()> {
             "--places" => {
                 let two = args.next().and_then(|p| p.split_once('x').and_then(|(a, b)| Some([a.parse().ok()?, b.parse().ok()?])));
                 places = Some(two.ok_or("--places needs how many squares ahead and to each side, such as 3x2")?);
+            }
+            "--step" => {
+                let two = args.next().and_then(|s| s.rsplit_once('=').and_then(|(w, p)| Some((w.to_string(), p.parse().ok()?))));
+                let two = two.filter(|(_, p)| (0.0..=1.0).contains(p));
+                step = Some(two.ok_or("--step needs a word and how much of that is done, from 0 to 1, such as ahead=0.4")?);
             }
             "--frame" => {
                 let n: Option<usize> = args.next().and_then(|n| n.parse().ok());
@@ -124,7 +133,11 @@ fn run() -> Result<()> {
     let load = |file: &str| open(file)?.model();
     match words[..] {
         ["show", file] => {
-            let all = open(file)?.models()?;
+            let o = open(file)?;
+            if o.name.is_none() {
+                movements(&o.all).iter().for_each(|l| println!("{l}"));
+            }
+            let all = o.models()?;
             for m in &all {
                 heading(m, all.len());
                 show(m, &remap(m, None));
@@ -134,7 +147,7 @@ fn run() -> Result<()> {
             let (o, to) = (open(file)?, Path::new(to));
             let o = if o.name.is_none() { o.all } else { Impure::of(o.model()?) };
             if let Some([ahead, side]) = places {
-                let how = o.models.first().and_then(|m| m.straighten).filter(|s| s.eye.is_some());
+                let how = o.models.iter().filter_map(|m| m.straighten).find(|s| s.eye.is_some() || s.eye_at.is_some());
                 let all = how
                     .ok_or("--places needs an eye: --straighten angle=90,eye=[0.5,1],focal=300, or the same in the file")?
                     .places(ahead, side);
@@ -156,6 +169,7 @@ fn run() -> Result<()> {
             }
             baked.notes.iter().filter(|n| !n.what.is_little()).for_each(|n| eprintln!("{n}"));
             println!("{} and {} textures", to.join(export::FILE).display(), baked.pictures.len());
+            movements(&done).iter().for_each(|l| println!("{l}"));
         }
         ["unfold", file, face, out] => {
             let m = load(file)?;
@@ -172,12 +186,15 @@ fn run() -> Result<()> {
                 ["from", yaw, pitch] => Some([yaw.parse()?, pitch.parse()?]),
                 _ => None,
             };
+            if step.is_some() && (from.is_none() || o.name.is_some()) {
+                return Err("--step is for a whole file, looked at from YAW PITCH".into());
+            }
             let image = match from {
                 Some([yaw, pitch]) if o.name.is_none() => {
                     let r: Vec<Remap> = o.all.models.iter().map(|m| remap(m, None).frame(m, frame)).collect();
-                    let there = o.all.shows.iter().map(|s| (&o.all.models[s.model].name, s.much([yaw, pitch]))).filter(|s| s.1 > 0.0);
-                    there.for_each(|(name, much)| println!("{name} {:.0} %", much * 100.0));
-                    look::object(&o.all, &r, yaw, pitch, plain)?
+                    let step = step.as_ref().map(|(word, part)| Movement { word, part: *part });
+                    there(&o.all, [yaw, pitch], step);
+                    look::object_during(&o.all, &r, yaw, pitch, plain, step)?
                 }
                 _ => look(&o.model()?, what, plain, frame)?,
             };
@@ -278,7 +295,13 @@ fn run() -> Result<()> {
         ["judge", file] => {
             let t = open(file)?;
             // Of a model that is shown again and again, each time turned further.
-            let quarters = t.all.shows.iter().filter(|s| s.turn != 0.0).map(|s| t.all.models[s.model].name.clone()).collect::<Vec<_>>();
+            let quarters = t
+                .all
+                .shows
+                .iter()
+                .filter(|s| s.turn != 0.0 && s.step.is_none())
+                .map(|s| t.all.models[s.model].name.clone())
+                .collect::<Vec<_>>();
             let all = t.models()?;
             for m in &all {
                 heading(m, all.len());
@@ -350,6 +373,58 @@ fn run() -> Result<()> {
         _ => return Err(USAGE.into()),
     }
     Ok(())
+}
+
+/// The words of all movements, as any will do and a wrong one is only seen in the game, and whether what comes lies where something goes.
+fn movements(o: &Impure) -> Vec<String> {
+    let mut out = Vec::new();
+    let scene = o.scene();
+    let goes: Vec<usize> = scene.of.iter().zip(scene.places()).filter(|(p, _)| o.shows[p.show].step.is_none()).map(|(_, &at)| at).collect();
+    for word in steps(&o.shows) {
+        let of = |p: &impure::object::Part| o.shows[p.show].step.as_deref() == Some(word);
+        let comes: Vec<usize> = scene.of.iter().zip(scene.places()).filter(|(p, _)| of(p)).map(|(_, &at)| at).collect();
+        let on = comes.iter().filter(|at| goes.contains(at)).count();
+        out.push(format!("step {word}: {on} of {} faces come where another one goes", comes.len()));
+        // A game turns over all of an object, or nothing.
+        let over: Vec<bool> = ways(&o.shows, word).iter().map(|w| w.1.mirror).collect();
+        if over.contains(&true) && over.contains(&false) {
+            out.push(format!(
+                "step {word}: some of it is turned over and some is not, so one of these jumps at the end; that needs two files"
+            ));
+        }
+    }
+    out
+}
+
+/// How much of what is there from somewhere.
+fn there(o: &Impure, from: [f32; 2], step: Option<Movement>) {
+    let Some(step) = step else {
+        let there = o.shows.iter().map(|s| (&o.models[s.model].name, s.much(from))).filter(|s| s.1 > 0.0);
+        there.for_each(|(name, much)| println!("{name} {:.0} %", much * 100.0));
+        return;
+    };
+    let words = steps(&o.shows);
+    if !words.contains(&step.word) {
+        let known = if words.is_empty() { "nothing is said about steps".into() } else { format!("there is {}", words.join(", ")) };
+        println!("nothing comes during {}: {known}", step.word);
+    }
+    let scene = o.scene();
+    let much = scene.much_during(from, Some(step));
+    for (n, s) in o.shows.iter().enumerate() {
+        // Those of one show need not all come at the same time.
+        let mut parts: Vec<(i32, usize)> = Vec::new();
+        for m in scene.of.iter().zip(&much).filter(|(p, _)| p.show == n).map(|(_, m)| (m * 100.0).round() as i32) {
+            match parts.iter_mut().find(|p| p.0 == m) {
+                Some(p) => p.1 += 1,
+                None => parts.push((m, 1)),
+            }
+        }
+        if parts.iter().any(|p| p.0 > 0) {
+            let parts: Vec<String> = parts.iter().map(|(m, count)| format!("{m} % of {count} faces")).collect();
+            let what = if s.step.is_some() { "comes" } else { "is there" };
+            println!("{} {what}: {}", o.models[s.model].name, parts.join(", "));
+        }
+    }
 }
 
 /// Also says in words where the corners are: these need not be read off.
@@ -428,9 +503,6 @@ fn look(m: &Model, what: &[&str], plain: bool, frame: usize) -> Result<Image> {
 fn round(v: f32) -> f32 {
     (v * 1e4).round() / 1e4
 }
-
-/// With fewer pixels to a texel than this a face is smeared.
-const THIN: f32 = 0.35;
 
 /// With so much of it beside the model a picture is one of something larger.
 const MORE: f32 = 0.6;
@@ -518,8 +590,8 @@ fn judge(m: &Model, quarters: bool) {
         said += 1;
         println!("open: {} texels of {}, {}, most around [{:.2}, {:.2}]", h.count, m.faces[h.face].name, percent(h.share), h.at.x, h.at.y);
     }
-    for (f, t) in m.faces.iter().zip(&r.textures).filter(|(f, t)| !f.sheet && t.same.is_none() && t.base.is_some()) {
-        let density = t.mean_density();
+    for (n, density) in impure::judge::thin(m, &r) {
+        let f = &m.faces[n];
         let flat = f.is_flat() && f.normal().y.abs() > 0.99;
         // Drawn from one side a floor is always coarse in depth, and there is no opposite one.
         let what = match flat {
@@ -527,10 +599,8 @@ fn judge(m: &Model, quarters: bool) {
             true => "It lies flat, so it is coarse in depth: show it again for each quarter, as in samples/floor.toml",
             false => "If it is as the opposite one: duplicate --mirrored",
         };
-        if density < THIN {
-            said += 1;
-            println!("thin: {} has {density:.2} pixels to a texel, no picture sees it well. {what}", f.name);
-        }
+        said += 1;
+        println!("thin: {} has {density:.2} pixels to a texel, no picture sees it well. {what}", f.name);
     }
     r.warnings.iter().for_each(|w| println!("{}", w.1));
     built_in(m);
@@ -563,7 +633,10 @@ impl Target {
             None => Impure::load(&file, art)?,
             Some(how) => {
                 let mut table = read(&std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?)?;
-                for m in table.get_mut("model").and_then(|m| m.as_array_mut()).into_iter().flatten().filter_map(|m| m.as_table_mut()) {
+                let own = models(&table)?;
+                let from = (0..own.len()).map(|n| sources(&own, n)).collect::<Result<Vec<_>>>()?.concat();
+                let all = table.get_mut("model").and_then(|m| m.as_array_mut()).into_iter().flatten().filter_map(|m| m.as_table_mut());
+                for (_, m) in all.enumerate().filter(|(n, _)| !from.contains(n)) {
                     m.insert("straighten".into(), how.clone().into());
                 }
                 let art = art.or(file.parent()).unwrap_or(Path::new(""));
@@ -637,6 +710,9 @@ fn show(m: &Model, r: &Remap) {
         }
         if t.base.is_some() {
             line += &format!(", density {:.2}", t.mean_density());
+        }
+        if let Some(d) = drawn(m, n, t) {
+            line += &format!(", a drawn pixel takes {:.1} x {:.1} texels", d.across[1], d.down[1]);
         }
         println!("{line}");
         for (k, (p, s)) in m.pictures.iter().zip(&t.scores).enumerate().filter(|(_, (_, s))| s.shows > 0.0) {
@@ -724,8 +800,11 @@ fn vary(file: &str, art: Option<&Path>, what: &str, [from, to, step]: [f64; 3]) 
         return Err("the values must go up from FROM to TO, in at most 1000 steps".into());
     }
     let target = Target::new(file, art, None)?;
-    let table = target.table()?;
+    let (mut all, n) = (models(&read(&std::fs::read_to_string(&target.file)?)?)?, target.number()?);
+    let table = all[n].1.clone();
     let art = art.or(target.file.parent()).unwrap_or(Path::new(""));
+    // What does not change is resolved once.
+    let mut cutouts = Cutouts::default();
     let mut best: Option<(f64, f32)> = None;
     let mut worst = 0f32;
     for k in 0..=((to - from) / step + 1e-6) as usize {
@@ -743,8 +822,8 @@ fn vary(file: &str, art: Option<&Path>, what: &str, [from, to, step]: [f64; 3]) 
             return Err(format!("{what} is no number").into());
         }
         *at = toml::Value::Float(v);
-        let spec: Spec = t.try_into()?;
-        let fit = misfit(&Model::new(spec, |f| Image::load(&art.join(f)))?);
+        all[n].1 = t.try_into()?;
+        let fit = misfit(&cutouts.model(&all, n, |f| Image::load(&art.join(f)))?);
         println!("{v:>10.4}  {fit:.4}");
         worst = worst.max(fit);
         if best.is_none_or(|b| fit < b.1) {
@@ -757,4 +836,25 @@ fn vary(file: &str, art: Option<&Path>, what: &str, [from, to, step]: [f64; 3]) 
         None => println!("\nno values to try"),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn it_says_if_only_some_of_it_is_turned_over() {
+        let model =
+            |name: &str| format!("[[model]]\nname = \"{name}\"\n[[model.part]]\nshape = {{ kind = \"block\", size = [1, 1, 1] }}\n");
+        let show = |name: &str, more: &str| format!("[[show]]\nmodel = \"{name}\"\n{more}");
+        let lines = |ceiling: &str| {
+            let shows = [("floor", ""), ("ceiling", ""), ("floor", "step = \"ahead\"\nmirror = true\n"), ("ceiling", ceiling)];
+            let shows: String = shows.iter().map(|(name, more)| show(name, more)).collect();
+            let text = format!("format = 1\n{shows}{}{}", model("floor"), model("ceiling"));
+            movements(&Impure::parse(&text, Path::new("a.toml"), |_| Err("no pictures".into())).unwrap())
+        };
+        assert_eq!(lines("step = \"ahead\"\nmirror = true\n").len(), 1);
+        let differ = lines("step = \"ahead\"\n");
+        assert!(differ.len() == 2 && differ[1].contains("needs two files"), "{differ:?}");
+    }
 }

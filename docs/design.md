@@ -143,6 +143,8 @@ Point at a place in one and it lights up in the other two. That alone answers mo
 
 Every number of a picture, a filter or a shape can be changed beside it, and places also by handles in the picture. The model follows at once. All can be undone; the file is written only when asked, and not over somebody else's changes. Still missing: painting never and always, a patch by hand, more than one line at a time.
 
+*Walk*, on the page *Impure* of a file with [movements](format.md#during-a-step), puts one into the scene as the game would: with the eye where the textures are made for, on a floor or below a ceiling that goes on without end. W, S, A, D, Q and E and the arrows play the movements, any moment of one can be held, and from there one may look and go anywhere, to see where it breaks down. What is changed meanwhile is seen at once.
+
 The library does all of it without the editor as well, so that a model can be worked on by someone, or something, that only has a command line.
 
 ## Sheets
@@ -177,7 +179,7 @@ Still open: trees. What stands behind the first ones may have to come from elsew
 ## Open
 
 - Tiles between two quarters. The same picture laid a quarter further has its stones in other places, so two of them at once look double. Perhaps tied together by anchors, stones could wander from one to the other.
-- Walking past in the editor: what is wrong with an impure is seen in motion.
+- Walking past an object in the editor, as one can on floors: what is wrong with an impure is seen in motion.
 - Which numbers can be found together: how high the eye is, the vanishing point and how high the model stands in a picture can stand in for each other. A fit then ends somewhere, and looks right.
 - Two pictures drawn from different art, not only from different places: can the tool tell, by the difference left after shading?
 - Pixels are taken by the nearest. Where one asks for a texture coarser than its picture, some are lost, unless it is [straightened](format.md#straight-pixels).

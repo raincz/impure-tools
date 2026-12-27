@@ -49,8 +49,20 @@ pub fn hits_in_order(
     there: impl Fn(usize, Vec2) -> bool,
     order: impl Fn(usize) -> usize,
 ) -> Hits {
+    hits_of(faces, view, [w, h, scale], |_| true, there, order)
+}
+
+/// Only of `some` of the faces: nothing is worked out for the others.
+pub(crate) fn hits_of(
+    faces: &[Face],
+    view: &View,
+    [w, h, scale]: [usize; 3],
+    some: impl Fn(usize) -> bool,
+    there: impl Fn(usize, Vec2) -> bool,
+    order: impl Fn(usize) -> usize,
+) -> Hits {
     let mut out = Hits { w: w * scale, h: h * scale, px: vec![None; w * h * scale * scale] };
-    for (n, f) in faces.iter().enumerate() {
+    for (n, f) in faces.iter().enumerate().filter(|(n, _)| some(*n)) {
         let place = |on: Vec2| view.place(f.at(on), n, on).map(|p| (p.xy() * scale as f32).extend(p.z));
         for &[a, b, c] in &f.triangles {
             // Turned over, so that it goes round the same way as the picture's axes.

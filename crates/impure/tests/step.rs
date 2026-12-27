@@ -1,0 +1,219 @@
+//! What is there while one moves on: what goes, what comes, and that there is never less than all of it.
+
+use impure::export::bake;
+use impure::glam::{Vec3, vec3};
+use impure::image::Image;
+use impure::object::{Impure, Movement, Show, comes, mixed, steps};
+use impure::projection::{Projection, View};
+use impure::remap::{Remap, Texture, remap};
+use std::path::Path;
+
+/// Three squares in a row, away from z = 1, red on the left half and green on the right one; the one that one stands on is late.
+const ROW: &str = "[[model]]\nname = \"row\"\nlate = { faces = [\"0*\"], during = [0.6, 0.9] }\n\
+    [[model.part]]\nshape = { kind = \"mesh\", points = [\
+    [-0.5, 0, 1], [0.5, 0, 1], [0.5, 0, 0], [-0.5, 0, 0], [0.5, 0, -1], [-0.5, 0, -1], [0.5, 0, -2], [-0.5, 0, -2]], faces = [\
+    { name = \"0\", polygons = [[0, 1, 2, 3]] }, { name = \"1\", polygons = [[3, 2, 4, 5]] }, { name = \"2\", polygons = [[5, 4, 6, 7]] }] }\n\
+    [[model.picture]]\nfile = \"p\"\nprojection = { kind = \"face\" }\n";
+const STEPS: &str = "format = 1\n[[show]]\nmodel = \"row\"\n\
+    [[show]]\nmodel = \"row\"\nstep = \"ahead\"\nat = [0, 0, -1]\nmirror = true\n\
+    [[show]]\nmodel = \"row\"\nstep = \"back\"\nat = [0, 0, 1]\nmirror = true\n\
+    [[show]]\nmodel = \"row\"\nstep = \"turn-left\"\nduring = [0.4, 0.6]\nat = [-0.5, 0, 0.5]\nturn = 90\n";
+
+fn load(text: &str) -> Result<Impure, String> {
+    let picture = Image::from_fn(16, 16, |x, _| if x < 8 { [200, 0, 0, 255] } else { [0, 200, 0, 255] });
+    Impure::parse(text, Path::new("a.toml"), |_| Ok(picture.clone())).map_err(|e| e.to_string())
+}
+
+fn during(word: &str, part: f32) -> Option<Movement<'_>> {
+    Some(Movement { word, part })
+}
+
+/// What is seen straight from above, 60 pixels for 6 units, each with how much of it is there.
+fn above(o: &Impure, from: [f32; 2], step: Option<Movement>) -> impl Fn(f32, f32) -> [u8; 4] {
+    let made: Vec<Remap> = o.models.iter().map(|m| remap(m, None)).collect();
+    let textures: Vec<&[Texture]> = made.iter().map(|r| r.textures.as_slice()).collect();
+    let flat: Projection = toml::from_str("kind = \"flat\"\npixels = 10\norigin = [30, 30]\nfrom = \"above\"").unwrap();
+    let view = View::new(&flat, 0.0, [0.0; 3], 1.0, |_| None).unwrap();
+    let scene = o.scene();
+    let seen = scene.blend_during(&textures, &view, from, step, true, 60, 60);
+    assert!((seen.iter().map(|s| s.0).sum::<f32>() - 1.0).abs() < 1e-3);
+    let px = mixed(&seen, |h| {
+        let t = &textures[scene.of[h.face].model][scene.of[h.face].face];
+        Some(t.px[t.texel(&scene.faces[h.face], h.on)].color)
+    });
+    move |x, z| px[(30.0 + z * 10.0) as usize * 60 + (30.0 + x * 10.0) as usize]
+}
+
+#[test]
+fn without_a_movement_only_that_is_there_which_has_no_step() {
+    let o = load(&(STEPS.to_string() + ROW)).unwrap();
+    assert_eq!(steps(&o.shows), ["ahead", "back", "turn-left"]);
+    let there = [[1.0; 3], [0.0; 3], [0.0; 3], [0.0; 3]].concat();
+    let scene = o.scene();
+    assert!(scene.much([0.0, 0.0]) == there && scene.much_during([0.0, 0.0], None) == there);
+    assert_eq!(o.shows.iter().map(|s| s.much([0.0, 0.0])).collect::<Vec<_>>(), [1.0, 0.0, 0.0, 0.0]);
+    // A word nobody has said anything about changes nothing.
+    assert_eq!(scene.much_during([0.0, 0.0], during("aheda", 0.5)), there);
+    let plain = load(&("format = 1\n".to_string() + ROW)).unwrap().scene();
+    assert!(plain.places().is_empty() && plain.much_during([0.0, 0.0], during("ahead", 0.5)) == [1.0; 3]);
+}
+
+#[test]
+fn what_goes_and_what_comes_are_one_together_in_each_place() {
+    let o = load(&(STEPS.to_string() + ROW)).unwrap();
+    let (scene, over) = (o.scene(), o.scene_mirrored());
+    let late = Some([0.6, 0.9]);
+    for part in (0..=20).map(|k| k as f32 / 20.0) {
+        let near = |is: &[f32], to: [f32; 3]| assert!(is.iter().zip(to).all(|(a, b)| (a - b).abs() < 1e-5), "{part}: {is:?} {to:?}");
+        let much = scene.much_during([0.0, 0.0], during("ahead", part));
+        // The new first one lies where the old second one is, and comes late.
+        let (strip, all) = (comes(part, None, [None, late]), comes(part, None, [None, None]));
+        near(&much[..3], [1.0, 1.0 - strip, 1.0 - all]);
+        near(&much[3..6], [strip, all, 1.0]);
+        assert_eq!(much[6..], [0.0; 6]);
+        let much = scene.much_during([0.0, 0.0], during("back", part));
+        let strip = 1.0 - comes(1.0 - part, None, [None, late]);
+        near(&much[..3], [1.0 - strip, 1.0 - all, 1.0]);
+        near(&much[6..9], [1.0, strip, all]);
+        // With a time of its own that holds for all: here only the first one lies on another, itself turned.
+        let much = scene.much_during([0.0, 0.0], during("turn-left", part));
+        let turned = comes(part, Some([0.4, 0.6]), [late, late]);
+        near(&much[..3], [1.0 - turned, 1.0, 1.0]);
+        near(&much[9..], [turned, 1.0, 1.0]);
+        // Turned over as a whole nothing changes but where it lies.
+        assert_eq!(over.much_during([0.0, 0.0], during("ahead", part)), scene.much_during([0.0, 0.0], during("ahead", part)));
+    }
+    let middle = |f: &impure::geometry::Face| f.corners.iter().sum::<Vec3>() / 4.0;
+    for (a, b) in scene.faces.iter().zip(&over.faces) {
+        assert!(middle(a).distance(middle(b) * vec3(-1.0, 1.0, 1.0)) < 1e-5);
+    }
+}
+
+#[test]
+fn nothing_shines_through_and_what_is_alone_is_there() {
+    let o = load(&(STEPS.to_string() + ROW)).unwrap();
+    for (word, squares) in [("ahead", [0.5, -0.5, -1.5, -2.5]), ("back", [1.5, 0.5, -0.5, -1.5])] {
+        for part in [0.0, 0.3, 0.5, 0.65, 0.8, 1.0] {
+            let at = above(&o, [0.0, 0.0], during(word, part));
+            assert!(squares.iter().all(|&z| at(-0.25, z)[3] == 255 && at(0.25, z)[3] == 255), "{word} {part}");
+            assert_eq!(at(0.0, 2.5)[3], 0);
+        }
+    }
+    // Red goes over into green where one lies on the other.
+    let at = above(&o, [0.0, 0.0], during("ahead", 0.5));
+    assert_eq!((at(-0.25, 0.5), at(-0.25, -1.5), at(-0.25, -2.5)), ([200, 0, 0, 255], [100, 100, 0, 255], [0, 200, 0, 255]));
+    assert_eq!(at(-0.25, -0.5), [200, 0, 0, 255], "that one is late");
+}
+
+#[test]
+fn angles_go_on_working_beside_a_step() {
+    let quarter = |step: &str, around: &str| format!("[[show]]\nmodel = \"row\"\nfade = 20\naround = {around}\n{step}");
+    let ahead = "step = \"ahead\"\nat = [0, 0, -1]\n";
+    let text = [quarter("", "[-90, 90]"), quarter("", "[90, 270]"), quarter(ahead, "[-90, 90]"), quarter(ahead, "[90, 270]")].concat();
+    let o = load(&format!("format = 1\n{text}{ROW}")).unwrap();
+    for (yaw, much) in [(0.0, 1.0), (90.0, 0.5), (85.0, 0.75), (180.0, 0.0)] {
+        let is = o.scene().much_during([yaw, 0.0], during("ahead", 0.5));
+        // The third square of those one leaves, and the second of those that come there.
+        for (face, to) in [(2, much / 2.0), (5, (1.0 - much) / 2.0), (7, much / 2.0), (10, (1.0 - much) / 2.0), (0, much), (8, much)] {
+            assert!((is[face] - to).abs() < 1e-3, "{yaw}, {face}: {is:?}");
+        }
+        assert_eq!(above(&o, [yaw, 0.0], during("ahead", 0.5))(0.25, -1.5)[3], 255);
+    }
+}
+
+#[test]
+fn faces_that_lie_on_each_other_only_in_part_are_both_there() {
+    let text = "format = 1\n[[show]]\nmodel = \"row\"\nat = [0, 1, 0]\n[[show]]\nmodel = \"row\"\nstep = \"half\"\nat = [0, 1, -0.5]\nmirror = true\n";
+    let o = load(&(text.to_string() + ROW)).unwrap();
+    assert_eq!(o.scene().much_during([0.0, 0.0], during("half", 0.5)), [1.0; 6]);
+    // And the later one is on top.
+    let at = above(&o, [0.0, 0.0], during("half", 0.5));
+    assert_eq!((at(-0.25, 0.75), at(-0.25, 0.25)), ([200, 0, 0, 255], [0, 200, 0, 255]));
+}
+
+#[test]
+fn a_floor_goes_on_without_an_end_as_its_steps_lay_it() {
+    let left = "[[show]]\nmodel = \"row\"\nstep = \"left\"\nat = [-1, 0, 0]\n";
+    let o = load(&(STEPS.to_string() + left + ROW)).unwrap();
+    let (own, all) = (o.scene(), o.scene().endless(8));
+    assert!(all.of[..own.of.len()] == own.of[..] && all.faces.len() > 5 * 40);
+    let middle = |n: usize| all.faces[n].corners.iter().sum::<Vec3>() / 4.0;
+    let still = all.much([0.0, 0.0]);
+    let at = |much: &[f32], x: f32, z: f32| -> Vec<(usize, f32)> {
+        (0..much.len()).filter(|&n| much[n] > 0.0 && middle(n).distance(vec3(x, 0.0, z)) < 0.01).map(|n| (n, much[n])).collect()
+    };
+    // Red is on the left where a square is not turned over: `right` is where its texture goes to the right.
+    let over = |n: usize| all.faces[n].frame().unwrap()[1].x < 0.0;
+    for x in -3..=3 {
+        for row in -3..=4 {
+            let there = at(&still, x as f32, 0.5 - row as f32);
+            assert_eq!(there.len(), 1, "{x} {row}: just one everywhere");
+            let n = there[0].0;
+            // One step on it is turned over, so the numbers of rows go on by that. Two steps from its own place it is as it was there.
+            assert_eq!(over(n), (row - all.of[n].face as i32).rem_euclid(2) == 1, "{x} {row}");
+            // The late one belongs to where one stands.
+            assert_eq!(all.of[n].face == 0, (x, row) == (0, 0));
+        }
+    }
+    // During a step all places have one that goes and one that comes, all in all once. At 0.7 the late ones are on their way.
+    for word in ["ahead", "back", "left"] {
+        let much = all.much_during([0.0, 0.0], during(word, 0.7));
+        for (x, row) in (-2..=2).flat_map(|x| (-1..=3).map(move |row| (x, row))) {
+            let there = at(&much, x as f32, 0.5 - row as f32);
+            assert!(there.len() <= 2 && (there.iter().map(|t| t.1).sum::<f32>() - 1.0).abs() < 1e-5, "{word} {x} {row}: {there:?}");
+        }
+    }
+    // Without a movement that only moves there is nothing to go on by.
+    let turns =
+        load(&("format = 1\n[[show]]\nmodel = \"row\"\n[[show]]\nmodel = \"row\"\nstep = \"round\"\nturn = 90\n".to_string() + ROW))
+            .unwrap();
+    assert_eq!(
+        (turns.scene().endless(6).faces.len(), load(&("format = 1\n".to_string() + ROW)).unwrap().scene().endless(6).faces.len()),
+        (6, 3)
+    );
+    // A step that is much too short piles nothing up.
+    let short = load(&(STEPS.to_string().replace("[0, 0, -1]", "[0, 0, -0.01]").replace("[0, 0, 1]", "[0, 0, 0.01]") + ROW)).unwrap();
+    assert_eq!(short.scene().endless(20).faces.len(), 12);
+}
+
+#[test]
+fn short_steps_beside_long_ones_take_no_time() {
+    let more: String = [("left", "[-1, 0, 0]"), ("creep", "[0, 0, -0.35]"), ("lean", "[0.35, 0, 0]")]
+        .map(|(word, at)| format!("[[show]]\nmodel = \"row\"\nstep = \"{word}\"\nat = {at}\n"))
+        .concat();
+    let scene = load(&(STEPS.to_string() + &more + ROW)).unwrap().scene();
+    let begun = std::time::Instant::now();
+    assert!(scene.endless(16).faces.len() > 5000);
+    // It was more than ten seconds when each spot was compared with all others, and is a small part of one.
+    assert!(begun.elapsed().as_secs_f32() < 3.0, "{:?}", begun.elapsed());
+}
+
+#[test]
+fn an_export_keeps_what_is_said_about_steps() {
+    let o = load(&(STEPS.to_string() + ROW)).unwrap();
+    let baked = bake(&o).unwrap();
+    let done = baked.load().unwrap();
+    assert!(done.shows == o.shows && done.models[0].late == o.models[0].late, "{}", baked.text);
+    assert_eq!(bake(&done).unwrap().text, baked.text);
+    let over: Vec<Show> = o.shows.iter().map(Show::mirrored).collect();
+    assert_eq!(over.iter().map(Show::mirrored).collect::<Vec<_>>(), o.shows);
+}
+
+#[test]
+fn a_time_that_cannot_be_is_refused() {
+    let show = |more: &str| load(&format!("format = 1\n[[show]]\nmodel = \"row\"\n{more}\n{ROW}")).map(|_| ());
+    assert!(show("step = \"a word\"\nduring = [0.5, 0.5]").is_ok());
+    for (wrong, why) in [
+        ("step = \"a\"\nduring = [0.6, 0.5]", "during"),
+        ("step = \"a\"\nduring = [0.6, 1.5]", "during"),
+        ("during = [0.2, 0.5]", "needs a step"),
+        ("step = \" \"", "word"),
+    ] {
+        let e = show(wrong).unwrap_err();
+        assert!(e.contains(why) && e.contains("show 1"), "{e}");
+    }
+    let late = |now: &str| load(&format!("format = 1\n{}", ROW.replace("faces = [\"0*\"], during = [0.6, 0.9]", now))).map(|_| ());
+    assert!(late("faces = [\"7\"], during = [0.6, 0.9]").unwrap_err().contains("late: there is no face 7"));
+    assert!(late("faces = [\"0\"], during = [0.9, 0.6]").unwrap_err().contains("late: during"));
+    assert!(late("faces = [\"0\"]").is_err());
+}

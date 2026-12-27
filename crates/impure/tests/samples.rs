@@ -286,7 +286,7 @@ fn what_is_baked_looks_the_same_and_baking_it_again_changes_nothing() {
 }
 
 /// What the samples are baked to, with the number of the revision that did so.
-const BAKED: (u32, u64) = (3, 0xbf3f_d855_6632_1d52);
+const BAKED: (u32, u64) = (4, 0x1610_4cdd_a626_ed9e);
 
 #[test]
 fn whoever_changes_what_is_baked_says_so() {

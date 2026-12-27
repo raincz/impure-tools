@@ -476,8 +476,15 @@ impl Chain {
         let mut at = p;
         // Where it was after each filter, for those whose light depends on the place.
         let mut places = Vec::new();
+        // Where none does anything to colours there is nothing to be kept.
+        let lit = self.of(face).any(|f| {
+            use Filter::{Gain, Gamma, Gradient, Key, Minus};
+            matches!(f, Gain { .. } | Gamma { .. } | Gradient { .. } | Key { .. } | Minus { .. })
+        });
         for f in self.of(face).rev() {
-            places.push(at);
+            if lit {
+                places.push(at);
+            }
             at = step_back(f, at, wide);
             let within = |r: &[f32; 4]| at.x >= r[0] && at.x < r[2] && at.y >= r[1] && at.y < r[3];
             match f {

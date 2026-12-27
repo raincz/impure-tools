@@ -268,6 +268,11 @@ impl Face {
         !self.sheet && (!self.overhang || self.has(on, Vec2::ZERO))
     }
 
+    /// Whether it is flat and lies on a floor, or hangs on a ceiling.
+    pub(crate) fn is_level(&self) -> bool {
+        self.is_flat() && self.normal().y.abs() > 0.9999
+    }
+
     /// A flat one cannot hide a part of itself.
     pub fn is_flat(&self) -> bool {
         self.panels.len() == 1

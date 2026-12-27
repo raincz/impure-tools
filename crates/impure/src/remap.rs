@@ -1,14 +1,15 @@
 //! The textures of a model's faces, out of its pictures. One picture per texel; never a blend.
 
+use crate::cutout::Art;
 use crate::geometry::Face;
 use crate::image::{Image, Rgba};
-use crate::model::{Fill, Glance, Model, Picture};
+use crate::model::{Drawn, Fill, Glance, Model, Picture};
 use crate::projection::View;
 use crate::projection::density;
 use crate::raster::{Hits, hits_where};
 use crate::seam::{Side, soften};
-use crate::straighten::{Raster, Straighten, raster, straighten};
-use glam::{Vec2, Vec3, Vec3Swizzles, vec2};
+use crate::straighten::{Edge, Finished, Measure, Raster, Runs, Straighten, join, raster, straighten};
+use glam::{Mat2, Vec2, Vec3, Vec3Swizzles, vec2};
 use std::collections::{HashSet, VecDeque};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,7 +33,7 @@ pub struct Texel {
     pub source: Source,
     /// The pixel of the picture's file it is from.
     pub pixel: [usize; 2],
-    /// Pixels of that picture to a texel, in the worse direction; 0 without a picture.
+    /// Pixels of that picture to a texel, in the worse direction; 0 without a picture. Of a [cutout](crate::cutout) those of the art.
     pub density: f32,
     /// If it moves and does not show what is at its middle: the place on the face that it shows.
     pub on: Option<Vec2>,
@@ -96,8 +97,22 @@ impl Texture {
 
     /// How much of the face is so, from 0 to 1.
     pub fn share(&self, is: impl Fn(&Texel) -> bool) -> f32 {
-        let on = || self.px.iter().filter(|t| t.source != Source::Outside);
-        on().filter(|t| is(t)).count() as f32 / on().count().max(1) as f32
+        let (mut all, mut so) = (0usize, 0usize);
+        for t in self.px.iter().filter(|t| t.source != Source::Outside) {
+            all += 1;
+            so += usize::from(is(t));
+        }
+        so as f32 / all.max(1) as f32
+    }
+
+    /// The same for several kinds of texels at once, as going through a large texture takes its time.
+    pub(crate) fn shares<const N: usize>(&self, of: [Source; N]) -> [f32; N] {
+        let (mut all, mut so) = (0usize, [0usize; N]);
+        for t in self.px.iter().filter(|t| t.source != Source::Outside) {
+            all += 1;
+            (0..N).for_each(|k| so[k] += usize::from(t.source == of[k]));
+        }
+        so.map(|n| n as f32 / all.max(1) as f32)
     }
 
     /// Whether something on it is from a picture with several frames.
@@ -173,6 +188,15 @@ const ASIDE: f32 = 1e-3;
 /// What each picture shows of each face: all of the work that does not depend on which picture is taken.
 pub struct Sight {
     faces: Vec<FaceSight>,
+    /// For each face of the model which of these it is.
+    of: Vec<usize>,
+}
+
+/// What each picture sees of the model, if it is to be used.
+struct Shown {
+    hits: Vec<Option<Hits>>,
+    /// Faces are worked on one after the other, so there are threads left within each.
+    alone: bool,
 }
 
 struct FaceSight {
@@ -196,38 +220,91 @@ pub fn remap(m: &Model, without: Option<usize>) -> Remap {
 
 /// The same model straightened in several ways, instead of the one it says itself. What does not depend on that is done only once.
 pub fn remap_each(m: &Model, ways: &[Straighten]) -> Vec<Remap> {
+    remap_ways(m, ways, None)
+}
+
+fn remap_ways(m: &Model, ways: &[Straighten], without: Option<usize>) -> Vec<Remap> {
     if m.resolved {
-        return ways.iter().map(|_| remap(m, None)).collect();
+        return ways.iter().map(|_| remap(m, without)).collect();
     }
-    let seen = all_seen(m);
-    let mut out: Vec<Remap> = ways.iter().map(|_| Remap { textures: Vec::new(), warnings: Vec::new() }).collect();
-    for n in 0..m.faces.len() {
-        let plain = (face_sight(m, n, &seen, None), face_sight(m, n, &seen, m.wishes[n].density));
-        let art = before(m, n, &plain.0, None);
-        let rasters: Vec<Option<Raster>> = ways.iter().map(|&how| raster_of(m, n, how, &art)).collect();
+    let seen = Shown { alone: true, ..all_seen(m) };
+    let first = alike(m);
+    // For each face, and of that for each way.
+    let mut parts: Vec<Vec<Option<Finished>>> = m.faces.iter().map(|_| Vec::new()).collect();
+    let kinds: Vec<usize> = (0..m.faces.len()).filter(|&n| first[n] == n).collect();
+    let made = each(&kinds, |_, &n| {
+        let plain = face_sight(m, n, &seen, None);
+        let art = before(m, n, &plain, None);
+        let measure = std::cell::LazyCell::new(|| Measure::new(&art, &m.faces[n], &m.pictures));
+        let jobs: Vec<(usize, usize, Option<Raster>)> = (n..m.faces.len())
+            .filter(|&k| first[k] == n)
+            .flat_map(|k| ways.iter().enumerate().map(move |(way, &how)| (k, way, how)))
+            .map(|(k, way, how)| (k, way, raster_of(m, k, how, &art, || *measure)))
+            .collect();
         // Most of them are looked at equally finely.
-        let mut fine: Vec<(Vec2, Texture)> = Vec::new();
-        for r in rasters.iter().flatten().filter(|r| r.before() != Vec2::ZERO) {
+        let mut fine: Vec<(Vec2, Texture, Option<Runs>)> = Vec::new();
+        for r in jobs.iter().filter_map(|j| j.2).filter(|r| r.before() != Vec2::ZERO) {
             if fine.iter().all(|f| f.0 != r.before()) {
-                fine.push((r.before(), before(m, n, &finer(m, n, &seen, &plain.0, *r), None)));
+                let t = before(m, n, &finer(m, n, &seen, &plain, r), without);
+                let runs = r.projects().then(|| Runs::new(&t, &m.pictures));
+                fine.push((r.before(), t, runs));
             }
         }
-        let done = each(&rasters, |k, r| {
-            let mut warnings = Vec::new();
-            let t = match r {
-                Some(r) => fine.iter().find(|f| f.0 == r.before()).map(|f| after(m, n, &f.1, Some(*r), &mut warnings)),
-                None => None,
-            };
-            let as_it_is = || if ways[k].off || m.wishes[n].same.is_some() { before(m, n, &plain.1, None) } else { art.clone() };
-            (t.unwrap_or_else(|| after(m, n, &as_it_is(), None, &mut Vec::new())), warnings)
+        // As it is, if nothing is to be done or it is straight already.
+        let wished = jobs.iter().any(|j| ways[j.1].off) || m.wishes[n].same.is_some();
+        let wished = wished.then(|| before(m, n, &face_sight(m, n, &seen, m.wishes[n].density), without));
+        let art = if without.is_some() { before(m, n, &plain, without) } else { art };
+        let done = each(&jobs, |_, &(k, way, r)| {
+            let of = r.and_then(|r| Some((r, fine.iter().find(|f| f.0 == r.before())?)));
+            match of {
+                Some((r, (_, t, runs))) => {
+                    let (texture, edge) = straight(m, k, t, runs.as_ref(), r);
+                    Finished { raster: Some(r), texture, edge }
+                }
+                None => {
+                    let wished = wished.as_ref().filter(|_| ways[way].off || m.wishes[k].same.is_some());
+                    Finished { raster: None, texture: wished.unwrap_or(&art).clone(), edge: None }
+                }
+            }
         });
-        for (o, (t, w)) in out.iter_mut().zip(done) {
-            o.textures.push(t);
-            o.warnings.extend(w);
+        jobs.iter().map(|j| j.0).zip(done).collect::<Vec<_>>()
+    });
+    made.into_iter().flatten().for_each(|(k, d)| parts[k].push(Some(d)));
+    let one = |(way, how): (usize, &Straighten)| {
+        let mut warnings = Vec::new();
+        let mut own: Vec<Finished> = parts.iter_mut().filter_map(|p| p[way].take()).collect();
+        if how.one_eye() {
+            join(&m.faces, &mut own);
         }
-    }
-    out.iter_mut().for_each(|r| share_same(m, &mut r.textures));
-    out
+        let mut textures: Vec<Texture> = own.into_iter().map(|o| o.texture).collect();
+        textures.iter_mut().enumerate().for_each(|(n, t)| finish(m, n, t, &mut warnings));
+        share_same(m, &mut textures);
+        Remap { textures, warnings }
+    };
+    ways.iter().enumerate().map(one).collect()
+}
+
+/// For each face the first one all pictures show in just the same way, with the same wishes: what is known of that holds for it as well. So the
+/// squares of a floor that are all one tile are looked at only once.
+fn alike(m: &Model) -> Vec<usize> {
+    let shows = |k: usize, n: usize| !m.pictures[k].off && wanted(m, k, n);
+    let same = |a: usize, b: usize| {
+        let (f, g, v, w) = (&m.faces[a], &m.faces[b], &m.wishes[a], &m.wishes[b]);
+        let flat = f.is_flat() && g.is_flat() && f.size == g.size && f.outline() == g.outline();
+        let wishes = v.same.is_none() && w.same.is_none() && v.density == w.density && v.open == w.open;
+        flat && wishes
+            && (f.sheet, f.overhang) == (g.sheet, g.overhang)
+            && m.pictures
+                .iter()
+                .enumerate()
+                .all(|(k, p)| shows(k, a) == shows(k, b) && (!shows(k, a) || p.view.same_on(a, b) && p.filters.same(a, b)))
+    };
+    (0..m.faces.len()).map(|n| (0..n).find(|&k| same(k, n)).unwrap_or(n)).collect()
+}
+
+/// Whether a picture may be used for a face, as both say it.
+fn wanted(m: &Model, k: usize, n: usize) -> bool {
+    m.wishes[n].from.as_ref().is_none_or(|f| f.contains(&k)) && m.pictures[k].shows.as_ref().is_none_or(|f| f.contains(&n))
 }
 
 /// The faces that have the texture of another one get it.
@@ -240,22 +317,31 @@ fn share_same(m: &Model, textures: &mut [Texture]) {
 }
 
 /// What each picture sees of the model.
-fn all_seen(m: &Model) -> Vec<Option<Hits>> {
-    let mut seen: Vec<Option<Hits>> = each(&m.pictures, |_, p| {
+fn all_seen(m: &Model) -> Shown {
+    let hits: Vec<Option<Hits>> = each(&m.pictures, |_, p| {
+        if p.view.is_laid() {
+            // There nothing hides anything.
+            return (!p.off).then(|| Hits { w: 0, h: 0, px: Vec::new() });
+        }
         // Each sheet is drawn on as if the others were not there, and what is behind them as well.
         (!p.off).then(|| hits_where(&m.faces, &p.view, p.image.w, p.image.h, FINE, |f, on| m.faces[f].hides(on)))
     });
+    // Of a few faces each may take several threads.
+    let mut seen = Shown { hits, alone: m.faces.len() < 4 };
     hide(m, &mut seen);
     seen
 }
 
 impl Sight {
     pub fn new(m: &Model) -> Sight {
-        if m.resolved {
-            return Sight { faces: Vec::new() };
+        // With one eye the textures depend on each other, so there is nothing to be known of a face alone.
+        if m.resolved || m.straighten.is_some_and(|s| s.one_eye()) {
+            return Sight { faces: Vec::new(), of: Vec::new() };
         }
-        let seen = all_seen(m);
-        Sight { faces: each(&m.faces, |n, _| straight_sight(m, n, &seen)) }
+        let (seen, first) = (all_seen(m), alike(m));
+        let own: Vec<usize> = (0..first.len()).filter(|&n| first[n] == n).collect();
+        let of = first.iter().map(|f| own.partition_point(|n| n < f)).collect();
+        Sight { faces: each(&own, |_, &n| straight_sight(m, n, &seen)), of }
     }
 
     /// `without`: as if that picture were not there. The textures stay as large as they are with it.
@@ -263,8 +349,12 @@ impl Sight {
         if m.resolved {
             return Remap { textures: each(&m.faces, |n, _| finished(m, n, without)), warnings: Vec::new() };
         }
+        if let Some(how) = m.straighten.filter(|s| s.one_eye()) {
+            return remap_ways(m, &[how], without).remove(0);
+        }
         let mut warnings = Vec::new();
-        let mut textures: Vec<Texture> = self.faces.iter().enumerate().map(|(n, f)| texture(m, n, f, without, &mut warnings)).collect();
+        let mut textures: Vec<Texture> =
+            self.of.iter().enumerate().map(|(n, &f)| texture(m, n, &self.faces[f], without, &mut warnings)).collect();
         share_same(m, &mut textures);
         Remap { textures, warnings }
     }
@@ -272,7 +362,7 @@ impl Sight {
 
 /// For the pictures in which sheets hide something: what one sees there with these. What is on a sheet has to be known first, so that is found
 /// as if none hid another.
-fn hide(m: &Model, seen: &mut [Option<Hits>]) {
+fn hide(m: &Model, seen: &mut Shown) {
     let own = |f: usize| m.wishes[f].same.unwrap_or(f);
     let pictures: Vec<usize> = (0..m.pictures.len()).filter(|&k| !m.pictures[k].off && !m.pictures[k].hides.is_empty()).collect();
     let mut sheets: Vec<usize> = pictures.iter().flat_map(|&k| m.pictures[k].hides.iter().map(|&f| own(f))).collect();
@@ -287,7 +377,7 @@ fn hide(m: &Model, seen: &mut [Option<Hits>]) {
         let p = &m.pictures[k];
         hits_where(&m.faces, &p.view, p.image.w, p.image.h, FINE, |f, on| m.faces[f].hides(on) || p.hides.contains(&f) && there(f, on))
     });
-    pictures.into_iter().zip(again).for_each(|(k, h)| seen[k] = Some(h));
+    pictures.into_iter().zip(again).for_each(|(k, h)| seen.hits[k] = Some(h));
 }
 
 /// The texture of a face that has a picture for itself, just as it is.
@@ -334,14 +424,34 @@ pub(crate) fn each<T: Sync, R: Send>(of: &[T], f: impl Fn(usize, &T) -> R + Sync
     out.into_iter().map(|r| r.1).collect()
 }
 
+/// The same for each of them, to change it.
+pub(crate) fn each_mut<T: Send>(of: &mut [T], f: impl Fn(usize, &mut T) + Sync) {
+    let left = std::sync::Mutex::new(of.iter_mut().enumerate());
+    // Only as long as one is taken it is locked.
+    let next = || left.lock().expect("nothing can go wrong while one is taken").next();
+    let threads: Vec<()> = vec![(); std::thread::available_parallelism().map_or(1, |n| n.get()).min(8)];
+    each(&threads, |_, ()| {
+        while let Some((n, x)) = next() {
+            f(n, x);
+        }
+    });
+}
+
 /// A texel as one picture has it.
 #[derive(Clone, Copy)]
 struct Seen {
     density: f32,
     /// The same to a unit of space instead of a texel, counted across.
     rate: f32,
-    pixel: [usize; 2],
+    /// Small, as there are millions of these.
+    pixel: [u32; 2],
     color: Rgba,
+}
+
+impl Seen {
+    fn pixel(&self) -> [usize; 2] {
+        self.pixel.map(|v| v as usize)
+    }
 }
 
 /// A texel as a picture has it, if it is to be used.
@@ -352,11 +462,15 @@ fn at(views: &[&[Option<Seen>]], k: usize, i: usize) -> Option<Seen> {
 /// From one side of `on` to the other. A fold goes from one edge to the next with a jump, which says nothing about how fine it is there: so
 /// that takes the side without one.
 fn way(p: &Picture, from: impl Fn(Vec2) -> Option<Vec3>, on: Vec2, d: Vec2) -> Option<Vec3> {
-    let (a, b) = (from(on - d / 2.0)?, from(on + d / 2.0)?);
+    between(p, [from(on - d / 2.0)?, from(on + d / 2.0)?], || from(on))
+}
+
+/// The same, if both sides are known already.
+fn between(p: &Picture, [a, b]: [Vec3; 2], middle: impl Fn() -> Option<Vec3>) -> Option<Vec3> {
     if !p.fold {
         return Some(b - a);
     }
-    let middle = from(on)?;
+    let middle = middle()?;
     Some(if (b - middle).length_squared() < (middle - a).length_squared() { b - middle } else { middle - a } * 2.0)
 }
 
@@ -366,25 +480,118 @@ fn ways(p: &Picture, from: impl Fn(Vec2) -> Option<Vec2>, on: Vec2, step: Vec2) 
     Some([way(vec2(step.x, 0.0))?, way(vec2(0.0, step.y))?])
 }
 
+/// The same in pixels of the art, if the picture is cut out of a model: its own ones are only texels there. `pixel`: of the picture.
+fn drawn_ways(m: &Model, n: usize, k: usize, pixel: [usize; 2], on: Vec2, step: Vec2) -> Option<[Vec2; 2]> {
+    let p = &m.pictures[k];
+    let ways = ways(p, |on| Some(p.back(n, p.place(&m.faces, n, on)?.xy())), on, step)?;
+    Some(p.art(pixel).map_or(ways, |a| ways.map(|w| a.way * w)))
+}
+
+/// What is known of the art behind each texel, for a picture that is this texture. What was filled is as the texel it was taken from.
+pub(crate) fn art(m: &Model, n: usize, t: &Texture) -> Vec<Option<Art>> {
+    let n = t.same.unwrap_or(n);
+    let (face, step) = (&m.faces[n], m.faces[n].size / vec2(t.w as f32, t.h as f32));
+    // Each picture has numbers of its own.
+    let mut begins = vec![0];
+    for p in &m.pictures {
+        let last = begins[begins.len() - 1];
+        begins.push(last + (p.image.w * p.image.h).max(p.cutout.as_ref().map_or(0, |c| c.pixels())));
+    }
+    let how = m.straighten.filter(|s| !s.off);
+    let screen = how.is_some_and(|s| s.projects(face));
+    let one = |i: usize| {
+        let of = t.px[i].like.unwrap_or(i);
+        let x = &t.px[of];
+        let Source::Picture(k) = x.source else { return None };
+        let p = &m.pictures[k];
+        let [mut u, mut v] = drawn_ways(m, n, k, x.pixel, t.middle(face, of), step)?;
+        if how.is_some() && !screen {
+            // Square now, and a texel at least.
+            let wide = u.perp_dot(v).abs().sqrt().min(1.0);
+            (u, v) = (vec2(wide, 0.0), vec2(0.0, wide));
+        }
+        let own = p.art(x.pixel);
+        Some(Art {
+            pixel: begins[k] + own.map_or(x.pixel[1] * p.image.w + x.pixel[0], |a| a.pixel),
+            way: Mat2::from_cols(u, v),
+            drawn: of == i && !screen && p.is_drawn(x.pixel),
+            keep: p.keeps(x.pixel),
+        })
+    };
+    let rows: Vec<usize> = (0..t.h).collect();
+    each(&rows, |_, y| (y * t.w..(y + 1) * t.w).map(one).collect::<Vec<_>>()).concat()
+}
+
+/// How large the pixels of the art are on a texture of this face. None if nothing on it was drawn, or if it is straightened into a projection:
+/// there they are as large as that takes, and even already.
+pub fn drawn(m: &Model, n: usize, t: &Texture) -> Option<Drawn> {
+    let n = t.same.unwrap_or(n);
+    if m.resolved {
+        return m.picture_of(n)?.drawn;
+    }
+    let how = m.straighten.filter(|s| !s.off);
+    let (face, step) = (&m.faces[n], m.faces[n].size / vec2(t.w as f32, t.h as f32));
+    if how.is_some_and(|s| s.projects(face)) {
+        return None;
+    }
+    // So many places tell enough.
+    const ENOUGH: usize = 20_000;
+    let one = |i: usize| {
+        let Source::Picture(k) = t.px[i].source else { return None };
+        let p = &m.pictures[k];
+        if !p.is_drawn(t.px[i].pixel) {
+            return None;
+        }
+        let [u, v] = drawn_ways(m, n, k, t.px[i].pixel, t.middle(face, i), step)?;
+        let area = 1.0 / u.perp_dot(v).abs();
+        if !(area.is_finite() && area > 0.0) {
+            return None;
+        }
+        if how.is_some() {
+            // Square now, and a texel at least.
+            return Some([area.sqrt().max(1.0); 2]);
+        }
+        // Its two edges, in texels. Across is the one that lies more that way, and down what is left of its size.
+        let edges = [vec2(v.y, u.y), vec2(v.x, u.x)].map(|e| e * area);
+        let level = |e: Vec2| e.x.abs() / e.length().max(1e-12);
+        let across = if level(edges[0]) >= level(edges[1]) { edges[0] } else { edges[1] }.length();
+        Some([across, area / across])
+    };
+    let every = (((t.w * t.h) as f32 / ENOUGH as f32).sqrt().ceil() as usize).max(1);
+    let at = (0..t.h).step_by(every).flat_map(|y| (0..t.w).step_by(every).map(move |x| y * t.w + x));
+    let all: Vec<[f32; 2]> = at.filter_map(one).collect();
+    let of = |k: usize| {
+        let values = || all.iter().map(|a| a[k]);
+        let mean = values().sum::<f32>() / all.len() as f32;
+        [values().fold(f32::INFINITY, f32::min), mean, values().fold(0.0, f32::max)].map(|v| (v * 1000.0).round() / 1000.0)
+    };
+    (!all.is_empty()).then(|| Drawn { across: of(0), down: of(1) })
+}
+
 /// Pixels of the file to such a step, in the direction with fewest and in that with most.
 fn pixels([u, v]: [Vec2; 2]) -> Option<[f32; 2]> {
     // A picture turned over is as dense as before.
     density(u, v).or_else(|| density(v, u))
 }
 
-fn look(m: &Model, p: &Picture, hits: &Hits, n: usize, on: Vec2, step: Vec2) -> Option<Seen> {
-    let faces = &m.faces;
+fn look(m: &Model, k: usize, hits: &Hits, n: usize, on: Vec2, step: Vec2) -> Option<Seen> {
+    let (faces, p) = (&m.faces, &m.pictures[k]);
     let place = |on: Vec2| p.place(faces, n, on);
     let at = place(on)?;
-    let across = way(p, place, on, vec2(step.x, 0.0))?;
-    let down = way(p, place, on, vec2(0.0, step.y))?;
+    // Millions of times this is done, mostly for nothing if a picture is only on a small part. So that is asked first, and each place is looked for
+    // only once.
+    let (pixel, color) = p.look(Some(n), at.xy() + ASIDE).filter(|l| l.1[3] > 0)?;
+    let ends = |d: Vec2| Some([place(on - d / 2.0)?, place(on + d / 2.0)?]);
+    let ends = [ends(vec2(step.x, 0.0))?, ends(vec2(0.0, step.y))?];
+    let [across, down] = [between(p, ends[0], || Some(at))?, between(p, ends[1], || Some(at))?];
     // Whether it is seen from outside is a matter of the projection; how dense it is, of the file.
-    density(across.xy(), down.xy())?;
-    let from = |on: Vec2| Some(p.back(n, place(on)?.xy()));
-    let [u, v] = ways(p, from, on, step)?;
+    (across.xy().perp_dot(down.xy()) > 0.0).then_some(())?;
+    let back = |at: Vec3| p.back(n, at.xy()).extend(0.0);
+    let back = |ends: [Vec3; 2]| Some(between(p, ends.map(back), || Some(back(at)))?.xy());
+    let ways = [back(ends[0])?, back(ends[1])?];
+    let [u, v] = p.art(pixel).map_or(ways, |a| ways.map(|w| a.way * w));
     let [density, _] = pixels([u, v])?;
     let [rate, _] = pixels([u / step.x, v / step.y * m.tall])?;
-    let (pixel, color) = p.look(Some(n), at.xy() + ASIDE).filter(|l| l.1[3] > 0)?;
     let fine = at.xy() * FINE as f32;
     let hidden = hits.get(fine.x.floor() as i32, fine.y.floor() as i32).is_some_and(|h| {
         // Where faces meet, the other one may be there by a hair.
@@ -393,65 +600,73 @@ fn look(m: &Model, p: &Picture, hits: &Hits, n: usize, on: Vec2, step: Vec2) -> 
         let other = h.face != n || !faces[n].is_flat() && h.on.distance(on) > 4.0 * step.max_element();
         other && h.away < at.z - near
     });
-    (!hidden).then_some(Seen { density, rate, pixel, color })
+    (!hidden).then_some(Seen { density, rate, pixel: pixel.map(|v| v as u32), color })
 }
 
-/// How fine the finest picture of a face is there: pixels to a unit of space, across, in the direction where it has most.
-fn finest(m: &Model, n: usize, allowed: &[bool], seen: &[Option<Hits>]) -> Option<f32> {
+/// How fine the finest picture of a face is there: pixels to a unit of space, across, in the direction where it has most. Those of the picture,
+/// and those of the art, which are others only if it is cut out of a model.
+fn finest(m: &Model, n: usize, allowed: &[bool], seen: &Shown) -> Option<[f32; 2]> {
     const PLACES: usize = 24;
     let f = &m.faces[n];
     // As one texel would be that is as large as a unit.
     let unit = f.size.max_element() / 256.0;
     let step = vec2(unit, unit * m.tall);
-    let mut best: Option<f32> = None;
-    for (p, hits) in m.pictures.iter().zip(seen).zip(allowed).filter(|(_, a)| **a).filter_map(|((p, h), _)| Some((p, h.as_ref()?))) {
-        let mut found = Vec::new();
+    let mut best: Option<[f32; 2]> = None;
+    for (k, hits) in seen.hits.iter().enumerate().filter(|(k, _)| allowed[*k]).filter_map(|(k, h)| Some((k, h.as_ref()?))) {
+        let p = &m.pictures[k];
+        let mut found = [Vec::new(), Vec::new()];
         for i in 0..PLACES * PLACES {
             let on = vec2((i % PLACES) as f32 + 0.5, (i / PLACES) as f32 + 0.5) / PLACES as f32 * f.size;
-            if f.has(on, Vec2::ZERO) && look(m, p, hits, n, on, step).is_some() {
+            if f.has(on, Vec2::ZERO)
+                && let Some(s) = look(m, k, hits, n, on, step)
+            {
                 let from = |on: Vec2| Some(p.back(n, p.place(&m.faces, n, on)?.xy()));
-                found.extend(ways(p, from, on, step).and_then(pixels).map(|[_, most]| most / unit));
+                for (found, ways) in found.iter_mut().zip([ways(p, from, on, step), drawn_ways(m, n, k, s.pixel(), on, step)]) {
+                    found.extend(ways.and_then(pixels).map(|[_, most]| most / unit));
+                }
             }
         }
-        found.sort_by(f32::total_cmp);
-        if let Some(&d) = found.get(found.len() / 2) {
-            best = Some(best.map_or(d, |b| b.max(d)));
+        let middle = |mut of: Vec<f32>| {
+            of.sort_by(f32::total_cmp);
+            of.get(of.len() / 2).copied()
+        };
+        let [own, art] = found.map(middle);
+        if let (Some(own), Some(art)) = (own, art) {
+            best = Some(best.map_or([own, art], |b| [b[0].max(own), b[1].max(art)]));
         }
     }
     best
 }
 
 /// The same, if it is to be [straightened](crate::straighten) as fine as that takes.
-fn straight_sight(m: &Model, n: usize, seen: &[Option<Hits>]) -> FaceSight {
+fn straight_sight(m: &Model, n: usize, seen: &Shown) -> FaceSight {
     let Some(how) = m.straighten.filter(|s| !s.off && m.wishes[n].same.is_none()) else {
         return face_sight(m, n, seen, m.wishes[n].density);
     };
     // As many texels as it takes, whatever is wished for in the end.
     let s = face_sight(m, n, seen, None);
     let t = picked(m, n, &s, None);
-    let Some(r) = raster_of(m, n, how, &t) else { return s };
+    let Some(r) = raster_of(m, n, how, &t, || Measure::new(&t, &m.faces[n], &m.pictures)) else { return s };
     finer(m, n, seen, &s, r)
 }
 
-/// `art`: with a texel for each pixel at least.
-fn raster_of(m: &Model, n: usize, how: Straighten, art: &Texture) -> Option<Raster> {
+/// `art`: with a texel for each pixel at least, and `measure` of that.
+fn raster_of(m: &Model, n: usize, how: Straighten, art: &Texture, measure: impl Fn() -> Measure) -> Option<Raster> {
     if how.off || m.wishes[n].same.is_some() {
         return None;
     }
-    raster(how, art, &m.faces[n], m.tall, m.wishes[n].density, LARGEST as usize)
+    raster(how, art, &m.faces[n], measure(), m.tall, m.wishes[n].density, LARGEST as usize)
 }
 
 /// The same pictures, looked at as finely as that takes.
-fn finer(m: &Model, n: usize, seen: &[Option<Hits>], s: &FaceSight, r: Raster) -> FaceSight {
+fn finer(m: &Model, n: usize, seen: &Shown, s: &FaceSight, r: Raster) -> FaceSight {
     let allowed: Vec<bool> = s.views.iter().map(|v| !v.is_empty()).collect();
     FaceSight { full: s.full, ..sight_of(m, n, seen, &allowed, r.before() / m.faces[n].size, s.least, Some(r)) }
 }
 
-fn face_sight(m: &Model, n: usize, seen: &[Option<Hits>], density: Option<f32>) -> FaceSight {
+fn face_sight(m: &Model, n: usize, seen: &Shown, density: Option<f32>) -> FaceSight {
     let wish = &m.wishes[n];
-    let wanted =
-        |k: usize| wish.from.as_ref().is_none_or(|f| f.contains(&k)) && m.pictures[k].shows.as_ref().is_none_or(|f| f.contains(&n));
-    let allowed: Vec<bool> = (0..m.pictures.len()).map(|k| seen[k].is_some() && wanted(k)).collect();
+    let allowed: Vec<bool> = (0..m.pictures.len()).map(|k| seen.hits[k].is_some() && wanted(m, k, n)).collect();
     // Made for another one.
     if wish.same.is_some() {
         return sight_of(m, n, seen, &vec![false; allowed.len()], Vec2::ZERO, 0.0, None);
@@ -461,18 +676,23 @@ fn face_sight(m: &Model, n: usize, seen: &[Option<Hits>], density: Option<f32>) 
     let real: Vec<bool> = (0..allowed.len()).map(|k| allowed[k] && m.pictures[k].weight > 0.0).collect();
     let best = finest(m, n, &real, seen).or_else(|| finest(m, n, &allowed, seen));
     // Measured against the finest picture and not in texels, or a finer texture would have less on it.
-    let least = m.pick.least * best.unwrap_or(0.0);
+    let least = m.pick.least * best.map_or(0.0, |b| b[1]);
     if let Some(d) = density {
         return sight_of(m, n, seen, &allowed, square(d), least, None);
     }
-    let Some(rate) = best else {
+    let Some([rate, _]) = best else {
         return sight_of(m, n, seen, &allowed, square(UNKNOWN), least, None);
     };
     // First to see which pictures are taken, then as fine as those are where they are finest: so none of their pixels is lost.
     let first = sight_of(m, n, seen, &allowed, square(rate), least, None);
     let t = texture(m, n, &first, None, &mut Vec::new());
     let Some([whole, small]) = needed(m, n, &t) else { return first };
-    let best = sight_of(m, n, seen, &allowed, whole, least, None);
+    // Only how large it is makes a difference to what is seen, and often it was that large at once.
+    let best = if size_of(&m.faces[n], whole) == vec2(first.w as f32, first.h as f32) {
+        FaceSight { full: full(m, whole), ..first }
+    } else {
+        sight_of(m, n, seen, &allowed, whole, least, None)
+    };
     // Where there is little to gain every texel is worth more than its room: a leg two texels wide.
     if best.w * best.h < WORTH_IT || small.element_product() > 0.9 * whole.element_product() {
         return best;
@@ -534,7 +754,7 @@ fn needed(m: &Model, n: usize, t: &Texture) -> Option<[Vec2; 2]> {
         }
     }
     let most = |mut of: Vec<f32>| {
-        of.sort_by(f32::total_cmp);
+        of.sort_unstable_by(f32::total_cmp);
         let most = of.get(((of.len() as f32 * PART) as usize).min(of.len().saturating_sub(1))).copied().filter(|v| *v > 0.0)?;
         // If it is the same all over, errors cancel out in the mean, and there is not one texel too many.
         let mean = of.iter().map(|v| f64::from(*v)).sum::<f64>() / of.len() as f64;
@@ -547,11 +767,21 @@ fn needed(m: &Model, n: usize, t: &Texture) -> Option<[Vec2; 2]> {
     Some([whole, less.min_by(|a, b| a.element_product().total_cmp(&b.element_product())).unwrap_or(whole)])
 }
 
-/// `least`: with fewer pixels to a unit a picture counts as not there.
-fn sight_of(m: &Model, n: usize, seen: &[Option<Hits>], allowed: &[bool], rate: Vec2, least: f32, raster: Option<Raster>) -> FaceSight {
-    let face = &m.faces[n];
+/// How many texels a face has with so many to a unit.
+fn size_of(face: &Face, rate: Vec2) -> Vec2 {
     // Just above a whole number is only the arithmetic.
-    let size = (face.size * rate - 2e-2).ceil().clamp(Vec2::ONE, Vec2::splat(LARGEST));
+    (face.size * rate - 2e-2).ceil().clamp(Vec2::ONE, Vec2::splat(LARGEST))
+}
+
+/// See [`FaceSight::full`]. Not by what a texel has of it: with texels that are not square one picture would win for how it lies.
+fn full(m: &Model, rate: Vec2) -> f32 {
+    rate.x.max(rate.y * m.tall).max(1e-6)
+}
+
+/// `least`: with fewer pixels to a unit a picture counts as not there.
+fn sight_of(m: &Model, n: usize, seen: &Shown, allowed: &[bool], rate: Vec2, least: f32, raster: Option<Raster>) -> FaceSight {
+    let face = &m.faces[n];
+    let size = size_of(face, rate);
     let (w, h, step) = (size.x as usize, size.y as usize, face.size / size);
     // Also texels the edge only touches, or it would be ragged.
     let touched = |i: usize| face.has(middle(face, w, h, i), step * 0.75);
@@ -567,17 +797,14 @@ fn sight_of(m: &Model, n: usize, seen: &[Option<Hits>], allowed: &[bool], rate: 
         !(over && m.pictures[k].scene) || face.has(whole(), Vec2::ZERO)
     };
     // What is made up may be as coarse as it likes.
-    let good = |k: usize, s: &Seen| s.rate >= least || m.pictures[k].file.is_none();
-    // Faces have a thread each already, so only where there are few of them and much to do.
-    let rows: Vec<usize> = (0..h).step_by(if m.faces.len() < 4 && w * h > 1 << 16 { h.div_ceil(32) } else { h }).collect();
+    let good = |k: usize, s: &Seen| s.rate >= least || !m.pictures[k].is_drawn(s.pixel());
+    // Faces may have a thread each already, so only where they have none and there is much to do.
+    let rows: Vec<usize> = (0..h).step_by(if seen.alone && w * h > 1 << 16 { h.div_ceil(32) } else { h }).collect();
     let part = rows.get(1).copied().unwrap_or(h);
-    let view = |k: usize| match &seen[k] {
+    let view = |k: usize| match &seen.hits[k] {
         Some(hits) if allowed[k] => {
             let one = |i: usize| {
-                (on[i] && inside(k, i))
-                    .then(|| look(m, &m.pictures[k], hits, n, middle(face, w, h, i), step))
-                    .flatten()
-                    .filter(|s| good(k, s))
+                (on[i] && inside(k, i)).then(|| look(m, k, hits, n, middle(face, w, h, i), step)).flatten().filter(|s| good(k, s))
             };
             each(&rows, |_, &y| (y * w..(y + part).min(h) * w).map(one).collect::<Vec<_>>()).concat()
         }
@@ -587,9 +814,7 @@ fn sight_of(m: &Model, n: usize, seen: &[Option<Hits>], allowed: &[bool], rate: 
     if over {
         on = (0..w * h).map(|i| touched(i) || views.iter().any(|v| v.get(i).is_some_and(Option::is_some))).collect();
     }
-    // Not by what a texel has of it: with texels that are not square one picture would win for how it lies.
-    let full = rate.x.max(rate.y * m.tall).max(1e-6);
-    FaceSight { w, h, on, full, raster, least, views }
+    FaceSight { w, h, on, full: full(m, rate), raster, least, views }
 }
 
 /// The middle of a texel, measured in space.
@@ -612,18 +837,23 @@ fn before(m: &Model, n: usize, sight: &FaceSight, without: Option<usize>) -> Tex
 
 /// All that is about the texture.
 fn after(m: &Model, n: usize, t: &Texture, raster: Option<Raster>, warnings: &mut Vec<(usize, String)>) -> Texture {
+    let mut t = raster.map_or_else(|| t.clone(), |r| straight(m, n, t, None, r).0);
+    finish(m, n, &mut t, warnings);
+    t
+}
+
+/// In a raster of its own, with what other faces need to know of it.
+fn straight(m: &Model, n: usize, t: &Texture, runs: Option<&Runs>, r: Raster) -> (Texture, Option<Edge>) {
+    let ([w, h], face) = (r.size, &m.faces[n]);
+    let (px, edge) = straighten(t, runs, face, r, NOTHING, &m.pictures);
+    (Texture { w, h, px, scores: t.scores.clone(), base: t.base, same: t.same, made_for: made_for(face, w, h) }, edge)
+}
+
+/// What is filled, and painted by hand.
+fn finish(m: &Model, n: usize, t: &mut Texture, warnings: &mut Vec<(usize, String)>) {
     let (face, wish) = (&m.faces[n], &m.wishes[n]);
-    let mut t = match raster {
-        Some(r) => {
-            let [w, h] = r.size;
-            let keep: Vec<f32> = m.pictures.iter().map(|p| p.keep).collect();
-            let (px, scores) = (straighten(t, face, r, NOTHING, &keep), t.scores.clone());
-            Texture { w, h, px, scores, base: t.base, same: t.same, made_for: made_for(face, w, h) }
-        }
-        None => t.clone(),
-    };
     let (w, h) = (t.w, t.h);
-    wish.fill.iter().for_each(|&way| fill(&mut t, way));
+    wish.fill.iter().for_each(|&way| fill(t, way));
     for p in m.patches.iter().filter(|p| p.face == n) {
         if p.made_for != t.made_for || (p.image.w, p.image.h) != (w, h) {
             warnings.push((
@@ -642,12 +872,12 @@ fn after(m: &Model, n: usize, t: &Texture, raster: Option<Raster>, warnings: &mu
             *texel = Texel { color: if c[3] == ERASE { [0; 4] } else { [c[0], c[1], c[2], 255] }, source: Source::Patch, ..NOTHING };
         }
     }
-    t
 }
 
 /// As the model's `pick` says it. What moves is left out: it would need this for each of its frames.
 fn soften_seams(m: &Model, sight: &FaceSight, t: &mut Texture, size: Vec2) {
-    let from: Vec<_> = t.px.iter().map(|x| if let Source::Picture(k) = x.source { Some((k, x.pixel)) } else { None }).collect();
+    let drawn = |x: &Texel| if let Source::Picture(k) = x.source { Some((k, m.pictures[k].drawn_pixel(x.pixel))) } else { None };
+    let from: Vec<_> = t.px.iter().map(drawn).collect();
     let still = |k: usize| m.pictures[k].frames.is_empty() && m.pictures[k].weight > 0.0;
     let all = 0..m.pictures.len();
     let alike: Vec<Vec<bool>> = (all.clone())
@@ -692,7 +922,10 @@ fn picked(m: &Model, n: usize, sight: &FaceSight, without: Option<usize>) -> Tex
     t.base = from.1;
     let still: Vec<usize> = (0..m.pictures.len()).filter(|&k| m.pictures[k].frames.is_empty()).collect();
     let below = |k: usize, i: usize| {
-        let there = still.iter().filter(|_| !m.pictures[k].frames.is_empty()).filter_map(|&k| Some((worth(k, i), at(&views, k, i)?)));
+        if m.pictures[k].frames.is_empty() {
+            return [0; 4];
+        }
+        let there = still.iter().filter_map(|&k| Some((worth(k, i), at(&views, k, i)?)));
         there.max_by(|a, b| a.0.total_cmp(&b.0)).map_or([0; 4], |b| b.1.color)
     };
     // Where the main picture is see-through, and not merely has nothing to say.
@@ -720,7 +953,7 @@ fn picked(m: &Model, n: usize, sight: &FaceSight, without: Option<usize>) -> Tex
             *texel = Texel {
                 color: s.color,
                 source: Source::Picture(k),
-                pixel: s.pixel,
+                pixel: s.pixel(),
                 density: s.density,
                 on,
                 like: None,
@@ -733,7 +966,7 @@ fn picked(m: &Model, n: usize, sight: &FaceSight, without: Option<usize>) -> Tex
     }
     t.scores.iter_mut().zip(used).for_each(|(s, n)| s.used = n as f32 / all);
     // One that is made up, such as a joint laid over all, says nothing of how bright the art is.
-    let drawn = |k: &usize| m.pictures[*k].file.is_some();
+    let drawn = |k: &usize| !m.pictures[*k].made();
     let most = (0..m.pictures.len()).filter(drawn).max_by(|a, b| t.scores[*a].used.total_cmp(&t.scores[*b].used));
     if let Some(b) = t.base.map(|b| Some(b).filter(drawn).or(most).unwrap_or(b)) {
         for k in (0..m.pictures.len()).filter(|&k| k != b && (drawn(&k) || !drawn(&b))) {
@@ -790,23 +1023,28 @@ pub fn with_neighbours(m: &Model, textures: &[Texture], n: usize, margin: usize)
     })
 }
 
-/// How much is lost of what a face takes from each picture, from 0 to 1: pixels that belong there, but no texel has them.
+/// How much is lost of what a face takes from each picture, from 0 to 1: pixels that belong there, but no texel has them. Of a
+/// [cutout](crate::cutout) those of the art.
 pub fn lost(m: &Model, t: &Texture, n: usize) -> Vec<f32> {
     let n = t.same.unwrap_or(n);
+    // Nothing of the others is looked at.
+    let mut faces = m.faces.clone();
+    faces.iter_mut().enumerate().filter(|(k, _)| *k != n).for_each(|(_, f)| f.triangles.clear());
     let one = |k: usize| {
         let p = &m.pictures[k];
         // Of what is made up nothing can be lost.
-        if t.scores[k].used == 0.0 || p.file.is_none() {
+        if t.scores[k].used == 0.0 || p.made() {
             return 0.0;
         }
-        let taken: HashSet<[usize; 2]> = t.px.iter().filter(|x| x.source == Source::Picture(k)).map(|x| x.pixel).collect();
-        let alone = hits_where(&m.faces, &p.view, p.image.w, p.image.h, 1, |f, on| {
+        let taken: HashSet<[usize; 2]> = t.px.iter().filter(|x| x.source == Source::Picture(k)).map(|x| p.drawn_pixel(x.pixel)).collect();
+        let alone = hits_where(&faces, &p.view, p.image.w, p.image.h, 1, |f, on| {
             f == n && t.px[t.texel(&m.faces[n], on)].source == Source::Picture(k)
         });
         let (mut all, mut gone) = (HashSet::new(), 0);
         for i in (0..alone.px.len()).filter(|&i| alone.px[i].is_some()) {
             let at = vec2((i % alone.w) as f32 + 0.5, (i / alone.w) as f32 + 0.5);
             if let Some((pixel, _)) = p.look(Some(n), at).filter(|l| l.1[3] > 0)
+                && let pixel = p.drawn_pixel(pixel)
                 && all.insert(pixel)
             {
                 gone += usize::from(!taken.contains(&pixel));
@@ -827,7 +1065,7 @@ fn pick(
     w: usize,
     h: usize,
     views: &[&[Option<Seen>]],
-    worth: &impl Fn(usize, usize) -> f32,
+    worth: &(impl Fn(usize, usize) -> f32 + Sync),
     scores: &[Score],
     all: f32,
 ) -> (Vec<Option<usize>>, Option<usize>) {
@@ -836,17 +1074,24 @@ fn pick(
     let top = scores.iter().map(|s| s.worth).fold(0.0, f32::max);
     let most = (0..views.len()).find(|&k| scores[k].worth > 0.0 && scores[k].worth >= 0.99 * top);
     let mut next = most;
-    let mut left: Vec<usize> = (0..views.len()).filter(|&k| Some(k) != most).collect();
+    let mut left: Vec<usize> = (0..views.len()).filter(|&k| Some(k) != most && !views[k].is_empty()).collect();
+    // What each adds is the same as before, unless something has changed where it shows anything.
+    let mut gains: Vec<Option<f32>> = vec![None; views.len()];
     while let Some(k) = next {
-        for i in taken(m, w, h, k, &from, views, worth, all) {
+        let new = taken(m, w, h, k, &from, views, worth, all);
+        for &i in &new {
             from[i] = Some(k);
         }
+        left.iter().filter(|&&k| !views[k].is_empty() && new.iter().any(|&i| at(views, k, i).is_some())).for_each(|&k| gains[k] = None);
         // Then the one that adds most to what is there now.
         let gain = |k: usize| {
             let of = taken(m, w, h, k, &from, views, worth, all);
             of.into_iter().map(|i| worth(k, i) - from[i].map_or(0.0, |o| worth(o, i))).sum::<f32>()
         };
-        let best = left.iter().enumerate().map(|(n, &k)| (n, gain(k))).filter(|g| g.1 > 0.0).max_by(|a, b| a.1.total_cmp(&b.1));
+        let open: Vec<usize> = left.iter().copied().filter(|&k| gains[k].is_none()).collect();
+        open.iter().zip(each(&open, |_, &k| gain(k))).for_each(|(&k, g)| gains[k] = Some(g));
+        let best =
+            left.iter().enumerate().map(|(n, &k)| (n, gains[k].unwrap_or(0.0))).filter(|g| g.1 > 0.0).max_by(|a, b| a.1.total_cmp(&b.1));
         next = best.map(|(n, _)| left.remove(n));
     }
     // What counts for nothing comes last, one after the other as they stand in the model.
@@ -870,12 +1115,19 @@ fn taken(
     k: usize,
     from: &[Option<usize>],
     views: &[&[Option<Seen>]],
-    worth: &impl Fn(usize, usize) -> f32,
+    worth: &(impl Fn(usize, usize) -> f32 + Sync),
     all: f32,
 ) -> Vec<usize> {
     // So many times denser.
     let better = |i: usize, times: f32| at(views, k, i).is_some() && from[i].is_some_and(|o| worth(k, i) > worth(o, i) * times);
+    if views[k].is_empty() {
+        return Vec::new();
+    }
     let mut out: Vec<usize> = (0..w * h).filter(|&i| from[i].is_none() && at(views, k, i).is_some()).collect();
+    // The first one takes over from nobody.
+    if from.iter().all(Option::is_none) {
+        return out;
+    }
     let clear = patches(w, h, |i| better(i, 1.0 + m.pick.margin));
     let worth_it: HashSet<usize> = clear.into_iter().filter(|p| p.len() as f32 >= m.pick.patch * all).map(|p| p[0]).collect();
     if worth_it.is_empty() {

@@ -59,6 +59,10 @@ pub fn show(ui: &mut Ui, s: &mut State) {
             models(ui, s);
         });
     });
+    if s.walk.on && crate::walking::possible(s) {
+        crate::walking::show(ui, s);
+        return;
+    }
     egui::CentralPanel::default().show(ui, |ui| view(ui, s));
 }
 
@@ -103,8 +107,9 @@ fn dial(ui: &mut Ui, s: &mut State, all: &[Show]) {
         begins(a, b) || begins(b, a)
     };
     for (n, a) in all.iter().enumerate() {
-        let free = |r: &usize| !(0..n).any(|k| rings[k] == *r && meets(a, &all[k]));
-        rings.push((0..).find(free).unwrap_or(0));
+        // What is only there during a movement is none of them.
+        let free = |r: &usize| !(0..n).any(|k| all[k].step.is_none() && rings[k] == *r && meets(a, &all[k]));
+        rings.push(if a.step.is_some() { 0 } else { (0..).find(free).unwrap_or(0) });
     }
     let outer = 34.0 + rings.iter().max().map_or(0.0, |m| *m as f32 * 9.0);
     let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 2.0 * outer + 44.0), Sense::click_and_drag());
@@ -115,7 +120,7 @@ fn dial(ui: &mut Ui, s: &mut State, all: &[Show]) {
         s.orbit.yaw = d.x.atan2(d.y).to_degrees();
     }
     painter.rect_stroke(Rect::from_center_size(middle, vec2(16.0, 16.0)), 2.0, Stroke::new(1.0, Color32::GRAY), egui::StrokeKind::Middle);
-    for (n, a) in all.iter().enumerate() {
+    for (n, a) in all.iter().enumerate().filter(|(_, a)| a.step.is_none()) {
         let far = 26.0 + rings[n] as f32 * 9.0;
         let wide = if n == s.show { 6.0 } else { 3.0 };
         let steps = ((a.around[1] - a.around[0]) / 5.0).ceil().max(1.0);
@@ -251,6 +256,9 @@ fn one(ui: &mut Ui, s: &mut State, n: usize, a: &Show, count: usize, from: [f32;
                     }
                 }
             });
+            if let Some(word) = &a.step {
+                ui.label(word).on_hover_text("There only during this movement: how it lies for the next spot");
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.small_button("x").on_hover_text("Show it here no more; the model stays").clicked() {
                     change = Some(("remove show", Box::new(move |d| d.remove_show(n))));

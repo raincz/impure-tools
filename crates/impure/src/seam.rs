@@ -3,6 +3,7 @@
 //!
 //! Both make up colours that nobody drew, so neither is done by itself.
 
+use crate::remap::each;
 use glam::{Vec2, Vec3, vec2};
 
 /// What there is to know about a face, texel by texel.
@@ -20,7 +21,7 @@ pub(crate) struct Side<'a, F: Fn(usize, usize) -> Option<Vec3>> {
 }
 
 /// The new colours, where they change. `fade`: how far it reaches, in units of space. `grain`: how much of it, 1 for as much as is missing.
-pub(crate) fn soften<F: Fn(usize, usize) -> Option<Vec3>>(s: &Side<F>, fade: f32, grain: f32) -> Vec<Option<Vec3>> {
+pub(crate) fn soften<F: Fn(usize, usize) -> Option<Vec3> + Sync>(s: &Side<F>, fade: f32, grain: f32) -> Vec<Option<Vec3>> {
     let all = s.w * s.h;
     let of = |i: usize| s.from[i].map(|f| f.0);
     let mut out = vec![None; all];
@@ -39,9 +40,9 @@ pub(crate) fn soften<F: Fn(usize, usize) -> Option<Vec3>>(s: &Side<F>, fade: f32
     };
     for &k in &used {
         let near = nearest(s, |i| of(i).is_some_and(|j| j != k && s.alike[k][j]));
-        for i in (0..all).filter(|&i| of(i) == Some(k)) {
-            let (Some(n), Some(own)) = (near[i], (s.color)(k, i)) else { continue };
-            let Some(j) = of(n) else { continue };
+        let one = |i: usize| {
+            let (n, own) = (near[i].filter(|_| of(i) == Some(k))?, (s.color)(k, i)?);
+            let j = of(n)?;
             let mut color = own;
             let much = missing(sizes[n], sizes[i]);
             if much > 0.0
@@ -65,10 +66,11 @@ pub(crate) fn soften<F: Fn(usize, usize) -> Option<Vec3>>(s: &Side<F>, fade: f32
                 let t = 1.0 - away / fade;
                 color = color.lerp(other, whole * t * t * (3.0 - 2.0 * t));
             }
-            if color != own {
-                out[i] = Some(color.clamp(Vec3::ZERO, Vec3::splat(255.0)));
-            }
-        }
+            (color != own).then(|| color.clamp(Vec3::ZERO, Vec3::splat(255.0)))
+        };
+        let rows: Vec<usize> = (0..s.h).collect();
+        let new = each(&rows, |_, y| (y * s.w..(y + 1) * s.w).map(one).collect::<Vec<_>>());
+        out.iter_mut().zip(new.into_iter().flatten()).filter(|(_, new)| new.is_some()).for_each(|(o, new)| *o = new);
     }
     out
 }

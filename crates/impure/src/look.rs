@@ -4,7 +4,7 @@ use crate::Result;
 use crate::geometry::Face;
 use crate::image::{Image, Rgba};
 use crate::model::Model;
-use crate::object::{Impure, mixed};
+use crate::object::{Impure, Movement, mixed};
 use crate::projection::{Projection, View};
 use crate::raster::{Hit, Hits};
 use crate::remap::{Remap, Texture, seen};
@@ -347,6 +347,8 @@ struct Thing<'a> {
     faces: &'a [Face],
     /// Which of them are there at all.
     there: Vec<bool>,
+    /// Whether it has a say in from how far away all of it is seen.
+    counts: Vec<bool>,
     /// What is written on each. Those that follow each other with the same name have it once.
     names: Vec<String>,
 }
@@ -355,12 +357,18 @@ struct Thing<'a> {
 /// With the edges and names of its faces, unless `plain`.
 pub fn model(m: &Model, r: &Remap, yaw: f32, pitch: f32, plain: bool) -> Result<Image> {
     let color = |h: Hit| r.textures[h.face].px[r.textures[h.face].texel(&m.faces[h.face], h.on)].color;
-    let thing = Thing { faces: &m.faces, there: vec![true; m.faces.len()], names: m.faces.iter().map(|f| f.name.clone()).collect() };
+    let all = vec![true; m.faces.len()];
+    let thing = Thing { faces: &m.faces, there: all.clone(), counts: all, names: m.faces.iter().map(|f| f.name.clone()).collect() };
     outside(&thing, yaw, pitch, plain, |view, w, h| vec![(1.0, seen(m, &r.textures, view, w, h))], color)
 }
 
 /// A whole object, as one sees it from there, with the names of the models that are shown. `r`: for each of its models.
 pub fn object(o: &Impure, r: &[Remap], yaw: f32, pitch: f32, plain: bool) -> Result<Image> {
+    object_during(o, r, yaw, pitch, plain, None)
+}
+
+/// The same while somebody moves on. It is seen from the same place all the time.
+pub fn object_during(o: &Impure, r: &[Remap], yaw: f32, pitch: f32, plain: bool, step: Option<Movement>) -> Result<Image> {
     let scene = o.scene();
     let textures: Vec<&[Texture]> = r.iter().map(|r| r.textures.as_slice()).collect();
     let color = |h: Hit| {
@@ -368,12 +376,19 @@ pub fn object(o: &Impure, r: &[Remap], yaw: f32, pitch: f32, plain: bool) -> Res
         let t = &textures[p.model][p.face];
         t.px[t.texel(&scene.faces[h.face], h.on)].color
     };
+    // Where it lies for another movement says nothing about how large it is.
+    let mut counts: Vec<bool> =
+        scene.of.iter().map(|p| o.shows[p.show].step.as_deref()).map(|s| s.is_none() || s == step.map(|s| s.word)).collect();
+    if !counts.contains(&true) {
+        counts.fill(true);
+    }
     let thing = Thing {
         faces: &scene.faces,
-        there: scene.much([yaw, pitch]).into_iter().map(|m| m > 0.0).collect(),
+        there: scene.much_during([yaw, pitch], step).into_iter().map(|m| m > 0.0).collect(),
+        counts,
         names: scene.of.iter().map(|p| o.models[p.model].name.clone()).collect(),
     };
-    outside(&thing, yaw, pitch, plain, |view, w, h| scene.blend(&textures, view, [yaw, pitch], true, w, h), color)
+    outside(&thing, yaw, pitch, plain, |view, w, h| scene.blend_during(&textures, view, [yaw, pitch], step, true, w, h), color)
 }
 
 fn outside(
@@ -385,7 +400,7 @@ fn outside(
     color: impl Fn(Hit) -> Rgba,
 ) -> Result<Image> {
     let [w, h] = [1000, 750];
-    let all = || t.faces.iter().flat_map(|f| f.corners.iter().copied());
+    let all = || t.faces.iter().zip(&t.counts).filter(|(_, counts)| **counts).flat_map(|(f, _)| f.corners.iter().copied());
     let (least, most) = (all().fold(Vec3::INFINITY, Vec3::min), all().fold(Vec3::NEG_INFINITY, Vec3::max));
     let middle = (least + most) / 2.0;
     let (yaw, pitch) = (yaw.to_radians(), pitch.clamp(-89.0, 89.0).to_radians());

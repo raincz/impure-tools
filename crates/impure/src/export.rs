@@ -1,6 +1,7 @@
 //! The finished thing: an impure whose pictures are its textures, and the mesh.
 
 use crate::Result;
+use crate::cutout::Cutout;
 use crate::geometry::Face;
 use crate::image::Image;
 use crate::judge::unseen;
@@ -8,7 +9,7 @@ use crate::mesh::Mesh;
 use crate::model::{Glance, Model};
 use crate::object::{FORMAT, Impure, Kind, Show, Trouble, VERSION};
 use crate::relief::nearest;
-use crate::remap::{Remap, Source, Texture, remap, remap_each};
+use crate::remap::{Remap, Source, Texture, drawn, remap, remap_each};
 use crate::straighten::Straighten;
 use glam::{Vec2, Vec3, vec2};
 use std::collections::HashMap;
@@ -152,7 +153,7 @@ pub fn resolve_each(o: &Impure, ways: &[Straighten]) -> std::result::Result<Vec<
 
 /// Goes up whenever [`bake`] makes something else of the same file and pictures, be it only one texel. Who keeps what was baked makes it anew
 /// when this is another number than it was then. A test makes sure that it is not forgotten, as far as the samples show a change.
-pub const REVISION: u32 = 3;
+pub const REVISION: u32 = 4;
 
 /// What the file is called in its folder.
 pub const FILE: &str = "impure.toml";
@@ -179,27 +180,49 @@ impl Baked {
 
 /// All that has to be found out, found out: an impure that looks the same, but consists of nothing but faces where they are in the end, each
 /// with a picture that is its texture. What it was made from is no longer needed. To bake it again changes nothing.
+///
+/// A model that nothing shows, and that is there only for the pictures others take from it, is left out: these have it in their textures.
 pub fn bake(o: &Impure) -> Result<Baked> {
-    baked(o, &o.models.iter().map(|m| remap(m, None)).collect::<Vec<_>>())
+    baked(o, &o.models.iter().enumerate().map(|(n, m)| (!is_source(o, n)).then(|| remap(m, None))).collect::<Vec<_>>())
+}
+
+/// Whether a model is only there for others.
+fn is_source(o: &Impure, n: usize) -> bool {
+    o.shows.iter().all(|s| s.model != n) && cut_from(o, n).is_some()
+}
+
+/// What one of the others has of it, if any has a picture from it.
+fn cut_from(o: &Impure, n: usize) -> Option<&Cutout> {
+    let all = o.models.iter().flat_map(|m| &m.pictures).filter_map(|p| p.cutout.as_deref());
+    all.into_iter().find(|c| c.of == o.models[n].name)
 }
 
 /// [`bake`] for [`resolve_each`].
 pub fn bake_each(o: &Impure, ways: &[Straighten]) -> Result<Vec<Baked>> {
-    ways.iter().try_for_each(|w| w.check()).map_err(|e| format!("straighten: {e}"))?;
-    let mut models: Vec<_> = o.models.iter().map(|m| remap_each(m, ways).into_iter()).collect();
-    ways.iter().map(|_| baked(o, &models.iter_mut().filter_map(Iterator::next).collect::<Vec<_>>())).collect()
+    let shown: Vec<bool> = (0..o.models.len()).map(|n| !is_source(o, n)).collect();
+    for (m, _) in o.models.iter().zip(&shown).filter(|(_, shown)| **shown) {
+        ways.iter().try_for_each(|w| m.fits(w)).map_err(|e| format!("model {}: straighten: {e}", m.name))?;
+    }
+    let mut models: Vec<_> = o.models.iter().zip(&shown).map(|(m, shown)| shown.then(|| remap_each(m, ways).into_iter())).collect();
+    ways.iter().map(|_| baked(o, &models.iter_mut().map(|m| m.as_mut().and_then(Iterator::next)).collect::<Vec<_>>())).collect()
 }
 
-/// `done`: for each of its models.
-fn baked(o: &Impure, done: &[Remap]) -> Result<Baked> {
+/// `done`: for each of its models, but for those that are only there for others.
+fn baked(o: &Impure, done: &[Option<Remap>]) -> Result<Baked> {
     let mut out = Baked { text: String::new(), pictures: Vec::new(), notes: Vec::new() };
     let mut models = String::new();
     let mut there = Vec::new();
-    for (m, r) in o.models.iter().zip(done) {
+    for (n, (m, r)) in o.models.iter().zip(done).enumerate() {
         // It becomes a folder, and without it that would be the root of all.
         if m.name.is_empty() {
             return Err("a model needs a name to be baked".into());
         }
+        let Some(r) = r else {
+            // What may be a mistake in it is one in all that have a picture of it.
+            out.notes.extend(cut_from(o, n).iter().flat_map(|c| c.notes.iter().cloned()));
+            there.push(false);
+            continue;
+        };
         let text = resolved(m, r, o.frames(), &mut out)?;
         there.push(text.is_some());
         models += &text.unwrap_or_default();
@@ -241,43 +264,67 @@ fn baked(o: &Impure, done: &[Remap]) -> Result<Baked> {
             if s.at != Vec3::ZERO {
                 writeln!(t, "at = {:?}", s.at.to_array())?;
             }
+            if let Some(word) = &s.step {
+                writeln!(t, "step = {}", quoted(word))?;
+            }
+            if let Some(during) = s.during {
+                writeln!(t, "during = {during:?}")?;
+            }
         }
     }
     *t += &models;
     Ok(out)
 }
 
-/// One of the models as text; its pictures are added to what there is. None if nothing is on it. `count`: how many frames there are in all.
-fn resolved(m: &Model, r: &Remap, count: usize, out: &mut Baked) -> Result<Option<String>> {
-    let mut note = |face: usize, what: Remark| out.notes.push(Note { model: m.name.clone(), face: m.faces[face].name.clone(), what });
+/// Faces that nothing is on, and all others.
+fn parted(m: &Model, r: &Remap) -> (Vec<usize>, Vec<usize>) {
+    (0..m.faces.len()).partition(|&n| r.textures[n].px.iter().all(|t| t.color[3] == 0))
+}
+
+/// What there is to say about a model.
+pub(crate) fn remarks(m: &Model, r: &Remap) -> Vec<Note> {
+    let mut out = Vec::new();
+    let mut note = |face: usize, what: Remark| out.push(Note { model: m.name.clone(), face: m.faces[face].name.clone(), what });
     for (face, w) in &r.warnings {
         note(*face, Remark::Patch(w.clone()));
     }
     for (k, face, why) in unseen(m, r) {
         note(face, Remark::Unseen(m.pictures[k].name.clone(), why));
     }
-    let steps: Vec<Remap> = (0..if m.moves() { count } else { 0 }).map(|k| r.frame(m, k)).collect();
-    // Faces that have the same texture share its picture; but of a sheet only a part is kept.
-    let own = |n: usize| r.textures[n].same.filter(|&of| m.faces[of].see_through() == m.faces[n].see_through()).unwrap_or(n);
-    let empty = |n: usize| r.textures[n].px.iter().all(|t| t.color[3] == 0);
-    let (gone, faces): (Vec<usize>, Vec<usize>) = (0..m.faces.len()).partition(|&n| empty(n));
+    let (gone, faces) = parted(m, r);
     gone.iter().for_each(|&n| note(n, Remark::LeftOut));
     // What is finished cannot tell any more what was meant.
     for &n in faces.iter().filter(|&&n| !m.resolved && r.textures[n].same.is_none()) {
-        let share = |is: Source| r.textures[n].share(|t| t.source == is);
-        for (part, what) in [(share(Source::Open), Remark::Open as fn(f32) -> Remark), (share(Source::Filled), Remark::Filled)] {
+        let [open, filled] = r.textures[n].shares([Source::Open, Source::Filled]);
+        for (part, what) in [(open, Remark::Open as fn(f32) -> Remark), (filled, Remark::Filled)] {
             if part > 0.0 && !(m.faces[n].sheet && what(part) == Remark::Open(part)) {
                 note(n, what(part));
             }
         }
     }
-    out.notes.extend(m.built_in.iter().map(|(p, kind)| Note { model: m.name.clone(), face: p.clone(), what: Remark::BuiltIn(kind) }));
+    out.extend(m.built_in.iter().map(|(p, kind)| Note { model: m.name.clone(), face: p.clone(), what: Remark::BuiltIn(kind) }));
+    out
+}
+
+/// One of the models as text; its pictures are added to what there is. None if nothing is on it. `count`: how many frames there are in all.
+fn resolved(m: &Model, r: &Remap, count: usize, out: &mut Baked) -> Result<Option<String>> {
+    out.notes.extend(remarks(m, r));
+    let steps: Vec<Remap> = (0..if m.moves() { count } else { 0 }).map(|k| r.frame(m, k)).collect();
+    // Faces that have the same texture share its picture; but of a sheet only a part is kept.
+    let own = |n: usize| r.textures[n].same.filter(|&of| m.faces[of].see_through() == m.faces[n].see_through()).unwrap_or(n);
+    let faces = parted(m, r).1;
     if faces.is_empty() {
         return Ok(None);
     }
     let mut t = format!("\n[[model]]\nname = {}\n", quoted(&m.name));
     if m.tall != 1.0 {
         writeln!(t, "tall = {:?}", m.tall)?;
+    }
+    if let Some(late) = &m.late {
+        let names: Vec<String> = faces.iter().filter(|n| late.faces.contains(n)).map(|&n| quoted(&m.faces[n].name)).collect();
+        if !names.is_empty() {
+            writeln!(t, "late = {{ faces = [{}], during = {:?} }}", names.join(", "), late.during)?;
+        }
     }
     // What is finished was cut already, or was to stay whole.
     let part = |f: &Face, x: &Texture| if m.resolved { [0, 0, x.w, x.h] } else { part(f, x) };
@@ -321,6 +368,9 @@ fn resolved(m: &Model, r: &Remap, count: usize, out: &mut Baked) -> Result<Optio
             out.pictures.push((file, picture(x)));
         }
         writeln!(t, "projection = {{ kind = \"face\" }}\nshows = [{}]", shows.join(", "))?;
+        if let Some(d) = drawn(m, n, x) {
+            writeln!(t, "drawn = {{ across = {:?}, down = {:?} }}", d.across, d.down)?;
+        }
     }
     Ok(Some(t))
 }
@@ -332,6 +382,9 @@ fn quoted(s: &str) -> String {
 /// See-through pixels in the colour of the nearest one that is not. One does not see it, but smoothing an edge takes some of it.
 fn bled(mut image: Image) -> Image {
     let there: Vec<bool> = image.px.iter().map(|c| c[3] > 0).collect();
+    if there.iter().all(|&t| t) {
+        return image;
+    }
     let from = nearest(image.w, image.h, &there);
     for i in (0..there.len()).filter(|&i| !there[i]) {
         if let Some(&[r, g, b, _]) = image.px.get(from[i]) {

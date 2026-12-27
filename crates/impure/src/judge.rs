@@ -195,6 +195,19 @@ pub fn seams(t: &Texture) -> Seams {
     }
 }
 
+/// With fewer pixels to a texel than this a face is smeared.
+const THIN: f32 = 0.35;
+
+/// Faces that no picture sees well, with how many pixels there are to a texel. Not those that are straightened into a projection: they are as
+/// fine as one sees them from there, and far away that is little.
+pub fn thin(m: &Model, r: &Remap) -> Vec<(usize, f32)> {
+    let asked = |n: usize| {
+        let t = &r.textures[n];
+        !m.faces[n].sheet && t.same.is_none() && t.base.is_some() && !m.straighten.is_some_and(|s| s.projects(&m.faces[n]))
+    };
+    (0..m.faces.len()).filter(|&n| asked(n)).map(|n| (n, r.textures[n].mean_density())).filter(|f| f.1 < THIN).collect()
+}
+
 /// Texels that no picture gives anything to, on faces that have something.
 pub struct Holes {
     pub face: usize,

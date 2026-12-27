@@ -164,6 +164,7 @@ pub fn frames(ui: &mut Ui, s: &mut State) {
         }
     }
     if spec.get("make").is_none()
+        && spec.get("model").is_none()
         && ui.button("Add frames").on_hover_text("More pictures that take turns with this one, in the same place").clicked()
     {
         let new = crate::adding::Adding::frames(s);

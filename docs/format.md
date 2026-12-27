@@ -46,6 +46,7 @@ A picture is never tied to a face. It lands on what is before it, unless `shows`
 | `density` | texels to a unit, across; down there are as many divided by `tall`, so that each is square on such a screen. Left out, each face has as many as it takes, across and down, to keep every pixel of the pictures it is made of |
 | `straighten` | all pixels square and alike: [below](#straight-pixels) |
 | `pick` | `{ margin = 0.25, patch = 0.05, least = 0.05, fade = 0, grain = 0 }`: when one picture takes over from another, and [how](#where-two-pictures-meet). `margin`: it must be so much finer, here a quarter; 0 is always the finest, with a seam wherever that changes. `patch`: on such a part of the face at least, in one piece. `least`: where a picture has less than this part of the pixels to a unit that the finest one of the face has, it counts as not there, however fine the texture is; 0 leaves nothing out. In the editor the first two are above the textures, where several pictures show the chosen face. See [picking](design.md#picking) |
+| `late` | `{ faces = ["0.*"], during = [0.6, 0.95] }`: faces that come at a time of their own [during a step](#during-a-step). Names may end in `*` |
 
 ### Where two pictures meet
 
@@ -89,7 +90,7 @@ What is square on a face is not so on a screen that shows it aslant. On a flat f
 | | |
 |---|---|
 | `angle` | between the face and the screen, in degrees. 0: seen straight on, as without it. 60: the ground of isometric art, the same as `tall = 2`. 90: a floor before somebody who looks level. The upper edge of the texture is the far one; below 0 the lower one is, as on a ceiling |
-| `eye` | how far it is above the near edge of the face, and how far before it; 0 or less if that edge is below or behind the eye, as with the square one stands on. Without it there is no perspective, and the angle has to stay below 85 |
+| `eye` | two numbers: how far it is above the near edge of the face, and how far before it; 0 or less if that edge is below or behind the eye, as with the square one stands on. It is said of each face by itself. Without it there is no perspective, and the angle has to stay below 85. Three numbers: [one eye for the whole model](#one-eye-for-a-whole-model) |
 | `aside` | how far to the right of the middle of the face the eye is; 0 |
 | `focal` | how many pixels wide something of width 1 is at distance 1, as with a camera. It makes the pixels larger or smaller, and not less even. Take what the art was drawn with, and choose by `size` |
 | `size` | as without it, a multiplier: the pixels are so many times as small as those of the art. 1: quite even, but soft; 2: sharp and still even; 4: slants begin to show |
@@ -100,7 +101,21 @@ What is square on a face is not so on a screen that shows it aslant. On a flat f
 - **On the way** from one spot to the next a game fades from the textures for the one into those for the other. All of it, step by step: [agents.md](agents.md#flat-floors-in-perspective).
 - **Each pixel gets a colour that was drawn**: the one there is most of, if it covers more than a third, so that a joint does not close up in the distance; or else the one nearest to the mean of all; with `mix` the mean itself.
 - **A joint stays**, if its picture says `keep = 0.3`: where it is thinner than a pixel it gets fainter, but never less than that. With 1 it is a whole dark pixel at any distance, as pixel art often has it. Without it, joints across the view are gone a square or two ahead, as distance presses depth together much more than width.
-- **It is about one face**, laid out flat, and not about the whole object as seen from there.
+- **It is about one face**, laid out flat, and not about the whole object as seen from there. Unless one eye sees all of them:
+
+#### One eye for a whole model
+
+    straighten = { eye = [0, 0.39, 1.5], focal = 255, size = 2, fine = 3 }
+
+With three numbers `eye` is a place in the model's own space, x, y and z, for somebody who looks level along -z, as with the projection `level`. So a floor of many squares, each a face of the model, is straightened at once, for all the places they have in the view.
+
+- **Each flat face that lies on a floor or a ceiling** is seen from there, however its texture is turned, and is as large as its own place takes; one that lies to the side gets more rows, as pixels lean there. `angle` is always 90 then and may be left out, and `aside` is refused, as the first number says how far to the right the eye is. All else is as above.
+- **Pixels go on across edges.** A pixel of the screen that lies on two faces beside each other gets one colour on both, out of all it covers on either. Faces of different heights have nothing to do with each other. Nor is anything shared that moves.
+- **All other pixels** are the same as if each square were alone, with an `eye` of two numbers and an `aside` for where it is, if both are looked at equally finely: say the same `density` for both. Without one, squares near the eye are looked at more finely here, as much as their pixels need.
+- **Walls and whatever is bent** are straightened as if nothing were said of an eye.
+- **What is behind the eye** is not seen by it, and only keeps its colours, about as fine as they were drawn. A floor or a ceiling just as high as the eye is refused.
+- A face cannot be the `same` as another one, as each is seen from another place. Lay the same picture on both. Squares that are equally large and have the same picture, straight onto the `face`, are looked at only once for each distance, so many of them take little longer than a few.
+- `impure judge` is of use for the tile, and `show` calls most pixels of a far square lost. They are: nobody could see them from there.
 
 #### Tiles with teeth
 
@@ -198,6 +213,7 @@ These are the same three things every program for 3D models has: in an OBJ file 
 | `file`, `name` | the name is the file's without its ending if left out |
 | `frames` | instead of `file`, several that take turns: [below](#several-frames). It then needs a `name` |
 | `make` | instead of `file`, a picture made here: [below](#pictures-that-are-made) |
+| `model` | instead of `file`, the finished texture of another model of this file: [below](#pictures-from-another-model). The name is that of the model if left out |
 | `projection` | below |
 | `turn`, `at` | where the model stands in this picture: first turned, then moved. One picture from each side is one projection with four values of `turn`. It turns around the origin of the model, and not around its middle: if that is at x, z, a half `turn` needs `at = [2x, 0, 2z]` as well |
 | `filters` | what is done to it before it is used: [below](#filters) |
@@ -254,6 +270,57 @@ In the editor both are one thing, the filter *anchors*: add it, or press *Anchor
 A gradient from one colour at the upper edge to another at the lower one, as large as `size`; in so many bands as `steps` says, or smooth with 0. Beside pixel art bands look better. The same colour twice is a plain one. *Add gradient* in the editor makes one for the chosen face.
 
 It is a picture like any other, with filters, a projection and a weight. With weight 0 it fills what is in no picture: the top of a lid, the back of a frame. If several do, the first in the file comes first. A picture that shows such a place nearly edge-on still goes before it; keep that one to its own faces with `shows`. 
+
+### Pictures from another model
+
+    format = 1
+    name = "floor"
+
+    [[show]]
+    model = "floor"
+
+    [[model]]
+    name = "tile"
+    density = 1024
+    [[model.part]]
+    shape = { kind = "mesh", points = [[-0.5, 0, 0], [0.5, 0, 0], [0.5, 0, -1], [-0.5, 0, -1]], faces = [
+        { name = "top", polygons = [[0, 1, 2, 3]] },
+    ] }
+    [[model.picture]]
+    file = "view.png"
+    scene = true
+    projection = { kind = "corners", face = "top", places = [[18, 123], [190, 123], [154, 101], [52, 101]] }
+
+    [[model]]
+    name = "floor"
+    straighten = { eye = [0, 0.39, 1.5], focal = 255, size = 2, fine = 3 }
+    [[model.part]]
+    shape = { kind = "mesh", points = [
+        [-0.5, 0, 0], [0.5, 0, 0], [0.5, 0, -1], [-0.5, 0, -1], [0.5, 0, -2], [-0.5, 0, -2],
+    ], faces = [
+        { name = "1", polygons = [[0, 1, 2, 3]] },
+        { name = "2", polygons = [[3, 2, 4, 5]] },
+    ] }
+    [[model.picture]]
+    model = "tile"
+    projection = { kind = "face" }
+    shows = ["1"]
+    [[model.picture]]
+    name = "tile-over"
+    model = "tile"
+    projection = { kind = "face" }
+    filters = [{ kind = "mirror" }]
+    shows = ["2"]
+
+A tile that is cut out once, with all it takes, and laid down many times. The picture is the finished texture of that model's face, and otherwise one like any other, with a projection, filters and a weight. If the model has several faces, `model = "tile.top"` says which.
+
+- **It is hidden by not being shown.** Say with `[[show]]` what is; without any, all models are shown, and the tile as well. An export leaves out a model that nothing shows and that others have pictures from. What there is to note about it is still told.
+- **It is worked out once**, however often it is used, and before the others, wherever it stands in the file. It may itself have pictures from another model. If that goes round in a circle it is refused, with the names.
+- **What is known of the art stays known.** The texture has mostly many more texels than the art had pixels. How large a drawn pixel is (`drawn`), which picture is the finer one, and how large straight pixels become goes by the pixels of the art, and `keep` still holds for the joints it was said of. Only how many texels a face gets, if neither `density` nor `straighten` says it, goes by the texels of the picture, so that none is lost.
+- **Give the tile a `density`** of 3 or 4 texels to a drawn pixel where these are smallest, if it is to be straightened where it is used, and no `straighten` of its own: that comes last, and once. `--straighten` on the command line leaves such models alone as well.
+- What has several frames cannot be such a picture, so far.
+
+In the library `Impure::parse` does all of it. Who makes single models of a file uses `object::Cutouts`, as `Model::of` knows only the one.
 
 ## Filters
 
@@ -366,11 +433,12 @@ One object that is something else from each side. What it consists of are models
 | `above` | the same for how high: 0 level, 90 straight from above. All heights if left out |
 | `fade` | so many degrees it takes to come or go, half on each side of where the range ends. Give two that follow each other the same, and they add up to a whole. 0, as if left out: at once |
 | `size`, `mirror`, `turn`, `at` | how it stands in the object: first made so many times as large, 1 if left out, from its own origin; then turned over, left and right, then turned around the upright axis, then moved |
+| `step`, `during` | it is there only [during a step](#during-a-step) of that name, and from when to when it comes |
 
 - **Always there** is what has no angles. Those whose ranges only touch **take turns**; those whose ranges overlap are there **together**.
 - **The order** matters only where two lie in the same place: the later one is on top, like moss on a floor. Everywhere else the nearer one is seen.
 - **Models know nothing of each other.** None hides another when pictures are laid on. What covers something else within one picture belongs into the same model.
-- Without any `[[show]]` all models are shown, always.
+- Without any `[[show]]` all models are shown, always, also one that is only meant as a [picture of others](#pictures-from-another-model).
 
 **The angle is always that to the object's own front.** What is taken for it is for the game to say: where the player stands, for a single thing; which way they look, for what has to change everywhere at once, such as the tiles of a floor; and how the object itself is turned.
 
@@ -385,6 +453,58 @@ One object that is something else from each side. What it consists of are models
 In the editor *Impure*, above everything else, is for what is shown from where. Beside it is each model, to be changed by itself, and + for another one. A model can be duplicated there, to give it another picture. What was drawn from one side only needs no copy for the other: *repeat*, *mirrored, on the other side*, shows the same model once more, turned over. On the command line `FILE.toml:NAME` is one of them.
 
 In the library, `object::angles` gives the angles for the way from the object to the eye, and `Show::much` how much of a model is there. Where two that take turns lie in the same place, mix their colours by that. Laid over each other with that much opacity, they would let what is behind shine through.
+
+### During a step
+
+A floor that is [made for one eye](#one-eye-for-a-whole-model) lies right for the spot one stands on. While one goes on to the next, it goes over to the same floor as it lies there:
+
+    [[show]]                  # where one stands
+    model = "floor"
+
+    [[show]]                  # the same, as it lies one square on; every other row is turned over, so all of it is
+    model = "floor"
+    step = "ahead"
+    at = [0, 0, -1]
+    mirror = true
+
+    [[show]]
+    model = "floor"
+    step = "left"
+    at = [-1, 0, 0]
+
+    [[show]]
+    model = "floor"
+    step = "turn-left"        # around the middle of the square one stands on, which is at z = 0.5
+    turn = 90
+    at = [-0.5, 0, 0.5]
+    mirror = true
+    during = [0.35, 0.65]
+
+    [[model]]
+    name = "floor"
+    late = { faces = ["0.*"], during = [0.6, 0.95] }
+
+- **`step`** is any word, for any movement: the game says it, and how much of the movement is done, from 0 to 1. What has a `step` is there only then. What has none is where one stands, and goes as those with the word come. When the movement is done, the game stands on the next spot, and all begins anew.
+- **`during`**: from which part of the movement to which it comes, slowly at both ends. `[0.25, 0.75]` if left out; twice the same is at once. Whatever comes in one place comes at one time: if several entries of a word lie there, that of the first one that says any.
+- **`late`**, said of a model: these of its faces come at a time of their own, here the row at one's feet, which is drawn finer. They belong to the spot they are seen from, so on the way back they go as early as they came late. Where such a face takes the place of another one like it, and in a `[[show]]` that has a `during` of its own, they are as all others.
+- **Faces take turns if they lie in the same place**: with the same corners, and looking the same way. How much is there of both is always a whole. A face without another one in its place is there as a whole, all the time. That is also so for faces that lie on each other only in part, the later one on top. So cut a floor into the same squares wherever it lies, and let it reach one square further than one sees, or have the game lay it on with `Scene::endless`. Otherwise its last row jumps in as a step ahead begins, and corners are empty during a turn.
+- **They do so whatever model they are of.** So ground without an entry for that word goes when a mat comes onto the same square, and is back at once when the step is done. What is to stay needs an entry of its own with the word, in the same place.
+- **`around`, `above` and `fade`** hold beside it, also for what comes, but as seen from the spot one leaves. At the end of the movement that need not be what one sees from the next spot, and then it jumps. For a turn other angles can be written there. For a step that does not help, as it depends on how far away one is; so leave them out where one walks.
+- **All entries of a word say `mirror`, or none.** The game turns over all of an object or nothing. A floor that is turned over on a step ahead, and a ceiling that is not, belong into two files. `impure show` and `impure export` say so if they do not agree.
+- **A word that no game says, or no file has, is no error.** Then nothing changes. `impure show` and `impure export` name all words of a file, and how many faces come where another one goes, which tells whether `at` and `turn` are right. `impure look FILE OUT.png from 0 35 --step ahead=0.4` looks into the movement.
+
+**A spot may be turned over itself**: after one step ahead this floor is its own mirror image. The game keeps that as one yes or no for each object, which changes with every movement that turns it over: if what comes says `mirror` and what goes does not, or the other way round. `object::ways` tells it for each word, as `Way::mirror`. While it is yes, all of the object is drawn as in a mirror, and the game says `right` for a step to the left, and `turn-right` for a turn to the left.
+
+**To try it, *Walk* in the editor**, on the page *Impure*: W, S, A, D, Q and E or the arrows go by the movements `ahead`, `back`, `left`, `right`, `turn-left` and `turn-right`; with *Keys* any other word is tied to one. The eye goes the way that `at` and `turn` say, and the floor goes on beyond its edge, as `Scene::endless` lays it. Walk in the file with the pictures and not in its export: that no longer says where the eye belongs. Pull at the slider to hold any moment, with how much is there of each entry below it. Look and go anywhere else with the mouse and the other sliders; it always says how far that is from the place the textures were made for.
+
+In the library:
+
+    let scene = if over { impure.scene_mirrored() } else { impure.scene() };       // to be kept, both of them, for a floor with .endless(2)
+    let step = Some(Movement { word: "ahead", part: 0.4 });
+    let much = scene.much_during(from, step);                                      // for each of scene.faces, from 0 to 1
+    let seen = scene.blend_during(&textures, &view, from, step, true, w, h);       // or drawn, for object::mixed
+
+The eye is where it is on the way, in the space of the spot one leaves. `object::steps` gives the words. Who keeps faces in a way of their own finds in `Scene::places` which of them lie in the same place, in `Model::late` which are late, and gets from `object::comes` how much of one that comes is there. As with angles, mix the two by that, and do not lay them over each other. `Scene::endless` lays all of it on beyond its edge, by the movements that only move. With `endless(2)`, made once when the game loads, there are two more rows ahead and to the sides and one behind, for hardly any work and with the textures that are there; ask for more if one sees further. `Scene::pictures` is for who draws in a way of their own, and `object::ways` says where a movement leads.
 
 ## `[[model.patch]]`: by hand
 
@@ -528,15 +648,17 @@ Tiles of a floor that were drawn one by one have jagged edges, which fit only in
     file = "flame/front.png"
     projection = { kind = "face" }
     shows = ["front"]
+    drawn = { across = [1.0, 1.0, 1.0], down = [1.0, 1.0, 1.0] }
 
-- **It looks the same** from everywhere and in every frame. `[[show]]` and `[[animation]]` are as they were.
-- **Nothing is left of what it was made from**: no pictures, projections, filters, anchors or patches. A game can bake from the player's own copy when it is installed, and keep only this. It is no less made from that game's art, though.
+- **It looks the same** from everywhere and in every frame. `[[show]]` and `[[animation]]` are as they were, and so is `late`, with all names written out.
+- **Nothing is left of what it was made from**: no models that were only there as [pictures of others](#pictures-from-another-model), no pictures, projections, filters, anchors or patches. A game can bake from the player's own copy when it is installed, and keep only this. It is no less made from that game's art, though.
 - **`resolved = true`** says that each picture is the texture of the faces in its `shows`, pixel for pixel. The library takes it as it is, without the work of finding that out. A file that says so and still has something to do is refused.
 - **It is never changed, but made anew** from the file it came from. Painting by hand belongs there, as a [patch](#modelpatch-by-hand).
 - **All commands and the editor read it**, so anybody can look into it: `impure show`, `impure look`, `impurer`. What each picture gave, and what was lost, `show` and `judge` tell of the file it was made from.
 - To bake it again changes nothing.
 - **The same comes out every time**, to the byte.
 - **No colour is made up.** Every texel is one pixel of one picture, never a mixture. As long as nothing changes colours (`gain`, `gamma`, `gradient`, `make`, `straighten` with `mix`, `pick` with `fade` or `grain`), a game can hand over numbers of its palette as grey and gets them back exactly. This is a promise.
+- **`drawn` says how large the pixels of the art are on the texture**: how many texels one takes up, across and down, each the least, the mean and the most. On a wall seen straight it is 1. On a floor in perspective it may be 1.3 across and 8 down, and then its pixels lie there as slivers. A renderer can tell by it which faces are worth [straightening while drawing](agents.md#in-a-shader), and how far: the coarser the blocks, the more even it is, and the finer, the more of the art is left. It is missing where nothing was drawn, or where the texture is made for a projection already. In the library it is `Picture::drawn`, and `remap::drawn` before anything is baked.
 - **It says what may be a mistake**: faces that nothing is on, or that are partly open or filled, and pictures that have nothing for a face they are meant for. What is an error is for the game to say.
 
 Each texture is as fine as it takes to keep the pixels it is made of, see `density`. Faces with nothing on them are left out, and named. Of a sheet only the part with something on it is kept. Faces that are the `same` share a picture. See-through pixels have the colour of the nearest one that is there, so that smoothed edges stay clean. Of a face that moves `NAME.png` is the first frame and the others are `NAME.frame2.png` and so on; one that looks like an earlier one is not written again. `--mesh` adds an OBJ file for each model.

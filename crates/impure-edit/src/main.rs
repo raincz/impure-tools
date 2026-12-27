@@ -4,6 +4,7 @@
 
 mod adding;
 mod floating;
+mod ground;
 mod importing;
 mod knobs;
 mod matching;
@@ -11,6 +12,7 @@ mod paint;
 mod playing;
 mod state;
 mod ui;
+mod walking;
 mod wiring;
 
 use eframe::egui;
@@ -20,13 +22,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const USAGE: &str = "\
-usage: impurer MODEL.toml [--size WxH] [--art FOLDER] [--shot OUT.png [--click X,Y | --drag X,Y,X,Y | --type TEXT | --close]... [--point X,Y]]
+usage: impurer MODEL.toml [--size WxH] [--art FOLDER] [--shot OUT.png [--click X,Y | --drag X,Y,X,Y | --type TEXT | --key KEY | --close]... [--point X,Y]]
 
 If there is no such file yet, a new model begins.
 
 --art: only for a model whose pictures were moved: where its paths begin, instead of where it is itself
 --shot: write what the window shows to a file and end; --click, --drag, --type, which
-ends with Enter, and --close, as if one closed the window: after these, in their order; --point: with the mouse there";
+ends with Enter, --key, such as W or ArrowUp, whose step is waited for, and --close, as if
+one closed the window: after these, in their order; --point: with the mouse there";
 
 type Shot = Arc<Mutex<Option<Arc<egui::ColorImage>>>>;
 
@@ -41,6 +44,8 @@ enum Act {
     Drag([egui::Pos2; 2]),
     /// With Enter after it.
     Type(String),
+    /// Pressed for a moment.
+    Key(egui::Key),
     Close,
 }
 
@@ -60,6 +65,7 @@ impl eframe::App for App {
         let turn = self.frames.saturating_sub(SETTLED);
         let button =
             |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        let key = |key, pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Default::default() };
         if self.shot.is_none() || self.frames < SETTLED {
             return;
         }
@@ -70,18 +76,15 @@ impl eframe::App for App {
                 v.events.push(egui::ViewportEvent::Close);
             }
         } else if let Some(Act::Type(text)) = self.clicks.get(turn / STEPS) {
-            let enter = |pressed| egui::Event::Key {
-                key: egui::Key::Enter,
-                physical_key: None,
-                pressed,
-                repeat: false,
-                modifiers: Default::default(),
-            };
             match turn % STEPS {
                 1 => input.events.push(egui::Event::Text(text.clone())),
-                3 => input.events.push(enter(true)),
-                4 => input.events.push(enter(false)),
+                3 => input.events.push(key(egui::Key::Enter, true)),
+                4 => input.events.push(key(egui::Key::Enter, false)),
                 _ => {}
+            }
+        } else if let Some(&Act::Key(k)) = self.clicks.get(turn / STEPS) {
+            if let 1 | 2 = turn % STEPS {
+                input.events.push(key(k, turn % STEPS == 1));
             }
         } else if let Some(&Act::Drag([from, to])) = self.clicks.get(turn / STEPS) {
             // There, down, on the way in some steps, and up.
@@ -110,7 +113,11 @@ impl eframe::App for App {
         ctx.request_repaint_after(Duration::from_millis(500));
         let Some(file) = &self.shot else { return };
         ctx.request_repaint();
-        self.frames += 1;
+        // A step takes its time, however quick the frames are.
+        let turn = self.frames.saturating_sub(SETTLED);
+        if !(self.state.walk.plays && turn % STEPS == STEPS - 1) {
+            self.frames += 1;
+        }
         if self.frames == SETTLED + STEPS * self.clicks.len() + 4 {
             let taken = self.taken.clone();
             ctx.request_screenshot(move |image| {
@@ -156,6 +163,10 @@ fn run() -> impure::Result<()> {
             "--point" => point = Some(two(&next()?, ',').ok_or("--point needs X,Y")?.into()),
             "--click" => clicks.push(Act::Drag([two(&next()?, ',').ok_or("--click needs X,Y")?.into(); 2])),
             "--type" => clicks.push(Act::Type(next()?)),
+            "--key" => {
+                let name = next()?;
+                clicks.push(Act::Key(egui::Key::from_name(&name).ok_or_else(|| format!("there is no key {name}"))?));
+            }
             "--close" => clicks.push(Act::Close),
             "--drag" => {
                 let four: Vec<f32> = next()?.split(',').map(str::parse).collect::<Result<_, _>>()?;

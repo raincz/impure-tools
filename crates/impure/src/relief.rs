@@ -351,7 +351,12 @@ fn frame_width(far: &[f32], bright: &impl Fn(usize) -> f32) -> f32 {
 /// For each pixel the nearest one of the frame, itself if it is one: to fill a picture for the sides, which must have no holes.
 pub fn nearest(w: usize, h: usize, raised: &[bool]) -> Vec<usize> {
     let mut of: Vec<usize> = (0..w * h).map(|i| if raised[i] { i } else { usize::MAX }).collect();
-    let mut todo: std::collections::VecDeque<usize> = (0..w * h).filter(|&i| raised[i]).collect();
+    // One that has only such ones beside it has nobody to tell.
+    let ends = |i: usize| {
+        let (x, y) = (i % w, i / w);
+        x > 0 && !raised[i - 1] || x + 1 < w && !raised[i + 1] || y > 0 && !raised[i - w] || y + 1 < h && !raised[i + w]
+    };
+    let mut todo: std::collections::VecDeque<usize> = (0..w * h).filter(|&i| raised[i] && ends(i)).collect();
     while let Some(i) = todo.pop_front() {
         let (x, y) = (i % w, i / w);
         let next = [(x > 0).then(|| i - 1), (x + 1 < w).then(|| i + 1), (y > 0).then(|| i - w), (y + 1 < h).then(|| i + w)];

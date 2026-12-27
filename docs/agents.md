@@ -5,6 +5,7 @@ For a program, or an agent that can look at pictures, that is to find how pictur
     impure look MODEL OUT.png picture NAME [L T R B]    # the file's pixels, with a grid to read `at` off
     impure look MODEL OUT.png face NAME [PICTURE]       # a face's texture from 0 to 1, to read `on` off
     impure look MODEL OUT.png from YAW PITCH            # the model from there
+    impure look MODEL OUT.png from 0 35 --step ahead=0.4  # the same in the middle of a movement
     impure judge MODEL                                  # where it does not agree, in numbers
     impure kinds MODEL PICTURE --write                  # is it a plane or a perspective? the best is put into the file
     impure fit MODEL PICTURE --write                    # where the picture was drawn from, put into the file
@@ -75,13 +76,13 @@ The best picture of a floor is the square right ahead. So take that one, or what
 | Moving | anywhere, turning too, sharp all the time | from square to square, by quarters; fading on the way |
 | When the camera changes | nothing | all are made anew |
 
-**Either way, first the tile**: a face of 1 x 1, near edge at z = 0, with the square ahead laid on it, and a `density` of about 8 texels to a drawn pixel, as its pixels are slanted.
+**Either way, first the tile**: a face of 1 x 1, near edge at z = 0, with the square ahead laid on it, and a `density` of 3 or 4 texels to a drawn pixel where these are smallest (more looks the same, and takes time by the square), as its pixels are slanted.
 
 **How large the blocks are** is the one thing to choose, as part of a drawn pixel right ahead. Whole: quite even, but soft. **Half**: sharp, and still even; begin with that. A quarter: sharper, and slants begin to show, which some floors bear well. Always an exact part, and at least two pixels of the real screen, or there is nothing left to be straightened.
 
 ### In a shader
 
-Export the tile as it is, without `straighten`, lay it on the floor, and draw it with this (WGSL). It knows nothing of the camera or the game, and does for any flat face, such as walls and ceilings:
+Export the tile as it is, without `straighten`, lay it on the floor, and draw it with this (WGSL). It knows nothing of the camera or the game. **It is for one kind of tile, laid all over a floor or a ceiling**, as one size of blocks has to do for all of it. As a filter for everything in view it was tried in a game and did not work out: each face has drawn pixels of another size, that size changes over the face, and where the size of the blocks changes one sees it.
 
     // One colour for each square block of the screen, `block` pixels wide: the mean of what lies under it on this face.
     // `at` is the builtin position, `uv` the place on the texture. The face has to be flat; nothing else has to be known.
@@ -100,35 +101,37 @@ Export the tile as it is, without `straighten`, lay it on the floor, and draw it
         return sum / 16.0;
     }
 
-- **16 places for each block** and their mean, not only its middle: that is what keeps thin joints whole. It needs a texture that is finer than the art, which is what the `density` of about 8 is for.
+- **16 places for each block** and their mean, not only its middle: that is what keeps thin joints whole. It needs a texture that is finer than the art, which is what the `density` of 3 or 4 is for.
 - **`block`**, in pixels of the screen: how wide a drawn pixel right ahead is there, times the part one has chosen, rounded to a whole number. It is the same for all of the view: sizes that change with the distance show a border where they do.
+- **Only where it is needed.** What was drawn straight on needs none of this, and most faces do not. `drawn` in the [exported file](format.md#what-comes-out) tells which: if a drawn pixel takes up as many texels across as down it is square on the face. It says how large that is only on the whole, which is too little to choose the size of blocks at each place by it.
+- **A square never changes while one walks.** Many originals turn their whole view over on every step, to hide that it is always the same picture. That works from step to step, but not in between: light and dark stones would fade into each other each time. So decide once, by its place on the map, whether a square is turned over, and never by where one stands. In half of all squares that is the other way round than the original has it there, which nobody sees.
 - **`uv`** goes on evenly over the face. If the texture repeats, let the sampler do that and not `fract`. If each square is a face of its own, a block at its edge takes a little from the other end of the texture, which is where its joint is as well.
 - **If the original lays another floor for each direction**, fade from one to the other in the middle of a turn. A second texture drawn for that direction has more detail, too.
 
 ### In the textures
 
-1. **Straighten it for all places** in the view, [into a projection](format.md#into-a-projection):
+One file with two models: the tile, which is only a [picture for the other](format.md#pictures-from-another-model), and a grid with a face for each place in the view, that [one eye](format.md#one-eye-for-a-whole-model) sees. The example there is a small one.
 
-        impure export floor.toml OUT --straighten 'angle=90,eye=[high,before],focal=255,tall=1.2,size=2,fine=3' --places 3x2
+1. **The tile** has no `straighten`, and is in no `[[show]]`.
+2. **The grid** is a mesh with a face of 1 x 1 for each square: up to three ahead and two to each side do, beside the row one stands on. The near edge of the square right ahead is at z = 0.
 
-   Here that is up to three squares ahead and two to each side, each in a folder such as `OUT/2_-1`. `eye` is how high it is above the floor, and how far before the near edge of the square right ahead. `focal` is how many pixels wide a square would be at distance 1: its width in the art at any place, times how far that is away. 170 wide at 1.5 is 255. `size` is the part of a drawn pixel: 1 for whole blocks, 2 for half ones, 4 for quarters. All of a row are equally large, and only as large as it takes there.
-2. **The game lays them out**: for each square the texture for where it is, seen from the spot one stands on. If the original turns every other row over, that is the texture for the other side, mirrored. Turn over nothing by chance, or two kinds of stone become four.
-3. **During a step** it fades from the textures for one spot to those for the next, in the middle half of the step. On a turn it lays them anew for the new direction, at 45 degrees and quickly.
+        straighten = { eye = [0, high, before], focal = 255, tall = 1.2, size = 2, fine = 3 }
 
-In the library:
+   `high` is how far the eye is above the floor, `before` how far before that edge. `focal` is how many pixels wide a square would be at distance 1: its width in the art at any place, times how far that is away. 170 wide at 1.5 is 255. `size` is the part of a drawn pixel: 1 for whole blocks, 2 for half ones, 4 for quarters. With `mix` it is softer; without, every pixel is a colour that is there. `fine` is how many texels each block has at least: more make its edges cleaner, and take room.
+3. **Which squares are turned over** is for the grid to say: the same tile twice, once with the filter `mirror`, each with its `shows`. Look at the art for what goes on across the edges; often it is every other row, or none. Turn over nothing by chance, or two kinds of stone become four.
+4. **Export it once**: a texture for each face. Four rows of five take about 6 million texels with half blocks and `fine = 3`.
+5. **Say how the grid lies for the next spot**, once for each movement: a `[[show]]` of the same grid with [`step`](format.md#during-a-step), `at` one square on. A step ahead or back has `mirror = true` if every other row is turned over: then the whole grid is its own mirror image from there. A step aside has not. Nothing is baked twice for it. **A turn** is around the middle of the square one stands on, not around the eye behind it: `turn = 90` with `at = [-0.5, 0, 0.5]` to the left, `-90` with `[0.5, 0, 0.5]` to the right. **It is mirrored as well**, whatever the rows do: the pattern is laid anew for the new direction then, so that is free to choose, and only so does a light stone right in front of one stay light, and a dark one dark. `during = [0.35, 0.65]` is good for a turn. At once one sees a jump if the turn is slow; if it is quick, that does as well. `impure show` tells how many squares come where another one goes; those that do not are at the edges. It also says if entries of one word do not agree about `mirror`: such a floor and ceiling belong into two files.
+6. **The game** says the word and how much of the movement is done, and draws each square by how much of it is there: `Scene::much_during`, or `blend_during`, which draws it. It keeps one yes or no for each floor and ceiling, whether all of it is turned over, and changes that with each movement that turns it over, which `Way::mirror` of `object::ways` tells: here those whose `[[show]]` says `mirror`. So each square stays what it is while one walks. While it is yes, all is drawn mirrored, with the word for the other side. **Lay the grid on by two rows** with `scene.endless(2)` when the game loads: it takes no more textures. Without it the farthest row jumps in as a step ahead begins, and corners are empty during a turn. *Walk* in the editor always lays it on, so it does not show that.
 
-    let ahead = Straighten { angle: 90.0, eye: Some([high, before]), focal: Some(255.0), tall: Some(1.2), size: 2.0, fine: 3, ..Default::default() };
-    let places = ahead.places(3, 2);
-    let ways: Vec<Straighten> = places.iter().map(|p| p.how).collect();
-    let textures = impure::export::resolve_each(&Impure::of(model), &ways)?;    // one for each of `places`
+**The part at one's feet** is often drawn finer than the far end of the square ahead. In every square it would be a faultline. So make a second tile with it, for the row one stands on only; `fade` and `grain` soften where it begins. As it comes in during the step it is another drawing of the same stone. Later than the middle of the step one sees large blocks for longer, earlier both drawings at once. `late` of the model is for that, such as from 0.6 to 0.95.
+
+A tile that is made in another way, and only has to be straightened for each place, needs no grid: `--straighten 'angle=90,eye=[high,before],focal=255,tall=1.2,size=2,fine=3' --places 3x2`, or `Straighten::places` with `export::resolve_each` in the library. Each place is by itself then, and pixels do not go on across edges.
 
 **The eye is part of what is baked**: keep its numbers in one place, by name, and make the textures anew when the camera changes. A few degrees up or down, or an eye that is a little higher, do not matter much. A texture made for quite another angle does.
 
-With `mix` it is softer; without, every pixel is a colour that is there. `fine` is how many texels each block has at least: more make its edges cleaner, and take room. A floor of five squares by five takes about 5 million texels with half blocks and `fine = 3`.
-
 ### Only if it is needed
 
-- **Joints that do not meet.** Artists seldom kept to one perspective, so drawn joints are often some pixels beside where the law of the view has them. Cut the tile out by its four corners, or each of its stones, as a model of its own whose `aside` begins at how far the eye is to the right of its middle: `{ kind = "corners", face = "top", places = [...] }`, in the order of the face's own, with the places in the middle of the joints. Do not read them off by eye either: take the darkest pixels along a joint, lay a straight line through them, leave out what strays, and look where the lines cross.
+- **Joints that do not meet.** Artists seldom kept to one perspective, so drawn joints are often some pixels beside where the law of the view has them. Cut the tile out by its four corners, or each of its stones as a face of its own in one more model, whose faces are then laid side by side as the tile: `{ kind = "corners", face = "top", places = [...] }`, in the order of the face's own, with the places in the middle of the joints. Do not read them off by eye either: take the darkest pixels along a joint, lay a straight line through them, leave out what strays, and look where the lines cross.
 - **Joints that vanish** across the view, a square or two ahead: lay a made picture of one colour over the joint, half of it at the near and half at the far edge, with `weight = 9999` and `keep = 0.3`. The same for a joint that is drawn unevenly. Cleanest is to do so on all four sides, and to cut the tile out only within its joints: a drawn joint is thicker at the far end of the tile than at the near one, and would stand out beside the new one, or show the steps it was drawn with as soon as the tile comes near. Then the corners are those of what is within, moved outwards by half a joint.
 - **A tile that is brighter at one end**: `gradient`. Darkness with the distance belongs into the game, as a smooth falloff. One brightness for each square shows as a step at each row.
 - **The far end of the tile is coarse** when it lies at one's feet. The art often shows the far part of the square one stands on, much finer. Lay it on as a second picture with corners of its own, most of them below the picture; mirrored with the filter `mirror` if light and dark take turns, with the places counted in the mirrored picture; and as bright as the first, by the `tone` in `show`. Where the two meet, `pick = { margin = 0, patch = 0, fade = 0.07, grain = 1 }` hides the line. A wide fade costs the detail one has the second picture for.
@@ -137,9 +140,9 @@ With `mix` it is softer; without, every pixel is a colour that is there. `fine` 
 |---|---|
 | slanted pixels that run together | no `eye`, or that of another place; blocks that are too small |
 | all of it is blurred | blocks as large as a drawn pixel, or no exact part of one |
-| pixels of other sizes from square to square | `focal`, or the `eye` of another row |
+| pixels of other sizes from square to square | `focal`; or, place by place, the `eye` of another row |
 | two kinds of light stone | mirrored by chance and not by the row |
-| each square faintly twice during a step | the game turns the whole view over on every step, and the tile is not even within itself. That cannot be helped |
+| the pattern dissolves in the middle of a step, and light and dark have changed places after it | each square is turned over by where one stands. It has to stay as it is in the world |
 | moss and speckles become stripes, beside one and at one's feet | the art has few lines in depth. That cannot be helped either |
 | a second copy that `show` does not list | its corners go round the other way. Use the filter `mirror` |
 | a line across a stone, coarse on one side of it | `fade` and `grain` are missing |

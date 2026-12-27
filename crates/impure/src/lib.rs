@@ -8,7 +8,8 @@
 //! For who works without a window, [`look`] draws pictures, faces and the model with numbers to read places off, [`fit`] finds where a picture
 //! was drawn from, and [`judge`] says what does not agree. See `docs/agents.md`.
 //!
-//! [`object`] puts several models together to an impure: one thing that is something else from each side.
+//! [`object`] puts several models together to an impure: one thing that is something else from each side. One of them may be a
+//! [`cutout`] for the others.
 //!
 //! [`filter`] is what can be done to a picture before that, and [`edit`] changes a model's file and leaves its comments alone.
 //!
@@ -17,6 +18,7 @@
 
 pub mod align;
 pub mod check;
+pub mod cutout;
 pub mod edit;
 pub mod export;
 pub mod filter;
@@ -38,6 +40,7 @@ pub mod remap;
 mod seam;
 pub mod slice;
 pub mod solid;
+mod step;
 pub mod straighten;
 
 pub use glam;

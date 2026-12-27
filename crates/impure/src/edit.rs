@@ -688,9 +688,22 @@ impl Document {
         Ok(())
     }
 
+    /// Also wherever it is shown, or a picture is from it.
     pub fn rename_model(&mut self, n: usize, to: &str) -> Result<()> {
         self.root.clear();
         let old = self.item(&path!["model", n, "name"])?.as_str().map(String::from);
+        let models = self.many("model")?;
+        let names: Vec<String> = models.iter().filter_map(|m| Some(m.get("name")?.as_str()?.to_string())).collect();
+        let pictures = models.iter_mut().filter_map(|m| m.get_mut("picture")?.as_array_of_tables_mut()).flat_map(|p| p.iter_mut());
+        for from in pictures.filter_map(|p| p.get_mut("model")) {
+            let new = from.as_str().and_then(|said| {
+                let rest = said.strip_prefix(old.as_deref()?)?;
+                (crate::object::named(&names, said)?.0 == n).then(|| format!("{to}{rest}"))
+            });
+            if let Some(new) = new {
+                *from = toml_edit::value(new);
+            }
+        }
         self.set(&path!["model", n, "name"], to)?;
         if self.all.contains_key("show") {
             for s in self.many("show")?.iter_mut().filter(|s| s.get("model").and_then(|m| m.as_str()) == old.as_deref()) {
@@ -773,7 +786,7 @@ fn name_first(t: &mut Table, name: &str) {
 fn name_of(t: &Table) -> String {
     let text = |k: &str| t.get(k).and_then(|v| v.as_str());
     let file = || std::path::Path::new(text("file").unwrap_or_default()).file_stem().unwrap_or_default().to_string_lossy().into_owned();
-    text("name").map_or_else(file, String::from)
+    text("name").or(text("model")).map_or_else(file, String::from)
 }
 
 /// Forget where in the file it was, or its parts would be written among those of the one it is a copy of.

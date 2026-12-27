@@ -96,6 +96,14 @@ impl Frames {
     }
 }
 
+/// All that is said of a model, and of those it takes pictures from.
+type Said = Vec<(String, toml::Table)>;
+
+/// All that decides what a model is, but for its pictures. If it goes round in a circle, which is an error, only itself.
+fn known_by(all: &[(String, toml::Table)], n: usize) -> Said {
+    object::with_sources(all, n).unwrap_or_else(|_| all.get(n).cloned().into_iter().collect())
+}
+
 /// Something is being dragged on a face.
 pub struct Drag {
     pub picture: usize,
@@ -170,11 +178,41 @@ pub struct Object {
     version: usize,
     /// Which of them were read with these pictures.
     art: usize,
-    models: Vec<(toml::Table, Option<Made>)>,
+    models: Vec<(Said, Option<Made>)>,
     pub scene: Scene,
+    /// How they are shown, and all of it going on without end for who walks on it: as it is, and as in a mirror.
+    pub shows: Vec<Show>,
+    endless: [Option<Scene>; 2],
+}
+
+/// So many steps it goes on each way.
+pub const STEPS: usize = 16;
+
+/// Something in place of each model that is not there, as nobody asks for it. None if there is none at all.
+fn there(models: &[(Said, Option<Made>)]) -> Option<Vec<&Model>> {
+    let first = models.iter().find_map(|m| m.1.as_ref())?;
+    Some(models.iter().map(|m| &m.1.as_ref().unwrap_or(first).0).collect())
 }
 
 impl Object {
+    /// Made when somebody walks.
+    pub fn go_on(&mut self, over: bool) {
+        if let (None, Some(models)) = (&self.endless[usize::from(over)], there(&self.models)) {
+            let shows: Vec<Show> = self.shows.iter().map(|s| if over { s.mirrored() } else { s.clone() }).collect();
+            self.endless[usize::from(over)] = Some(Scene::new(&models, &shows).endless(STEPS));
+        }
+    }
+
+    /// After [`go_on`](Object::go_on).
+    pub fn endless(&self, over: bool) -> &Scene {
+        self.endless[usize::from(over)].as_ref().unwrap_or(&self.scene)
+    }
+
+    /// By its number in the file, if it can be built.
+    pub fn model(&self, n: usize) -> Option<&Model> {
+        self.models.get(n)?.1.as_ref().map(|m| &m.0)
+    }
+
     /// Before that frame is looked at.
     pub fn ready(&mut self, frame: usize) {
         self.models.iter_mut().filter_map(|m| m.1.as_mut()).for_each(|(m, all, each)| each.ready(m, all, frame));
@@ -234,6 +272,8 @@ pub struct State {
     pub edges: bool,
     /// Of all models together only what is on them: nothing where they are empty.
     pub clear: bool,
+    /// Standing in the whole, and going on by its movements.
+    pub walk: crate::walking::Walk,
     /// Textures with their neighbours folded flat around them.
     pub unfold: bool,
     pub side: Side,
@@ -265,10 +305,12 @@ pub struct State {
     pub pointing: Option<(usize, Vec2)>,
     pub cache: crate::paint::Cache,
     images: HashMap<PathBuf, Image>,
+    /// What models have of each other.
+    cutouts: object::Cutouts,
     /// Counts up whenever they are read again.
     fresh: usize,
     /// What the model that is being worked on was last made of.
-    built: Option<(toml::Table, usize)>,
+    built: Option<(Said, usize)>,
     looked: Instant,
     stamps: Vec<Option<SystemTime>>,
 }
@@ -307,6 +349,7 @@ impl State {
             seams: false,
             edges: true,
             clear: false,
+            walk: Default::default(),
             unfold: false,
             side: Side::Picture,
             flat: false,
@@ -327,6 +370,7 @@ impl State {
             pointing: None,
             cache: Default::default(),
             images: HashMap::new(),
+            cutouts: Default::default(),
             fresh: 0,
             built: None,
             looked: Instant::now(),
@@ -344,8 +388,7 @@ impl State {
     fn read(&mut self) {
         // Before reading: what changes meanwhile is read again.
         self.stamps = self.now();
-        self.images.clear();
-        self.fresh += 1;
+        self.forget_images();
         match std::fs::read_to_string(&self.file) {
             Ok(text) => {
                 if text != self.text {
@@ -370,6 +413,13 @@ impl State {
         }
     }
 
+    /// To read them again when they are needed, and all that was made of them.
+    fn forget_images(&mut self) {
+        self.images.clear();
+        self.cutouts = Default::default();
+        self.fresh += 1;
+    }
+
     /// The folder paths in the model begin in.
     pub fn art(&self) -> PathBuf {
         self.art.as_deref().or(self.file.parent()).unwrap_or(Path::new("")).to_path_buf()
@@ -384,7 +434,7 @@ impl State {
             let count = count.map(Vec::len).max().unwrap_or(0);
             Ok((own, object::shows(&t)?, (object::animations(&t, count)?, count), t))
         };
-        match read() {
+        let own = match read() {
             Ok((own, shows, (animations, count), t)) => {
                 (self.animations, self.count) = (animations, count);
                 self.play.animation = self.play.animation.min(self.animations.len().saturating_sub(1));
@@ -392,16 +442,17 @@ impl State {
                 self.names = own.iter().map(|m| m.0.clone()).collect();
                 self.model = self.model.min(own.len().saturating_sub(1));
                 self.show = self.show.min(shows.len().saturating_sub(1));
-                self.table = own.into_iter().nth(self.model).map(|m| m.1).unwrap_or_default();
+                self.table = own.get(self.model).map(|m| m.1.clone()).unwrap_or_default();
                 self.file_table = t;
+                own
             }
             Err(e) => {
                 self.error = Some(e.to_string());
                 return;
             }
-        }
+        };
         // Only the wiring has changed.
-        let now = (self.table.clone(), self.fresh);
+        let now = (known_by(&own, self.model), self.fresh);
         if self.loaded.is_some() && self.built.as_ref() == Some(&now) {
             self.error = None;
             self.version += 1;
@@ -416,7 +467,7 @@ impl State {
             }
             Ok(images[f].clone())
         };
-        match Model::of(self.table.clone(), &mut load).map_err(|e| format!("model {}: {e}", self.names[self.model])) {
+        match self.cutouts.model(&own, self.model, &mut load) {
             Ok(model) => {
                 let sight = Sight::new(&model);
                 let remap = sight.remap(&model, None);
@@ -438,7 +489,7 @@ impl State {
             }
             // Of a new one that is still empty there is nothing to complain about.
             Err(e) => {
-                self.error = Some(e).filter(|_| !self.empty());
+                self.error = Some(e.to_string()).filter(|_| !self.empty());
                 if self.empty() {
                     self.loaded = None;
                     self.version += 1;
@@ -482,10 +533,17 @@ impl State {
         let (art, count) = (self.art(), self.images.len());
         let images = &mut self.images;
         let mut models = Vec::new();
-        for (_, t) in own {
-            // One of them changes at a time; the others are still right.
-            if let Some(n) = old.iter().position(|o| o.0 == t) {
+        for k in 0..own.len() {
+            // One of them changes at a time; the others are still right, unless they have pictures from it.
+            let said = known_by(&own, k);
+            // What is only a picture for others is not seen here.
+            let seen = shows.iter().any(|s| s.model == k);
+            if let Some(n) = old.iter().position(|o| o.0 == said && (o.1.is_some() || !seen)) {
                 models.push(old.swap_remove(n));
+                continue;
+            }
+            if !seen {
+                models.push((said, None));
                 continue;
             }
             let load = |f: &Path| -> impure::Result<Image> {
@@ -494,18 +552,15 @@ impl State {
                 }
                 Ok(images[f].clone())
             };
-            let made = Model::of(t.clone(), load).ok().map(|m| {
+            let made = self.cutouts.model(&own, k, load).ok().map(|m| {
                 let r = remap(&m, None);
                 (m, r, Frames::default())
             });
-            models.push((t, made));
+            models.push((said, made));
         }
         let shows: Vec<Show> = shows.into_iter().filter(|s| models[s.model].1.is_some()).collect();
-        // A model that is not there is never asked for.
-        let first = models.iter().find_map(|m| m.1.as_ref())?;
-        let there: Vec<&Model> = models.iter().map(|m| &m.1.as_ref().unwrap_or(first).0).collect();
-        let scene = Scene::new(&there, &shows);
-        self.object = Some(Object { version: self.version, art: self.fresh, models, scene });
+        let scene = Scene::new(&there(&models)?, &shows);
+        self.object = Some(Object { version: self.version, art: self.fresh, models, scene, shows, endless: [None, None] });
         if self.images.len() != count {
             self.stamps = self.now();
         }
@@ -543,8 +598,7 @@ impl State {
             };
             if same {
                 // Only pictures.
-                self.images.clear();
-                self.fresh += 1;
+                self.forget_images();
                 self.build();
             } else {
                 self.conflict = true;
@@ -719,6 +773,7 @@ impl State {
 
     pub fn reset_view(&mut self) {
         if self.whole {
+            self.walk.off = Default::default();
             if let Some(o) = self.whole().filter(|o| !o.scene.faces.is_empty()) {
                 self.orbit = Orbit::of(&o.scene.faces);
             }
@@ -820,6 +875,36 @@ mod tests {
         s.looked = Instant::now().checked_sub(Duration::from_secs(1)).unwrap();
         s.look_for_changes();
         assert_eq!(s.version, 4, "nothing changed, nothing done");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn who_changes_a_model_sees_it_in_those_that_have_pictures_from_it() {
+        let dir = std::env::temp_dir().join(format!("impure-cut-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("m.toml");
+        let one = |name: &str, picture: &str| {
+            format!(
+                "[[model]]\nname = \"{name}\"\n[[model.part]]\nshape = {{ kind = \"plane\", size = [1, 1], facing = \"up\" }}\n\
+                 [[model.picture]]\n{picture}\nprojection = {{ kind = \"face\" }}\n"
+            )
+        };
+        let make = "name = \"p\"\nmake = { kind = \"gradient\", from = [9, 9, 9], to = [9, 9, 9], size = [8, 8] }";
+        let text = format!("format = 1\n[[show]]\nmodel = \"floor\"\n{}{}", one("floor", "model = \"tile\""), one("tile", make));
+        std::fs::write(&file, text).unwrap();
+        let mut s = State::new(file, None);
+        let color = |s: &mut State| s.whole().unwrap().textures(0)[0][0].px[0].color;
+        assert_eq!((color(&mut s), &s.error), ([9, 9, 9, 255], &None));
+        s.go(Some(1));
+        s.edit("color", |d| d.set_number(&impure::path!["picture", 0, "make", "from", 0], 99.0));
+        s.edit("color", |d| d.set_number(&impure::path!["picture", 0, "make", "to", 0], 99.0));
+        assert_eq!(color(&mut s), [99, 9, 9, 255], "all together");
+        s.go(Some(0));
+        assert_eq!(s.loaded.as_ref().unwrap().remap.textures[0].px[0].color, [99, 9, 9, 255], "and by itself");
+        s.edit_whole("rename", |d| d.rename_model(1, "stone"));
+        assert!(s.error.is_none() && s.text.contains("model = \"stone\""), "{:?}", s.error);
+        s.edit("wrong", |d| d.set(&impure::path!["picture", 0, "model"], "floor"));
+        assert!(s.error.as_ref().is_some_and(|e| e.contains("circle")), "{:?}", s.error);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

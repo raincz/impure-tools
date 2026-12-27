@@ -358,9 +358,28 @@ impl View {
         Ok((View { kind: Kind::Fold(Box::new(fold)), turn: Quat::IDENTITY, at: Vec3::ZERO, tall: 1.0 }, onto))
     }
 
+    /// Whether it is laid straight onto faces, so that nothing is before anything else.
+    pub(crate) fn is_laid(&self) -> bool {
+        matches!(self.kind, Kind::Faces(_) | Kind::Corners { .. })
+    }
+
+    /// Whether the picture lies on two faces that are equally large in the same way.
+    pub(crate) fn same_on(&self, a: usize, b: usize) -> bool {
+        matches!(&self.kind, Kind::Faces(rates) if rates[a] == rates[b])
+    }
+
     /// Place in the picture, and how far away: a number to compare, not a measure. `face` and `on`: the number of the face the point is on,
     /// and where on its texture. None if it cannot be in the picture at all.
     pub fn place(&self, p: Vec3, face: usize, on: Vec2) -> Option<Vec3> {
+        // On these it does not matter where the face is.
+        match &self.kind {
+            Kind::Faces(rates) => return rates.get(face).map(|to| to.transform_point2(on).extend(0.0)),
+            Kind::Corners { face: only, to } => {
+                let v = *to * on.extend(1.0);
+                return (face == *only && v.z.abs() > 1e-6).then(|| vec3(v.x / v.z, v.y / v.z, 0.0));
+            }
+            _ => {}
+        }
         let p = self.turn * p + self.at;
         let tall = self.tall;
         match &self.kind {
@@ -393,7 +412,7 @@ impl View {
                 let v = *axes * (p - eye);
                 (v.z > 1e-3).then(|| vec3(middle.x + v.x / v.z * focal, middle.y + v.y / v.z * focal / tall, v.z))
             }
-            Kind::Faces(rates) => rates.get(face).map(|to| to.transform_point2(on).extend(0.0)),
+            Kind::Faces(_) | Kind::Corners { .. } => None,
             Kind::Fold(f) => {
                 // Between two edges it belongs to the nearer one.
                 let own = f.seams.iter().filter(|s| s.onto == face && s.piece[0] <= on.x && on.x < s.piece[1]);
@@ -401,10 +420,6 @@ impl View {
                 let from = s.place(p);
                 let there = f.base.place(s.from.at(from), s.number, from)?;
                 Some(vec3(f.wide - there.x, there.y, 0.0))
-            }
-            Kind::Corners { face: only, to } => {
-                let v = *to * on.extend(1.0);
-                (face == *only && v.z.abs() > 1e-6).then(|| vec3(v.x / v.z, v.y / v.z, 0.0))
             }
         }
     }

@@ -1,14 +1,17 @@
 //! The file that describes a model, and all of it loaded. `docs/format.md` explains it to who writes one.
 
 use crate::Result;
+use crate::cutout::{Art, Cutout};
 use crate::filter::{Chain, FilterSpec, flooded};
 use crate::geometry::{Face, Shape, Stretch};
 use crate::image::{Image, Rgba};
 use crate::projection::{Projection, View, axes};
+use crate::step::Late;
 use crate::straighten::Straighten;
 use glam::{Mat3, Quat, Vec2, Vec3};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -27,6 +30,8 @@ pub struct Spec {
     pub pick: Pick,
     /// The finished textures in a raster of their own, with square texels.
     pub straighten: Option<Straighten>,
+    /// Faces that come at a time of their own while who looks at it moves on.
+    pub late: Option<LateSpec>,
     #[serde(default, rename = "part")]
     pub parts: Vec<Part>,
     #[serde(default, rename = "picture")]
@@ -35,6 +40,15 @@ pub struct Spec {
     pub faces: Vec<FaceSpec>,
     #[serde(default, rename = "patch")]
     pub patches: Vec<PatchSpec>,
+}
+
+/// See [`Late`].
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LateSpec {
+    /// Names may end in `*`.
+    pub faces: Vec<String>,
+    pub during: [f32; 2],
 }
 
 /// A picture that is not from a file.
@@ -126,6 +140,8 @@ pub struct PictureSpec {
     pub frames: Option<Vec<FrameSpec>>,
     /// Instead of a file: a picture that is made here. It is known as made up wherever it is used.
     pub make: Option<Make>,
+    /// Instead of a file: the finished texture of another model of the same file, by its name; of one with several faces `model.face`.
+    pub model: Option<String>,
     pub projection: Projection,
     /// Where the model stands in this picture: first turned, in degrees around the upright axis, then moved.
     #[serde(default)]
@@ -151,6 +167,8 @@ pub struct PictureSpec {
     /// colour. 1: all of it. 0, if nothing is said: it is as any other.
     #[serde(default)]
     pub keep: f32,
+    /// Of a finished texture: how large the pixels it was made of are on it.
+    pub drawn: Option<Drawn>,
     /// Places on the model tied to places in the picture.
     #[serde(default)]
     pub anchors: Vec<AnchorSpec>,
@@ -160,6 +178,15 @@ pub struct PictureSpec {
     /// Not used at all.
     #[serde(default)]
     pub off: bool,
+}
+
+/// How many texels of a finished texture one pixel of the art takes up, across and down: each the least, the mean and the most. Where that is
+/// much more than 1 a texture seen aslant shows its drawn pixels aslant as well, and a renderer may want to straighten them.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Drawn {
+    pub across: [f32; 3],
+    pub down: [f32; 3],
 }
 
 /// One picture of several that take turns in the same place.
@@ -310,8 +337,10 @@ pub struct PatchSpec {
 #[derive(Clone)]
 pub struct Picture {
     pub name: String,
-    /// None if it is made here. Of several frames the first.
+    /// None if it is made here, or from another model. Of several frames the first.
     pub file: Option<PathBuf>,
+    /// If it is the texture of another model: what is known of the art that is made of.
+    pub cutout: Option<Arc<Cutout>>,
     /// Of several frames all together, each pixel from the first that has it: how the picture lies on the model is the same for all.
     pub image: Image,
     /// Empty if it stands still. Then it is there all the time; otherwise only as long as it has frames.
@@ -325,6 +354,8 @@ pub struct Picture {
     pub weight: f32,
     /// How much of its colour is left where it is thinner than a pixel. See [`PictureSpec::keep`].
     pub keep: f32,
+    /// Only of what is [resolved](Model::resolved), where it is known.
+    pub drawn: Option<Drawn>,
     pub anchors: Vec<Anchor>,
     /// The numbers of the sheets that hide something in it.
     pub hides: Vec<usize>,
@@ -346,6 +377,31 @@ pub enum Glance {
 }
 
 impl Picture {
+    /// Whether nobody drew it: it was [made](Make) here.
+    pub fn made(&self) -> bool {
+        self.file.is_none() && self.cutout.is_none()
+    }
+
+    /// Whether one of its pixels was drawn, and not made up here: neither it nor what was cut out with it.
+    pub(crate) fn is_drawn(&self, pixel: [usize; 2]) -> bool {
+        self.file.is_some() || self.art(pixel).is_some_and(|a| a.drawn)
+    }
+
+    /// Of a cutout, what is behind one of its pixels.
+    pub(crate) fn art(&self, pixel: [usize; 2]) -> Option<&Art> {
+        self.cutout.as_ref()?.art(pixel)
+    }
+
+    /// Which pixel of the art one of its pixels is: another name for it, that several of a cutout may share.
+    pub(crate) fn drawn_pixel(&self, pixel: [usize; 2]) -> [usize; 2] {
+        self.art(pixel).map_or(pixel, |a| [a.pixel, usize::MAX])
+    }
+
+    /// How much of the colour of a pixel is left at least: as this picture says it, or the one it was cut out of.
+    pub(crate) fn keeps(&self, pixel: [usize; 2]) -> f32 {
+        self.art(pixel).map_or(self.keep, |a| a.keep.max(self.keep))
+    }
+
     /// Whether one can learn from it how good the shape is: it was drawn of the thing, and is in use.
     pub fn tells(&self) -> bool {
         !self.off && self.file.is_some() && !self.fold
@@ -516,7 +572,14 @@ fn folded(
     picture: impl FnMut(&Path) -> Result<Image>,
 ) -> Result<Picture> {
     let Projection::Fold { of, edge } = &p.projection else { return Err("this is no fold".into()) };
-    if p.frames.is_some() || p.make.is_some() || !p.anchors.is_empty() || !p.hides.is_empty() || p.turn != 0.0 || p.at != [0.0; 3] {
+    if p.frames.is_some()
+        || p.make.is_some()
+        || p.model.is_some()
+        || !p.anchors.is_empty()
+        || !p.hides.is_empty()
+        || p.turn != 0.0
+        || p.at != [0.0; 3]
+    {
         return Err("a fold is as the picture it is folded from: only file, shows, filters and weight can be said of it".into());
     }
     if p.filters.iter().any(|f| matches!(f.kind, crate::filter::Filter::Anchors { .. })) {
@@ -530,7 +593,7 @@ fn folded(
     let lies = |q: &Picture, n: usize| q.shows.as_ref().is_none_or(|s| s.contains(&n)) && q.sees(faces, n);
     let on = |q: &&Picture| {
         let said = p.file.as_ref().map_or(!q.off, |f| q.file.as_ref() == Some(f) || q.frames.iter().any(|x| x.file == *f));
-        said && q.file.is_some() && sources.iter().any(|&n| lies(q, n))
+        said && !q.made() && sources.iter().any(|&n| lies(q, n))
     };
     let from: Vec<&Picture> = pictures.iter().filter(on).collect();
     let q = match from[..] {
@@ -563,6 +626,7 @@ fn folded(
     Ok(Picture {
         name,
         file: q.file.clone(),
+        cutout: q.cutout.clone(),
         image: q.image.clone(),
         frames: q.frames.clone(),
         view,
@@ -572,6 +636,7 @@ fn folded(
         shows: Some(onto),
         weight: p.weight,
         keep: p.keep,
+        drawn: p.drawn,
         anchors: Vec::new(),
         hides: Vec::new(),
         fold: true,
@@ -607,6 +672,7 @@ pub struct Model {
     pub tall: f32,
     pub pick: Pick,
     pub straighten: Option<Straighten>,
+    pub late: Option<Late>,
     /// Parts whose shape is a [built-in one](Shape::built_in): the name of the part, and the kind.
     pub built_in: Vec<(String, &'static str)>,
     pub faces: Vec<Face>,
@@ -655,7 +721,17 @@ impl Model {
         self.pictures.iter().any(|p| !p.off && !p.frames.is_empty())
     }
 
-    pub fn new(spec: Spec, mut picture: impl FnMut(&Path) -> Result<Image>) -> Result<Model> {
+    /// One that stands by itself. If it has pictures from other models, [`Cutouts`](crate::object::Cutouts) makes it.
+    pub fn new(spec: Spec, picture: impl FnMut(&Path) -> Result<Image>) -> Result<Model> {
+        Model::with(spec, picture, |of| Err(format!("it is from {of}, another model, and here is only this one").into()))
+    }
+
+    /// `cutout`: gives the texture of another model, as a picture names it.
+    pub(crate) fn with(
+        spec: Spec,
+        mut picture: impl FnMut(&Path) -> Result<Image>,
+        mut cutout: impl FnMut(&str) -> Result<(Image, Arc<Cutout>)>,
+    ) -> Result<Model> {
         let positive = |v: f32, what: &str| if v > 0.0 && v.is_finite() { Ok(()) } else { Err(format!("{what} must be more than 0")) };
         positive(spec.tall, "tall")?;
         if spec.pictures.iter().any(|p| !(0.0..=1.0).contains(&p.keep)) {
@@ -664,9 +740,10 @@ impl Model {
         if !(spec.pick.fade >= 0.0 && spec.pick.fade.is_finite() && (0.0..=4.0).contains(&spec.pick.grain)) {
             return Err("pick: fade must be at least 0, and grain from 0 to 4".into());
         }
-        spec.straighten.map_or(Ok(()), |s| s.check()).map_err(|e| format!("straighten: {e}"))?;
         if spec.resolved {
             finished(&spec)?;
+        } else if spec.pictures.iter().any(|p| p.drawn.is_some()) {
+            return Err("drawn is only said of finished textures, in a file that is resolved".into());
         }
         let mut faces = faces_of(&spec.parts)?;
         let built_in = spec.parts.iter().filter_map(|p| Some((p.name.clone(), p.shape.built_in()?))).collect();
@@ -674,7 +751,7 @@ impl Model {
         let (mut names, mut folds) = (Vec::new(), Vec::new());
         for (n, p) in spec.pictures.into_iter().enumerate() {
             let stem = p.file.as_deref().and_then(Path::file_stem).map(|f| f.to_string_lossy().into_owned());
-            let name = p.name.clone().or(stem).ok_or("a picture without a file of its own needs a name")?;
+            let name = p.name.clone().or(stem).or(p.model.clone()).ok_or("a picture without a file of its own needs a name")?;
             if names.contains(&name) {
                 return Err(format!("two pictures are called {name}").into());
             }
@@ -686,15 +763,20 @@ impl Model {
                 folds.push((n, name, p));
                 continue;
             }
-            let mut moving = Vec::new();
-            let image = match (&p.file, &p.frames, &p.make) {
-                (Some(f), None, None) => flooded(&p.filters, picture(f)?),
-                (None, Some(f), None) if !f.is_empty() => {
+            let (mut moving, mut cut) = (Vec::new(), None);
+            let image = match (&p.file, &p.frames, &p.make, &p.model) {
+                (Some(f), None, None, None) => flooded(&p.filters, picture(f)?),
+                (None, Some(f), None, None) if !f.is_empty() => {
                     moving = frames(f, &mut |f: &Path| Ok(flooded(&p.filters, picture(f)?))).map_err(|e| format!("picture {name}: {e}"))?;
                     together(&moving)
                 }
-                (None, None, Some(m)) => m.image().map_err(|e| format!("picture {name}: {e}"))?,
-                _ => return Err(format!("picture {name}: either a file, or frames, or make").into()),
+                (None, None, Some(m), None) => m.image().map_err(|e| format!("picture {name}: {e}"))?,
+                (None, None, None, Some(of)) => {
+                    let (image, from) = cutout(of).map_err(|e| format!("picture {name}: {e}"))?;
+                    cut = Some(from);
+                    flooded(&p.filters, image)
+                }
+                _ => return Err(format!("picture {name}: either a file, or frames, or make, or model").into()),
             };
             let view = view_of(&p, &faces, spec.tall, [image.w, image.h]).map_err(|e| format!("picture {name}: {e}"))?;
             let mut filters = Chain::new(&p.filters, |n| named(&faces, n)).map_err(|e| format!("picture {name}: {e}"))?;
@@ -716,6 +798,7 @@ impl Model {
             pictures.push(Picture {
                 name,
                 file: p.file.or(moving.first().map(|f| f.file.clone())),
+                cutout: cut,
                 image,
                 frames: moving,
                 view,
@@ -725,6 +808,7 @@ impl Model {
                 shows,
                 weight: p.weight,
                 keep: p.keep,
+                drawn: p.drawn,
                 anchors,
                 hides,
                 fold: false,
@@ -773,6 +857,12 @@ impl Model {
         }
         wishes.iter().filter_map(|w| w.density).try_for_each(|d| positive(d, "density"))?;
 
+        let late = |l: LateSpec| {
+            crate::step::check(l.during)?;
+            Ok(Late { faces: l.faces.iter().map(|n| named(&faces, n)).collect::<Result<Vec<_>>>()?.concat(), during: l.during })
+        };
+        let late = spec.late.map(late).transpose().map_err(|e: crate::Error| format!("late: {e}"))?;
+
         let mut patches = Vec::new();
         for p in spec.patches {
             let face = faces.iter().position(|f| f.name == p.face).ok_or_else(|| format!("patch: there is no face {}", p.face))?;
@@ -781,18 +871,40 @@ impl Model {
             }
             patches.push(Patch { face, image: picture(&p.file)?, file: p.file, made_for: p.made_for });
         }
-        Ok(Model {
+        let made = Model {
             name: spec.name,
             resolved: spec.resolved,
             tall: spec.tall,
             pick: spec.pick,
             straighten: spec.straighten,
+            late,
             built_in,
             faces,
             wishes,
             pictures,
             patches,
-        })
+        };
+        made.straighten.map_or(Ok(()), |s| made.fits(&s)).map_err(|e| format!("straighten: {e}"))?;
+        Ok(made)
+    }
+
+    /// Whether it can be straightened like that.
+    pub(crate) fn fits(&self, how: &Straighten) -> std::result::Result<(), String> {
+        how.check()?;
+        let level = |f: &&Face| f.is_level() && how.eye_at.is_some_and(|at| how.one_eye() && (f.at(Vec2::ZERO).y - at[1]).abs() < 1e-3);
+        if let Some(f) = self.faces.iter().find(level) {
+            return Err(format!("the eye is just as high as {}, so nothing is seen of it: the second number says how high it is", f.name));
+        }
+        let two = |n: usize| self.wishes[n].same.filter(|_| how.one_eye() && self.faces[n].is_level()).map(|of| [n, of]);
+        match (0..self.faces.len()).find_map(two) {
+            Some(two) => {
+                let [a, b] = two.map(|n| self.faces[n].name.as_str());
+                Err(format!(
+                    "{a} is the same as {b}, but one eye sees each of them from another place: give both the same pictures instead"
+                ))
+            }
+            None => Ok(()),
+        }
     }
 }
 
@@ -808,7 +920,8 @@ fn finished(spec: &Spec) -> Result<()> {
             && p.filters.is_empty()
             && p.hides.is_empty()
             && !p.off
-            && p.make.is_none();
+            && p.make.is_none()
+            && p.model.is_none();
         if !plain || p.shows.is_none() {
             return wrong(&format!("picture {} is not simply the texture of its faces", p.name.as_deref().unwrap_or_default()));
         }

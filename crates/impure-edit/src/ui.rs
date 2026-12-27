@@ -3,7 +3,7 @@
 use crate::knobs;
 use crate::paint::{self, color_of};
 use crate::state::{Colors, Drag, Side, State};
-use crate::{adding, floating, importing, playing, wiring};
+use crate::{adding, floating, importing, playing, walking, wiring};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
 use impure::align::drag;
 use impure::glam::{Vec2, Vec3Swizzles};
@@ -169,6 +169,7 @@ fn top(ui: &mut Ui, s: &mut State) {
         if s.whole {
             ui.checkbox(&mut s.clear, "Hide what is empty")
                 .on_hover_text("Without the checkerboard: one looks through whatever has no picture on it, as in a game");
+            walking::switch(ui, s);
         } else {
             ui.checkbox(&mut s.seams, "Seams");
             ui.checkbox(&mut s.edges, "Edges");
@@ -206,6 +207,10 @@ fn top(ui: &mut Ui, s: &mut State) {
 
 /// What the mouse is on.
 fn bottom(ui: &mut Ui, s: &State) {
+    if s.whole && s.walk.on {
+        ui.weak("W and S go ahead and back, A and D aside, Q and E turn, and so do the arrows. Drag to look around.");
+        return;
+    }
     if s.whole {
         ui.weak("Drag to turn, right button to move, wheel to come nearer. On the left: what is shown from where. Its models are changed each by itself, above.");
         return;

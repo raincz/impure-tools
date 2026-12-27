@@ -2146,6 +2146,35 @@ fn a_square_is_straightened_for_all_places_at_once() {
 }
 
 #[test]
+fn it_is_said_how_large_a_drawn_pixel_is_on_the_finished_texture() {
+    let text = |more: &str| {
+        let t = squashed(more, "file = \"p\"").replace("[[p", "[[model.p").replace("tall = 1.2\n", "");
+        format!("format = 1\ntall = 1.2\n[[model]]\nname = \"m\"\n{t}")
+    };
+    let load = |more: &str| Impure::parse(&text(more), std::path::Path::new("a.toml"), |_| Ok(numbered(208, 135))).unwrap();
+    let said = |more: &str| {
+        let baked = bake(&load(more)).unwrap();
+        let done = baked.load().unwrap();
+        assert_eq!(bake(&done).unwrap().text, baked.text, "and it stays when baked again");
+        done.models[0].picture_of(0).unwrap().drawn
+    };
+    // On a floor from 1.5 to 2.5 away a pixel is 1/255 of that wide, and deeper by the square of it: 600 texels across, 500 down.
+    let d = said("density = 600").unwrap();
+    let near = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(a, b)| (a / b - 1.0).abs() < 0.03);
+    let deep = |z: f32| 500.0 * z * z / (0.39 / 1.2 * 255.0);
+    assert!(near(d.across, [1.5, 2.0, 2.5].map(|z| 600.0 * z / 255.0)), "{d:?}");
+    assert!(near(d.down, [deep(1.5), deep(2.0) * 1.02, deep(2.5)]), "{d:?}");
+    // What is straightened has a texel for each, or as many as it was asked for.
+    let one = said("straighten = {}").unwrap();
+    assert!(one.across == one.down && one.across[0] >= 1.0 && one.across[1] < 1.3, "{one:?}");
+    let two = said("straighten = { size = 2 }").unwrap();
+    assert!((1.7..2.4).contains(&two.across[1]), "{two:?}");
+    assert_eq!(said("straighten = { angle = 90, eye = [0.39, 1.5], focal = 255 }"), None);
+    let wrong = text("").replace("file = \"p\"", "file = \"p\"\ndrawn = { across = [1, 1, 1], down = [1, 1, 1] }");
+    assert!(Impure::parse(&wrong, std::path::Path::new("a.toml"), |_| Ok(numbered(208, 135))).is_err());
+}
+
+#[test]
 fn a_joint_gets_thinner_with_the_distance_and_is_never_gone() {
     // White stone with a black line across, as deep as one line of the screen from 1.5 away.
     let texture = |eye: f32, keep: &str| {
