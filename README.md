@@ -52,12 +52,45 @@ What cannot be done yet: faces with holes, surfaces that are bent in two ways, a
 
     cargo test
 
+## Examples
+
+### Isometric texture reprojection
+
+Classic isometric art shows the ground 2:1, twice as wide as high. Laid onto a flat floor as it is, each square pixel becomes twice as deep as it is wide. That does not show from where it was drawn, but it does as soon as the view turns: after 45 degrees each pixel is a slanted 2:1 bar, and after 90 degrees a thin strip, four times as wide as high. While technically the most correct, it looks distinctly uncanny and "stretched".
+
+The library can make a second tile for the view turned by 90 degrees. It resamples the pixels, each of them used exactly once, into a tile of the same size that still fits the original grid exactly. It shows the same thing, but looks as natural as the original:
+
+| As drawn | Turned by 90 degrees, stretched | Turned by 90 degrees, resampled |
+|---|---|---|
+| ![The tile as it was drawn](docs/media/floor-0deg.png) | ![The same tile turned, each pixel a thin strip](docs/media/floor-90deg-naive.png) | ![The tile the library makes for that view, its pixels square](docs/media/floor-90deg.png) |
+
+In a smooth rotation one tile takes over from the other halfway, at 45 degrees, so pixels never get more stretched than 2:1. The moment they change would be visible as a blip, which blending the two around it (`fade`) hides.
+
+| The original tile alone, stretched | Both tiles, blended where they change |
+|---|---|
+| ![A floor turning, its pixels stretched to strips and back](docs/media/floor-naive.webp) | ![The same floor turning, its pixels keeping their shape](docs/media/floor-impure.webp) |
+
+How to do it is in [docs/format.md](docs/format.md#tiles-with-teeth).
+
+### 3D projection mapping
+
+Classic games are full of flat, pre-drawn art of low resolution, in all kinds of faked perspective. An object is usually there as several such pictures, one for each direction it can be seen from. The library and its editor put the solid object back together from these: each picture is projected onto a mesh the way it was once drawn, and every place on the surface takes its pixels from the picture that shows it most densely. That keeps as much as possible of what was drawn.
+
+On the left is one of the original pictures with the outline of the mesh laid over it, on the right the finished object from a side nobody ever drew:
+
+A chest from four pictures, one for each side:
+
+![A treasure chest: its picture from the front, and the solid chest from an angle](docs/media/chest.png)
+
+A table from a single one, which also does for the two sides it does not show, as these look the same:
+
+![A wooden table: its isometric picture, and the solid table from lower down](docs/media/ttable.png)
+
 ## Game art
 
-None in this repository, ever: it belongs to those who made it.
+None in this repository, ever, aside from the short fair use demos in `docs/media/`: it belongs to those who made it.
 
-- Whatever is from a game stays on your own computer, in `private/`, which git ignores: pictures, and also models and notes made from them. Files, documentation and commit messages here do not refer to it.
-- Samples are made by our own code: [tests/samples.rs](crates/impure/tests/samples.rs) paints them, and fails if any other file that is no text is about to get in.
+Samples are made by our own code: [tests/samples.rs](crates/impure/tests/samples.rs) paints them, and fails if any other file that is no text is about to get in, except for the demos in `docs/media/`.
 
 ## Licence
 

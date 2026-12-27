@@ -169,10 +169,12 @@ fn nothing_else_that_is_no_text_gets_into_the_repository() {
     let ours: BTreeSet<PathBuf> = SAMPLES.iter().flat_map(|s| drawn(s).1).map(|(f, _)| Path::new("samples").join(f)).collect();
     let files = String::from_utf8(list.stdout).unwrap();
     let foreign: Vec<&str> = (files.split('\0').filter(|f| !f.is_empty() && !ours.contains(Path::new(f))))
+        // Demos for the README, fair use: what goes in there is chosen by hand.
+        .filter(|f| !f.starts_with("docs/media/"))
         // A file may be gone but not yet for git.
         .filter(|f| std::fs::read(root().join(f)).is_ok_and(|d| d.contains(&0)))
         .collect();
-    assert!(foreign.is_empty(), "art from games belongs into private/, samples are made by this file: {foreign:?}");
+    assert!(foreign.is_empty(), "art from games does not belong here, and samples are made by this file: {foreign:?}");
 }
 
 #[test]

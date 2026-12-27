@@ -1,6 +1,7 @@
 /target/
 # Whatever is from a game, or was made from it, stays on this computer: pictures, models of them, notes about them.
 /private/
-# The only pictures here are those our own code makes.
+# The only pictures here are those our own code makes, and the demos in the README.
 *.png
 !/samples/*.png
+!/docs/media/*.png
