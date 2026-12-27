@@ -86,6 +86,14 @@ A table from a single one, which also does for the two sides it does not show, a
 
 ![A wooden table: its isometric picture, and the solid table from lower down](docs/media/ttable.png)
 
+### Depth profile mapped corridors
+
+Any naive 3D conversion of drawn textures runs into the classic problem of depth. Take the front view of the walls, use it as their texture, and the result looks like a painted box viewed from the inside. Trees and forests are the classic instance: they look natural only from the direction they were drawn from, and like a smeared hedge from any other, above all to an observer who moves.
+
+Depth profile mapping is 3D projection mapping with faces that overlap in layers. Each layer captures a cutout of the art, including the profile views, so that what was drawn for every direction is used. The impure describes declaratively how they fit together: the faces, their textures, and what is shown from which angle. With layers that stand where the trees do, the same pictures become a forest with depth, from every side and at every step in between:
+
+![The same forest path three times: as the original draws it, square by square, as pictures on flat walls, and in layers](docs/media/forest-walk.webp)
+
 ## Game art
 
 None in this repository, ever, aside from the short fair use demos in `docs/media/`: it belongs to those who made it.
