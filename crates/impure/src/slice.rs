@@ -93,6 +93,15 @@ pub struct Cut {
     pub mask: Mask,
     /// Such a part of the line runs as far out as it may, from 0 to 1: there was no gap before that, and it is as straight as the sheet.
     pub at_limit: f32,
+    /// What is to its right goes.
+    line: Vec<[f32; 2]>,
+}
+
+impl Cut {
+    /// The same for another picture that lies in the same place, but may be of another size.
+    pub fn mask_of(&self, w: usize, h: usize) -> Mask {
+        Mask::from_fn(w, h, |x, y| !beyond(&self.line, vec2(x as f32 + 0.5, y as f32 + 0.5)))
+    }
 }
 
 /// Cuts sheets where they stand: each keeps what it has between the edge it is held at, such as the upper one of what hangs from a ceiling, and
@@ -155,10 +164,11 @@ pub fn cut_from(m: &Model, picture: usize, sheets: &[usize], edge: Edge, within:
             line.reverse();
         }
         let line: Vec<[f32; 2]> = line.into_iter().map(|p| p.to_array()).collect();
-        let mask = Mask::from_fn(p.image.w, p.image.h, |x, y| !beyond(&line, vec2(x as f32 + 0.5, y as f32 + 0.5)));
         let at_limit = path.iter().filter(|&&k| k + 1 >= deep).count() as f32 / path.len() as f32;
-        out.push(Cut { face: n, mask, at_limit });
-        before = Some(line);
+        let mut cut = Cut { face: n, mask: Mask::new(0, 0), at_limit, line };
+        cut.mask = cut.mask_of(p.image.w, p.image.h);
+        before = Some(cut.line.clone());
+        out.push(cut);
     }
     out
 }

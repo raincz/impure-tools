@@ -333,3 +333,30 @@ fn squares_lie_over_all_overhangs_and_these_over_the_road() {
         }
     }
 }
+
+#[test]
+fn a_model_of_one_square_is_laid_all_over_the_view() {
+    use impure::look::{Stand, from_eye};
+    // A red square with a blue one over its left half, which is on top wherever it lies.
+    let art = |f: &Path| Ok(Image::new(4, 4, if f == Path::new("r") { [200, 0, 0, 255] } else { [0, 0, 200, 255] }));
+    let one = |name: &str, right: f32| {
+        format!(
+            "[[model]]\nname = \"{name}\"\n[[model.part]]\nshape = {{ kind = \"mesh\", points = [[-0.5, 0, 0.5], [{right:?}, 0, 0.5], [{right:?}, 0, -0.5], \
+             [-0.5, 0, -0.5]], faces = [{{ name = \"f\", polygons = [[0, 1, 2, 3]] }}] }}\n[[model.picture]]\nfile = \"{name}\"\nprojection = {{ kind = \"face\" }}\n"
+        )
+    };
+    let o = Impure::parse(&format!("format = 1\n{}{}", one("r", 0.5), one("b", 0.0)), Path::new("a.toml"), art).unwrap();
+    let r: Vec<_> = o.models.iter().map(|m| remap(m, None)).collect();
+    let eye = vec3(0.0, 1.0, 1.5);
+    let stand = Stand { size: [400, 300], angle: 90.0, eye: Some(eye), repeat: Some([3, 1]), ..Stand::default() };
+    let (image, _, look) = from_eye(&o, &r, stand);
+    assert_eq!(look.eye, eye);
+    let at = |x: f32, z: f32| {
+        let to = vec3(x, 0.0, z) - eye;
+        image.px[(150.0 - to.y / -to.z * 150.0) as usize * 400 + (200.0 + to.x / -to.z * 150.0) as usize]
+    };
+    for (ahead, side) in (0..=3).flat_map(|a| (-1..=1).map(move |s| (a as f32, s as f32))) {
+        assert_eq!([at(side - 0.25, -ahead), at(side + 0.25, -ahead)], [[0, 0, 200, 255], [200, 0, 0, 255]], "{ahead} {side}");
+    }
+    assert_eq!(at(1.75, -2.0), at(0.0, -4.0), "nothing beyond");
+}

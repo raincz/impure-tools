@@ -91,6 +91,7 @@ A wall of rock beside the path, such as in a cave: not the rock seen from its fr
 - The nearest slice has only what is before the first cut, each further one also all before it. So behind each is more of the same, not a hole.
 - How deep a slice stands says the place of its foot on the floor, by the law of perspective.
 - How far it stands out says how far the picture draws its seam beyond the line of the wall. Little is enough: a twentieth of a square.
+- The cuts need not be exact: standing still any of them looks like the picture, and in motion nobody sees it.
 - Each is seen only from its own side of the wall. The flat picture takes over while one turns. The piece from aside has few pixels along the wall, often 30 for a square, so change to the front rather late, at 60 degrees and not at 45, or near walls are coarse bands.
 
 ## Rubble on a ceiling

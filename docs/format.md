@@ -367,7 +367,7 @@ What stays of a picture, pixel by pixel. It is a part of the model like any othe
 - **Its places are those of the picture where the mask stands among the filters**, as with `trim`. What it takes away is not known, so another picture may still fill it.
 - **For what**: sheets of any form, such as stones, stalagmites, leaves; a layer over all of the view with holes in it, to walk through; a stain in the art. For a straight edge or a rectangle `trim`, `crop` and `cut` are shorter.
 
-**In the editor**: *Add*, *Mask* at the filters of a picture. If a sheet is chosen, it is for that one. *Erase* and *Put back* go over the picture with a brush, *X* changes between both, *[* and *]* make it smaller and larger. What is gone is shown dark red, and the model beside it changes at once; *all models* shows the whole object there. *Depth* moves the sheet to where one of its edges is drawn at the mouse. The same mask on another picture, such as one with `weight = 0` that fills a margin, has to be written there as well.
+**In the editor**: *Add*, *Mask* at the filters of a picture. If a sheet is chosen, it is for that one. *Erase* and *Put back* go over the picture with a brush, *X* changes between both, *[* and *]* make it smaller and larger. What is gone is shown dark red, and the model beside it changes at once; *all models* shows the whole object there. *Depth* moves the sheet to where one of its edges is drawn at the mouse. It changes this mask only: a picture with `weight = 0` that fills a margin has one of its own, which has to be changed as well.
 
 ## Several frames
 
@@ -629,7 +629,7 @@ Rock, rubble, grass or a wood has no surface to put a picture on. Taken apart in
 
     impure cut MODEL PICTURE PART --from top --within 0.07 --write
 
-`--from` is the edge the sheets are held at, as one sees them from outside: `top` for what hangs, `bottom` for what stands on the ground, `left` or `right` for what stands out of a wall. Each sheet keeps what is between that edge and the darkest line beside it, no further away than `--within`, in units of space. It goes by where the sheets stand, so put them there first. The outcome is a [mask](#a-mask) for each, to be corrected with the brush of the editor. A mask that is there already is never written over. It says how much of a line is as far out as it may be: there it found no gap, and is straight.
+`--from` is the edge the sheets are held at, as one sees them from outside: `top` for what hangs, `bottom` for what stands on the ground, `left` or `right` for what stands out of a wall. Each sheet keeps what is between that edge and the darkest line beside it, no further away than `--within`, in units of space. It goes by where the sheets stand, so put them there first. The outcome is a [mask](#a-mask) for each, to be corrected with the brush of the editor. If each sheet has a picture of its own, `'s*'` in place of PICTURE takes all whose names begin like that. Pictures that lie in the same place, such as those with `weight = 0` that fill a margin, get the same mask. A mask that is there already is never written over. It says how much of a line is as far out as it may be: there it found no gap, and is straight.
 
 `impure depth MODEL PICTURE SHEET top X Y --write` moves a sheet to where that edge of it is drawn at this pixel of the file: where a stone meets the ceiling, or the floor. In the editor it is *Depth*.
 

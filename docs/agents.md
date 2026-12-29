@@ -16,6 +16,7 @@ For a program, or an agent that can look at pictures, that is to find how pictur
     impure look MODEL OUT.png --straighten size=2,mix   # as if the model said so, to compare
     impure unfold MODEL FACE OUT.png                    # do lines go on across the edges?
     impure cut MODEL PICTURE PART --from top --within 0.07 --write   # sheets cut along what is dark, as masks
+    impure look FILE OUT.png eye 0 0.39 1 --repeat 5x4  # a model of one square, laid all over, from the eye of the game
     impure depth MODEL PICTURE SHEET top X Y --write    # a sheet to where its edge is drawn at that pixel
     impure sides MODEL PICTURE 2                        # from behind as well, for what looks the same there; 4: from all sides
     impure look MODEL OUT.png tiles FACE 3x3 rows       # do the edges of a tile meet, with every other row mirrored?
@@ -125,6 +126,8 @@ Do this before anything is tuned, and again whenever something looks wrong:
     impure look FILE OUT.png eye --angle 47 --size 1280x960
 
 It prints where the eye is in the file, and draws what is seen from there, as *Walk* in the editor does. **Draw the same in the game**, from the same spot with the same angle and size, without darkness, and compare the two pixel by pixel. Where they are the same but for edges, whatever is still ugly is in the file. **Where they differ, the fault is in the game, and no change to the file mends it.** Mostly it is the eye: a little too high or too far back, and all squares still lie in the right place, but the pixels beside one lean. It is easily taken for a question of blocks, filters or mirroring. `--step turn-left=0.4` compares a moment of a movement, and `--mirrored` a spot that is turned over.
+
+**A model of a single square**, which the game lays wherever it belongs, such as sheets of grass or rubble: `impure look FILE OUT.png eye 0 0.39 1 --repeat 5x4` lays it on all squares of the view, five ahead and four to each side, seen from where the eye of the game is in the space of that square. All squares are alike then: what the game turns over, moves forward or cuts at a wall is not in it.
 
 The angle is from the upper edge of the picture to the lower one, and the horizon is in the middle. A game that shows it elsewhere draws a higher picture and cuts it.
 

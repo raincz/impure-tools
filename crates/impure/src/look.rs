@@ -401,12 +401,16 @@ pub struct Stand<'a> {
     /// How much one sees from the upper edge of the picture to the lower one, in degrees.
     pub angle: f32,
     pub size: [usize; 2],
+    /// Where the eye is, instead of where the file says or one would stand.
+    pub eye: Option<Vec3>,
+    /// For a model of a single square of size 1, which a game lays all over: so many of them ahead, beside the one it is, and to each side.
+    pub repeat: Option<[usize; 2]>,
 }
 
 impl Default for Stand<'_> {
     /// As *Walk* in the editor shows it.
     fn default() -> Self {
-        Stand { step: None, over: false, angle: 2.0 * (0.5f32 / 1.4).atan().to_degrees(), size: [1000, 750] }
+        Stand { step: None, over: false, angle: 2.0 * (0.5f32 / 1.4).atan().to_degrees(), size: [1000, 750], eye: None, repeat: None }
     }
 }
 
@@ -416,15 +420,26 @@ impl Default for Stand<'_> {
 pub fn from_eye(o: &Impure, r: &[Remap], stand: Stand) -> (Image, Eye, stand::Look) {
     /// So many steps each way.
     const FAR: usize = 16;
-    let Stand { step, over, angle, size: [w, h] } = stand;
+    let Stand { step, over, angle, size: [w, h], .. } = stand;
     // Before it begins one stands.
     let step = step.filter(|s| s.part > 0.0);
-    let eye = Eye::of(&o.shows, &o.scene(), |n| o.models[n].straighten);
-    let scene = if over { o.scene_mirrored() } else { o.scene() };
+    let mut eye = Eye::of(&o.shows, &o.scene(), |n| o.models[n].straighten);
+    if let Some(at) = stand.eye {
+        eye = Eye { at, yaw: 0.0, said: true };
+    }
     let shows: Vec<Show> = o.shows.iter().map(|s| if over { s.mirrored() } else { s.clone() }).collect();
     let way = step.and_then(|s| ways(&shows, s.word).first().map(|w| w.1)).unwrap_or(Way::HERE);
     let look = eye.during(over, way, step.map_or(0.0, |s| s.part), Vec3::ZERO);
-    let scene = scene.endless(FAR);
+    let scene = match stand.repeat {
+        // One entry after the other, each for all squares: so what is on top of its own square is so on all of them.
+        Some([ahead, side]) => {
+            let side = side as i32;
+            let places: Vec<Vec3> = (0..=ahead).flat_map(|a| (-side..=side).map(move |s| vec3(s as f32, 0.0, -(a as f32)))).collect();
+            let laid = shows.iter().flat_map(|s| places.iter().map(|&p| Show { at: s.at + p, ..s.clone() }));
+            o.scene_with(&laid.collect::<Vec<_>>())
+        }
+        None => o.scene_with(&shows).endless(FAR),
+    };
     let pictures = scene.pictures(angles(look.eye), step);
     let focal = h as f32 / 2.0 / (angle.to_radians() / 2.0).tan();
     let ground = Ground { faces: &scene.faces, pictures: &pictures, look, focal, size: [w, h], far: f32::MAX };

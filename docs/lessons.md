@@ -39,6 +39,9 @@ Each was learned by getting it wrong.
 - Change from one picture to the other at once, for the whole thing, where both have their main feature in the same place. Two at a time look double.
 - Mirror every other one: borders then join by themselves.
 
+- **Layers show what is seen from where they are seen.** Those of a wall beside a path come from the picture of the wall seen along it, and stand across it. Cut out of its front picture, and parallel to it, they are nothing but edges where one would see them.
+- **Cut-outs need not be exact.** Standing still they look like the picture they were cut from, and in motion that hides the rest. What one does see is a long straight edge.
+
 ## Working
 
 - Put the result beside the original, from the same spot, always. Then also close up, at a slant, in the middle of a step and of a turn: a fix for one broke another more than once.

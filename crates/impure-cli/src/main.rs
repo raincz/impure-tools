@@ -8,11 +8,12 @@ use impure::fit::{Group, ODD, deep, fit, groups, kinds, unparallel};
 use impure::glam::{Vec2, Vec3};
 use impure::image::Image;
 use impure::look::{self, Look, Mirrored, Stand, shown, taken};
-use impure::model::Model;
+use impure::mask::Mask;
+use impure::model::{Model, Picture};
 use impure::object::{Cutouts, FORMAT, Impure, Movement, VERSION, models, read, sources, steps, ways};
 use impure::projection::Edge;
 use impure::remap::{Remap, Sight, Source, drawn, lost, patch, remap, with_neighbours};
-use impure::slice::{back_to, cut_from, propose};
+use impure::slice::{Cut, back_to, cut_from, propose};
 use std::path::{Path, PathBuf};
 
 const USAGE: &str = "\
@@ -31,10 +32,12 @@ export, look from and judge take the whole file as well.
   unfold MODEL FACE OUT.png           a face with its neighbours folded flat around it: do lines go on across the edge?
   look MODEL OUT.png [WHAT] [--plain] a picture to work by, enlarged and with a grid whose numbers are those of the file. WHAT:
       from YAW PITCH                    the model from there, in degrees: 0 0 is the front, 90 0 its right, 0 90 from above (30 20)
-      eye                               the whole file from the eye its textures are made for, as Walk in the editor shows it: to be laid
+      eye [X Y Z]                       the whole file from the eye its textures are made for, as Walk in the editor shows it: to be laid
                                         beside a picture of the game, from the same place. It goes on beyond its edge, and is evenly bright.
                                         --angle DEGREES: from the upper edge of the picture to the lower one; --size WxH;
                                         --step: at that moment of the movement; --mirrored: on a spot that is turned over
+                                        X Y Z: from there, in the space of the file, such as where the eye of the game is
+                                        --repeat AxS: a model of one square of size 1, laid so many squares ahead and to each side
       picture NAME [L T R B]            a picture's file, in pixels as `at` of an anchor has them, or only that part of it: where the faces
                                         are taken from (cyan), its anchors (rings), and where the model has these places by itself (crosses)
       face NAME [PICTURE]               the texture of a face from 0 to 1, as `on` of an anchor has it, with the anchors of that picture
@@ -65,7 +68,7 @@ export, look from and judge take the whole file as well.
                                       sheets cut where they stand, in any direction: EDGE is the one they are held at, top for what hangs, bottom
                                       for what stands on the ground, left or right for what stands out of a wall, as one sees them from outside. Each
                                       keeps what is between that and the darkest line beside it, not more than FAR away in units of space. PART may
-                                      also be a single sheet; --write: into the model, as masks, to be corrected with the brush of the editor
+                                      also be a single sheet, and PICTURE end in *, such as 's*', for all that begin like that; --write: into the model, as masks, to be corrected with the brush of the editor
   depth MODEL PICTURE SHEET EDGE X Y [--write]
                                       how far back a sheet has to go for that edge to be drawn at this pixel of the file; --write: it goes there
   patch MODEL FACE EDITED.png OUT.png what was changed by hand in an exported texture, as a patch
@@ -137,6 +140,11 @@ fn run() -> Result<()> {
                 let two = args.next().and_then(|s| s.split_once('x').and_then(|(w, h)| Some([w.parse().ok()?, h.parse().ok()?])));
                 let two = two.filter(|s: &[usize; 2]| s.iter().all(|v| (1..=8192).contains(v)));
                 (stand.size, stands) = (two.ok_or("--size needs how many pixels wide and high, such as 1280x960")?, true);
+            }
+            "--repeat" => {
+                let two = args.next().and_then(|p| p.split_once('x').and_then(|(a, b)| Some([a.parse().ok()?, b.parse().ok()?])));
+                let two = two.filter(|t: &[usize; 2]| t.iter().all(|v| *v <= 32));
+                (stand.repeat, stands) = (Some(two.ok_or("--repeat needs how many squares ahead and to each side, such as 5x4")?), true);
             }
             "--frame" => {
                 let n: Option<usize> = args.next().and_then(|n| n.parse().ok());
@@ -210,7 +218,15 @@ fn run() -> Result<()> {
         }
         ["look", file, out, ref what @ ..] => {
             let o = open(file)?;
-            if *what == ["eye"] {
+            if let ["eye", ref at @ ..] = *what {
+                stand.eye = match *at {
+                    [] => None,
+                    [x, y, z] => Some(Vec3::new(x.parse()?, y.parse()?, z.parse()?)),
+                    _ => return Err("eye by itself, or with its place X Y Z".into()),
+                };
+                if stand.repeat.is_some() && step.is_some() {
+                    return Err("--repeat lays it for one spot only, so there is no --step".into());
+                }
                 let named = o.name.is_some();
                 if named && step.is_some() {
                     return Err("--step is for a whole file".into());
@@ -222,7 +238,7 @@ fn run() -> Result<()> {
                 return Ok(());
             }
             if stands || mirrored {
-                return Err("--angle, --size and --mirrored are for look ... eye".into());
+                return Err("--angle, --size, --repeat and --mirrored are for look ... eye".into());
             }
             let from = match *what {
                 [] => Some([30.0, 20.0]),
@@ -402,44 +418,71 @@ fn run() -> Result<()> {
                 return Err("cut needs both: --from top, bottom, left or right, and --within how far".into());
             };
             let m = load(file)?;
-            let k = m.pictures.iter().position(|p| p.name == picture).ok_or_else(|| format!("there is no picture {picture}"))?;
             let own = |n: &str| n == part || n.rsplit_once('.').is_some_and(|n| n.0 == part);
             let sheets: Vec<usize> = (0..m.faces.len()).filter(|&f| m.faces[f].sheet && own(&m.faces[f].name)).collect();
             if sheets.is_empty() {
                 return Err(format!("{part} has no sheets").into());
             }
-            let made = cut_from(&m, k, &sheets, from, within);
+            let is = |n: &str| picture.strip_suffix('*').map_or(n == picture, |begin| n.starts_with(begin));
+            let mut pictures: Vec<usize> = (0..m.pictures.len()).filter(|&k| is(&m.pictures[k].name) && !m.pictures[k].off).collect();
+            if pictures.is_empty() {
+                return Err(format!("there is no picture {picture}").into());
+            }
+            // A sheet is cut by what shows it first. Whatever only fills in beside that gets the same mask, or it would fill what was cut.
+            pictures.sort_by(|&a, &b| m.pictures[b].weight.total_cmp(&m.pictures[a].weight));
+            let mut made: Vec<(usize, Cut)> = Vec::new();
+            for &k in &pictures {
+                let left: Vec<usize> = sheets.iter().copied().filter(|&f| made.iter().all(|(_, c)| c.face != f)).collect();
+                made.extend(cut_from(&m, k, &left, from, within).into_iter().map(|c| (k, c)));
+            }
             if made.is_empty() {
                 return Err(format!("{picture} shows nothing of {part} there").into());
             }
-            for c in &made {
+            made.sort_by_key(|(_, c)| c.face);
+            let mut all: Vec<(usize, usize, Mask)> = Vec::new();
+            for (k, c) in &made {
+                let (name, by) = (&m.faces[c.face].name, &m.pictures[*k].name);
                 let straight = if c.at_limit > 0.25 {
                     ": straight there, as no gap was found before. Let it reach further, or use the brush"
                 } else {
                     ""
                 };
-                println!("{}: {:.0} % of its line is as far out as it may be{straight}", m.faces[c.face].name, c.at_limit * 100.0);
+                println!("{name}: {:.0} % of its line is as far out as it may be, by {by}{straight}", c.at_limit * 100.0);
+                all.push((*k, c.face, c.mask.clone()));
+                for &other in pictures.iter().filter(|&o| o != k && m.pictures[*o].shows.as_ref().is_none_or(|s| s.contains(&c.face))) {
+                    let (p, q) = (&m.pictures[*k], &m.pictures[other]);
+                    let at =
+                        |p: &Picture| m.faces[c.face].outline().iter().map(|&on| p.place(&m.faces, c.face, on)).collect::<Option<Vec<_>>>();
+                    let alike = at(p).zip(at(q)).is_some_and(|(a, b)| a.iter().zip(&b).all(|(a, b)| a.distance(*b) < 0.01));
+                    if alike {
+                        println!("  and the same for {}", q.name);
+                        all.push((other, c.face, c.mask_of(q.image.w, q.image.h)));
+                    } else {
+                        println!("  but not for {}, which has it in another place: see to that by hand", q.name);
+                    }
+                }
             }
             if !write {
                 println!("\nNothing is written. With --write each becomes a mask in {file}");
                 return Ok(());
             }
             let (o, mut d) = open(file)?.document()?;
-            for c in &made {
+            for (k, face, mask) in &all {
+                let (name, p) = (&m.faces[*face].name, &m.pictures[*k]);
                 // Somebody may have corrected it.
-                if m.pictures[k].is_masked(c.face) {
+                if p.is_masked(*face) {
                     return Err(format!(
-                        "{} has a mask in {picture} already: take that out first, if it is to be made anew",
-                        m.faces[c.face].name
+                        "{name} has a mask in {} already: take that out first, if it is to be made anew. Nothing is written",
+                        p.name
                     )
                     .into());
                 }
-                d.add_filter(k, &format!("{{ kind = \"mask\", faces = [{:?}], rows = {} }}", m.faces[c.face].name, c.mask.text()))?;
+                d.add_filter(*k, &format!("{{ kind = \"mask\", faces = [{name:?}], rows = {} }}", mask.text()))?;
             }
             // Only what can be loaded again is written.
             Impure::parse(&d.text(), &o, |f| Image::load(&art.or(o.parent()).unwrap_or(Path::new("")).join(f)))?;
             std::fs::write(&o, d.text())?;
-            println!("\n{} masks written into {file}. Look at it from aside, and correct them in the editor", made.len());
+            println!("\n{} masks written into {file}. Look at it from aside, and correct them in the editor", all.len());
         }
         ["depth", file, picture, sheet, held, x, y] => {
             let m = load(file)?;
@@ -522,12 +565,18 @@ fn eye(o: &Impure, frame: usize, stand: Stand) -> Result<Image> {
     let r: Vec<Remap> = o.models.iter().enumerate().map(|(n, m)| if shown(n) { remap(m, None).frame(m, frame) } else { none() }).collect();
     let (image, eye, look) = look::from_eye(o, &r, stand);
     let place = |v: Vec3| format!("[{}, {}, {}]", round(v.x), round(v.y), round(v.z));
-    if eye.said {
+    if stand.eye.is_some() {
+        println!("From {}, looking level, {:.1} degrees from top to bottom", place(eye.at), stand.angle);
+    } else if eye.said {
         println!("The eye is at {} in the file, looking level, and sees {:.1} degrees from top to bottom", place(eye.at), stand.angle);
         println!("The game's has to be at the same place above the floor and behind the near edge, or pixels lean and are not even");
     } else {
         println!("The file does not say where its eye is, so this is from about where one would stand: {}", place(eye.at));
-        println!("An exported file never says it: look at the one it was made from");
+        if o.models.iter().any(|m| m.resolved) {
+            println!("It is an exported file, which never says it: look at the one it was made from");
+        } else {
+            println!("Say where it is in the game: look FILE OUT.png eye X Y Z");
+        }
     }
     if stand.step.is_some() || stand.over {
         println!("At this moment it is at {}, turned {:.1} degrees to the left", place(look.eye), round(look.yaw));
