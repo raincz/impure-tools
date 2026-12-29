@@ -4,7 +4,7 @@ members = ["crates/*"]
 exclude = ["private"]
 
 [workspace.package]
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 # Older ones may do as well, but this is the one it is tried with.

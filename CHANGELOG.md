@@ -2,10 +2,13 @@
 
 The version is that of all three crates together. Before 1.0 the second number goes up when something has to be changed in what uses the library, the third one otherwise. The [format of the files](docs/format.md) has a number of its own, which changes far more rarely; `impure --version` tells both.
 
-## Not released yet
+## 0.2.0, format 1, revision 4
+
+Files of 0.1 are read as they were, and nothing is gone from the library. **What has to be changed**: who makes a `Show`, `Straighten`, `Pick`, `Picture` or `Model` field by field has new ones to give, or takes them from `Show::always` and `Straighten::default()`; and there is one more kind of `Filter`. All is to be baked anew, as the revision says.
+
+**For games in which one walks** this is the one: floors and ceilings with even pixels, also during a step or a turn, and sheets of rock or grass cut out in any shape. To begin with: [Flat floors in perspective](docs/agents.md#flat-floors-in-perspective) and [Cut-outs in sheets](docs/agents.md#cut-outs-in-sheets).
 
 - **What fades is blended**, in the editor and in `look`: the models that take turns are mixed by how much of each is there, 100 % together, and nothing behind them shines through. Until now each texel was of one or the other. For who draws with the library: `Scene::blend` and `object::mixed`.
-
 - **`straighten` into a projection**: `angle`, `eye`, `aside` and `focal`, for pixels that are square on the screen and not on the face. For flat floors in games that move by squares. See [format.md](docs/format.md#into-a-projection), and [agents.md](docs/agents.md#flat-floors-in-perspective) for how to make a floor with it.
 - **A picture from another model** of the same file: `model = "tile"` in place of `file`. A tile is cut out once and laid many times, also mirrored; nobody sees it by itself, and how large the pixels of the art are on it stays known. See [format.md](docs/format.md#pictures-from-another-model). For who draws or changes models one by one: `object::Cutouts`, `Picture::cutout` and `Picture::made`.
 - **One eye for a whole model**: an `eye` of three numbers is a place in the model. All its floors and ceilings are straightened as seen from there, and a pixel that lies across the edge of two squares has one colour on both. See [format.md](docs/format.md#one-eye-for-a-whole-model). In the library it is `Straighten::eye_at`. `judge` calls no face thin any more that is straightened into a projection.
