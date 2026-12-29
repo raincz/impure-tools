@@ -448,6 +448,7 @@ One object that is something else from each side. What it consists of are models
 | For | How |
 |---|---|
 | a floor drawn flat, with few lines in depth ([sample](../samples/floor.toml)) | one tile, shown four times, each a quarter further: what is squashed always goes away from who looks |
+| ground that grows over the edge of the next square, such as grass over a road | two layers, all overhangs first and then all squares: [agents.md](agents.md#a-patch-that-grows-over-its-edges) |
 | grass, a wood ([sample](../samples/grass.toml)) | `sheets`, as one sees nothing of them from their side, again for each quarter, with a `fade` |
 | the same, if the game has a picture of its own for the other direction | a second model for those two quarters |
 | a figure drawn from eight sides | an upright plane for each, 45 degrees each, turned to its side. Where only five were drawn, the others are `mirror`ed |

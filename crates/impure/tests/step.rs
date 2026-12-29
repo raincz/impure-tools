@@ -257,3 +257,79 @@ fn from_its_eye_each_spot_looks_like_the_one_before() {
         assert!(differ(&seen(during(word, 0.0), false).0, &still) == 0);
     }
 }
+
+/// The recipe in agents.md for a patch that grows over its edges: every square has its overhang, and squares lie over all overhangs.
+#[test]
+fn squares_lie_over_all_overhangs_and_these_over_the_road() {
+    use impure::look::{Stand, from_eye};
+    const ROAD: [u8; 4] = [90, 90, 90, 255];
+    // Green on the square, red where it hangs over by 0.2, and nothing beyond.
+    let art = |_: &Path| {
+        Ok(Image::from_fn(160, 160, |x, y| match (x as i32 - 80).max(79 - x as i32).max(y as i32 - 80).max(79 - y as i32) {
+            0..50 => [0, 200, 0, 255],
+            50..70 => [200, 0, 0, 255],
+            _ => [0; 4],
+        }))
+    };
+    let flat = "projection = { kind = \"flat\", pixels = 100, origin = [80, 80], from = \"above\" }";
+    let square = |(x, z): (f32, f32), r: f32| {
+        format!("[{}, 0, {}], [{}, 0, {}], [{}, 0, {}], [{}, 0, {}]", x - r, z + r, x + r, z + r, x + r, z - r, x - r, z - r)
+    };
+    // An L, and one that touches it only by a corner.
+    let patch = [(0.0, -1.0), (0.0, -2.0), (1.0, -2.0), (-1.0, -3.0)];
+    let model = |name: &str, more: &str, places: &[(f32, f32)], r: f32, sheet: bool, picture: &str| {
+        let points: Vec<String> = places.iter().map(|&p| square(p, r)).collect();
+        let faces: Vec<String> = (0..places.len())
+            .map(|n| {
+                format!("{{ name = \"f{n}\", polygons = [[{}, {}, {}, {}]], sheet = {sheet} }}", 4 * n, 4 * n + 1, 4 * n + 2, 4 * n + 3)
+            })
+            .collect();
+        format!(
+            "[[model]]\nname = \"{name}\"\n{more}\n[[model.part]]\nshape = {{ kind = \"mesh\", points = [{}], faces = [{}] }}\n[[model.picture]]\n{picture}\n",
+            points.join(", "),
+            faces.join(", ")
+        )
+    };
+    let cut = |of: &str| format!("model = \"{of}\"\nprojection = {{ kind = \"face\" }}");
+    for overhang in ["", "straighten = { eye = [0, 0.8, 1.5], focal = 300 }"] {
+        let text = ["format = 1\n[[show]]\nmodel = \"road\"\n[[show]]\nmodel = \"overhang\"\n[[show]]\nmodel = \"grass\"\n".to_string()]
+            .into_iter()
+            .chain([
+                model("wide", "density = 100", &[(0.0, 0.0)], 0.8, true, &format!("file = \"p\"\n{flat}")),
+                model("square", "density = 100", &[(0.0, 0.0)], 0.5, false, &format!("file = \"p\"\n{flat}")),
+                model("overhang", overhang, &patch, 0.8, true, &cut("wide")),
+                model("grass", "straighten = { eye = [0, 0.8, 1.5], focal = 300 }", &patch, 0.5, false, &cut("square")),
+                model(
+                    "road",
+                    "",
+                    &[(0.0, -2.0)],
+                    6.0,
+                    false,
+                    "name = \"grey\"\nmake = { kind = \"gradient\", from = [90, 90, 90], to = [90, 90, 90], size = [4, 4] }\nprojection = { kind = \"face\" }",
+                ),
+            ])
+            .collect::<String>();
+        let o = Impure::parse(&text, Path::new("a.toml"), art).unwrap();
+        let r: Vec<_> = o.models.iter().map(|m| remap(m, None)).collect();
+        let (image, eye, look) = from_eye(&o, &r, Stand { size: [600, 450], angle: 60.0, ..Stand::default() });
+        assert!(eye.said);
+        let focal = 225.0 / 30f32.to_radians().tan();
+        let at = |x: f32, z: f32| {
+            let to = vec3(x, 0.0, z) - look.eye;
+            image.px[(225.0 - to.y / -to.z * focal) as usize * 600 + (300.0 + to.x / -to.z * focal) as usize]
+        };
+        let (green, red) = ([0, 200, 0, 255], [200, 0, 0, 255]);
+        for (x, z, is, what) in [
+            (0.0, -1.42, green, "the square, where the next one hangs over it"),
+            (0.42, -2.0, green, "and to the side"),
+            (-0.42, -2.42, green, "and by its corner"),
+            (0.6, -1.0, red, "beside it"),
+            (0.6, -1.4, red, "in the corner of the L"),
+            (-0.6, -2.0, red, "on the other side"),
+            (0.85, -1.0, ROAD, "beyond the overhang"),
+            (-1.0, -1.5, ROAD, "where nothing is"),
+        ] {
+            assert_eq!(at(x, z), is, "{overhang}: {what}");
+        }
+    }
+}

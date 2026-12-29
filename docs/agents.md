@@ -147,7 +147,7 @@ A tile that is made in another way, and only has to be straightened for each pla
 
 **Drawing them**: read the nearest texel, one by one, and take the mean of several places of a pixel of the screen if edges are to be smooth. Not the smoothing of the graphics card, also not the anisotropic one: beside one a pixel of the screen lies on the texture as a long slanted sliver, and it smears along that. If all are packed into one picture, use several rows: twenty side by side are soon wider than a card allows.
 
-**Whatever has an outline is not to be straightened for each place**, such as grass that hangs over the edge of a road. Going from one place to the next its teeth change their form, and that looks like crawling. Within grass nobody sees it. Give such an edge one texture for all places.
+**What grows over its square**, such as grass over the edge of a road, brings its overhang along: [below](#a-patch-that-grows-over-its-edges).
 
 **A game that shows less of the nearest square than a true camera would** cannot say so by the eye. Make the faces of that row as short in the model as the game shows them; all else is as before.
 
@@ -161,12 +161,76 @@ A tile that is made in another way, and only has to be straightened for each pla
 - **Planks, with another picture for each direction**: two files with the same grid, one for north and south, one for east and west. In a turn the game goes over from one to the other.
 - **Rubble, earth, moss**: no joints, and corners from the law of the view, not from the art. Turn over no rows; only turns mirror.
 
+### A patch that grows over its edges
+
+Grass, moss, snow or sand that hangs over the road beside it. **Every square has its overhang on all sides, always**, as the art mostly has it, and nobody works out edges and corners. It is laid in two layers, and **the squares themselves lie over all overhangs**. So a patch of any shape comes out right by itself: where two squares of grass meet the overhang is covered, and at the edge, around corners, in holes and where squares touch only by a corner it is seen.
+
+    [[show]]
+    model = "road"
+    [[show]]
+    model = "overhang"
+    [[show]]
+    model = "grass"             # the later one is on top, so squares lie over overhangs
+
+    [[model]]
+    name = "wide"               # one square with all that hangs over: 0.3 more on each side
+    density = 512
+    [[model.part]]
+    shape = { kind = "mesh", points = [[-0.8, 0, 0.8], [0.8, 0, 0.8], [0.8, 0, -0.8], [-0.8, 0, -0.8]], faces = [
+        { name = "top", polygons = [[0, 1, 2, 3]], sheet = true },
+    ] }
+    [[model.picture]]
+    file = "grass.png"
+    scene = true
+    projection = ...            # of the view, as for any tile
+
+    [[model]]
+    name = "square"             # the same picture on just the square, from -0.5 to 0.5, and no sheet
+    ...
+
+    [[model]]
+    name = "overhang"           # a face of 1.6 x 1.6 around the middle of each square of the view, each a sheet
+    density = 512               # and no `straighten`, see below
+    ...
+    [[model.picture]]
+    model = "wide"
+    projection = { kind = "face" }
+
+    [[model]]
+    name = "grass"              # the grid as always, a face of 1 x 1 for each square
+    straighten = { eye = [0, 0.4, 1.8], focal = 200, tall = 1.2, size = 2, fine = 4 }
+    ...
+    [[model.picture]]
+    model = "square"
+    projection = { kind = "face" }
+
+- **It is the order of `[[show]]` that decides, not `weight`.** Weights choose between pictures on one face. Here faces of different squares lie on each other.
+- **No picture has to be repeated beyond its edge**: the face is larger than the square, and has what the art has there. How much larger: as far as the longest blade reaches. More does no harm.
+- **Where the art has no fringe on one side**, mostly the near one, as the window cuts it off, lay the same picture on `wide` and `square` once more with `turn = 180` and `weight = 0`. It fills only what the other leaves open, with the fringe of the far side. Or take the near end of the square one further on, if that is drawn whole: that is a fringe somebody drew for just this side.
+- **Turned over** are both layers alike: a square and its overhang always have the same `mirror`. All of [the recipe](#the-recipe) above, with steps and turns, holds for both.
+- **In the game**: the grass has a texture for each square of the view, the overhang one for all of them, so of that a single square is enough to export. The map says which squares have grass. Draw the ground, then the overhangs of all these squares, then the squares themselves, all in one plane, by order and not by height, or they flicker. Where two overhangs lie on each other any order will do, if it is always the same for the same two squares of the map. An overhang ends at a wall, which only the game knows. **Or lay only strips**: the part of `overhang` that is beyond the square, side by side and corner by corner, and only on neighbours without grass and without a wall between. Then nothing has to cover anything, and it takes a look at the map for each side.
+
+**How to straighten the overhang.** Its outline is seen against the road, so that has to keep still while one walks. Within grass nobody sees such a thing. In this order:
+
+1. **In the shader, row by row: the best one**, and in use. `overhang` has no `straighten`, so there is one texture for all places. While drawing, the middle of each row of drawn pixels keeps its place on the ground, and the rest of that row is tilted around it, so that its pixels stand upright on the screen:
+
+        x = how far the place on the ground is to the side of the eye, to the right
+        here, middle = how far ahead of the eye that place is, and the middle of the drawn row it lies in
+        read the texture in the middle of that row, moved to the right by x * (middle / here - 1)
+
+   So the outline stays where it is, nothing crawls, and pixels are upright in all columns. It goes by the eye at that moment, so there is nothing to fade in a step. In a turn the overhang is laid anew for the next quarter and fades, as the grass does. Several places for each pixel of the screen, read one by one, as with the grass. The game has to know where on the texture each drawn row begins: that is where `Texel::pixel[1]` changes from one line to the next in what `remap` makes of `wide`, before anything is exported.
+2. **Without such a shader, as it is**: no `straighten` either. The teeth keep still, and pixels lean to the side of the view, as in the art.
+3. **With the same `straighten` as the squares**, if the ground beside it is as restless as the grass. Its pixels are even, but it is made for each place, so in every step some of its teeth change their form while one fades into the other: some 5 % of it was measured. Against a plain road that looks like crawling.
+
+To see the last two without a game, make a file with a road straight ahead and grass on both sides: it is the same after a step ahead, so it can have `step = "ahead"`, and *Walk* or `look FILE OUT.png eye --step ahead=0.5` shows it.
+
 ### Only if it is needed
 
 - **Joints that do not meet.** Artists seldom kept to one perspective, so drawn joints are often some pixels beside where the law of the view has them. Cut the tile out by its four corners, or each of its stones as a face of its own in one more model, whose faces are then laid side by side as the tile: `{ kind = "corners", face = "top", places = [...] }`, in the order of the face's own, with the places in the middle of the joints. Do not read them off by eye either: take the darkest pixels along a joint, lay a straight line through them, leave out what strays, and look where the lines cross.
 - **Joints that vanish** across the view, a square or two ahead: lay a made picture of one colour over the joint, half of it at the near and half at the far edge, with `weight = 9999` and `keep = 0.3`. The same for a joint that is drawn unevenly. Cleanest is to do so on all four sides, and to cut the tile out only within its joints: a drawn joint is thicker at the far end of the tile than at the near one, and would stand out beside the new one, or show the steps it was drawn with as soon as the tile comes near. Then the corners are those of what is within, moved outwards by half a joint.
 - **Two pictures joined within a tile**: join them at a line of the art, where one drawn row ends and the next begins, and not at a round number of the square. Otherwise a row is left there that is a third as high as those beside it, and one sees that at once, however alike both pictures are.
 - **Combs**, teeth of single blocks along a drawn line: blocks lie about half on one side of it and half on the other, and each decides for itself. `mix` takes them away and is softer; another `size` moves them, such as 1.5 instead of 2.
+- **A spot that looks odd**, such as a stone that catches the eye in every square, a smear, or a coarse corner: lay the same file on once more as another picture, moved to where it has something better, with a `crop` around only that piece and a high `weight`. It is a crude way to clone and heal, with nothing but the art's own pixels, and mostly better than another filter. There is no rule for it: make one patch, show the tile laid out several times, and let whoever judges it say whether it is gone.
 - **A tile that is brighter at one end**: `gradient`. Darkness with the distance belongs into the game, as a smooth falloff. The `gain` at both ends of the gradient is what was taken out, and so what the game has to put back. One brightness for each square shows as a step at each row.
 - **The far end of the tile is coarse** when it lies at one's feet. The art often shows the far part of the square one stands on, much finer. Lay it on as a second picture with corners of its own, most of them below the picture; mirrored with the filter `mirror` if light and dark take turns, with the places counted in the mirrored picture; and as bright as the first, by the `tone` in `show`. Where the two meet, `pick = { margin = 0, patch = 0, fade = 0.07, grain = 1 }` hides the line. A wide fade costs the detail one has the second picture for.
 
@@ -180,6 +244,8 @@ A tile that is made in another way, and only has to be straightened for each pla
 | two kinds of light stone | mirrored by chance and not by the row |
 | the pattern dissolves in the middle of a step, and light and dark have changed places after it | each square is turned over by where one stands. It has to stay as it is in the world |
 | moss and speckles become stripes, beside one and at one's feet | the art has few lines in depth. That cannot be helped either |
+| grass ends at the road as if cut with a knife | [the overhang](#a-patch-that-grows-over-its-edges) is missing, or on one side the art has none |
+| blades of the next square lie across the grass | the overhangs are drawn after the squares: they belong before them in `[[show]]` |
 | a second copy that `show` does not list | its corners go round the other way. Use the filter `mirror` |
 | a line across a stone, coarse on one side of it | `fade` and `grain` are missing |
 
