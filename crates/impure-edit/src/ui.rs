@@ -449,7 +449,7 @@ fn scores(ui: &mut Ui, s: &mut State) {
             ("shows", "How much of the face it shows"),
             ("worth", "The same, each texel counting by its density"),
             ("used", "How much of the face is taken from it"),
-            ("lost", "How much of what belongs there has no texel. More texels keep more: `density` of the face"),
+            ("lost", "How much of what belongs there has no texel. More texels keep more: `density` of the face. No fault by itself: made for an eye, what is far away has little room"),
             ("tone", "How many times brighter the first picture is: the gain that would make them equal"),
         ] {
             ui.weak(name).on_hover_text(what);

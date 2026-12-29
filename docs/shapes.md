@@ -12,7 +12,8 @@ What the pictures of old games turn out to show, and ways that worked to make it
 | [holes](#holes) | rim and shaft | one, in perspective | cut apart | |
 | [ladders](#ladders) | posts and rungs | front and side | solid | `solid.rs` |
 | [trees](#trees) | sheets | front and side | later | |
-| [ragged rock](#ragged-rock) | sheets | from aside | cut along what is dark | built |
+| [ragged rock](#ragged-rock) | sheets across the wall | the wall seen along it | cut along what is dark, from top to bottom | built |
+| [rubble on a ceiling](#rubble-on-a-ceiling) | sheets across the view | the ceiling ahead | cut along what is dark, from left to right | by hand |
 | [things on a wall](#things-on-a-wall) | none | front and side | by direction | |
 | [chests](#chests) | block | four sides | one each | next |
 
@@ -83,14 +84,27 @@ Slices parallel to the picture, see [design.md](design.md#sheets).
 
 ## Ragged rock
 
+A wall of rock beside the path, such as in a cave: not the rock seen from its front, but **what one sees of it walking along it**. How to do it: [agents.md](agents.md#cut-outs-in-sheets).
+
+- **The picture is the wall seen along it**, the piece the game draws at the left or right edge of the view. The sheets stand across the wall and out of it, and face who walks along. Facing the wall one sees its front picture and no sheet at all.
 - Cut from top to bottom along what is dark: there one feature ends and the next begins.
 - The nearest slice has only what is before the first cut, each further one also all before it. So behind each is more of the same, not a hole.
 - How deep a slice stands says the place of its foot on the floor, by the law of perspective.
-- Each is seen only from its own side of the wall. The flat picture takes over while one turns.
+- How far it stands out says how far the picture draws its seam beyond the line of the wall. Little is enough: a twentieth of a square.
+- Each is seen only from its own side of the wall. The flat picture takes over while one turns. The piece from aside has few pixels along the wall, often 30 for a square, so change to the front rather late, at 60 degrees and not at 45, or near walls are coarse bands.
+
+## Rubble on a ceiling
+
+The same, hanging. In such pictures stones hang in rows across the view, a dark seam behind each.
+
+- **One sheet for each row of stones**, where the upper edge of that row lies on the ceiling. Sheets at even distances cut through the middle of stones.
+- Cut across, along the seam below the row, from left to right.
+- **Between two sheets one sees the ceiling itself**, unless the nearer one hangs low enough: `high * apart / (away + apart)`, with `high` for the ceiling above the eye, `away` for how far the nearer sheet is and `apart` for how far the next one is behind it. Give the ceiling the colour of the gaps, and put another row where a gap opens in motion.
+- The first row in a picture often hangs in the square one stands on. As a model is laid in every square, that row is the last one of its square, with a picture that has another `at`.
 
 ## Things on a wall
 
-Front picture on the wall; from aside the game's picture for that, on one layer standing aslant from the wall outwards. Which one is seen depends on where the eye stands, not where it looks, and changes at once, where both have their main feature at the same place for the eye.
+Front picture on the wall; from aside the game's picture for that, on one layer standing aslant from the wall outwards. A wall of rock is [the same](#ragged-rock), with several layers. Which one is seen depends on where the eye stands, not where it looks, and changes at once, where both have their main feature at the same place for the eye.
 
 ## Chests
 

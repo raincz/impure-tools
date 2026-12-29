@@ -2557,3 +2557,45 @@ fn parts_of_another_file_are_copied_as_geometry() {
     assert!(d.add_parts_of(&two).unwrap_err().to_string().contains("2 models"));
     assert!(d.add_parts_of("nothing = 1").is_err() && d.text() == text);
 }
+
+#[test]
+fn what_does_nothing_or_is_hardly_meant_is_said() {
+    use impure::export::{Remark, resolve};
+    let notes = |more: &str, straighten: &str, polygon: &str| {
+        let text = format!(
+            "format = 1\n[[model]]\nname = \"m\"\n{straighten}\n[[model.part]]\nshape = {{ kind = \"mesh\", points = [[0, 0, 0], [1, 0, 0], \
+             [1, 1, 0], [0, 1, 0]], faces = [{{ name = \"front\", polygons = [[{polygon}]] }}] }}\n[[model.picture]]\nfile = \"p\"\n\
+             projection = {{ kind = \"flat\", pixels = 20, origin = [0, 20] }}\n[[model.face]]\nname = \"front\"\n{more}\n"
+        );
+        resolve(&Impure::parse(&text, Path::new("a.toml"), |_| Ok(numbered(20, 20))).unwrap()).unwrap().notes
+    };
+    let of = |n: Vec<impure::export::Note>| n.into_iter().map(|n| n.what).collect::<Vec<_>>();
+    assert_eq!(of(notes("", "straighten = { tall = 1.2 }", "0, 1, 2, 3")), []);
+    assert_eq!(of(notes("overhang = true", "", "0, 1, 2, 3")), [Remark::NoOverhang]);
+    assert_eq!(of(notes("overhang = true", "", "0, 1, 2")), [], "there it does something");
+    let odd = notes("", "straighten = { tall = 0.13 }", "0, 1, 2, 3");
+    assert!(odd[0].what == Remark::Tall(0.13) && !odd[0].what.is_hole());
+    assert!(odd[0].to_string().contains("7.7 times as wide as high"), "{}", odd[0]);
+}
+
+#[test]
+fn a_hole_in_what_is_only_cut_out_is_none_by_itself() {
+    use impure::export::{Remark, resolve};
+    let square = "shape = { kind = \"mesh\", points = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], faces = [{ name = \"front\", polygons = [[0, 1, 2, 3]] }] }";
+    let load = |more: &str| {
+        let text = format!(
+            "format = 1\n[[show]]\nmodel = \"wall\"\n[[model]]\nname = \"tile\"\n[[model.part]]\n{square}\n[[model.picture]]\nfile = \"p\"\n\
+             projection = {{ kind = \"flat\", pixels = 20, origin = [0, 20] }}\n\
+             [[model]]\nname = \"wall\"\n[[model.part]]\n{square}\n[[model.picture]]\nmodel = \"tile\"\nprojection = {{ kind = \"face\" }}\n{more}"
+        );
+        let o = Impure::parse(&text, Path::new("a.toml"), |_| Ok(numbered(20, 10))).unwrap();
+        resolve(&o).unwrap().notes.into_iter().map(|n| (n.model.clone(), n.what.is_hole(), n.what)).collect::<Vec<_>>()
+    };
+    let covered = load(
+        "[[model.picture]]\nname = \"all\"\nmake = { kind = \"gradient\", from = [9, 9, 9], to = [9, 9, 9], size = [20, 20] }\nweight = 0\n\
+         projection = { kind = \"face\" }\n",
+    );
+    assert!(matches!(&covered[..], [(m, false, Remark::Within(_))] if m == "tile"), "{covered:?}");
+    // Where it is seen it is still said, of that one.
+    assert!(matches!(&load("")[..], [(_, false, Remark::Within(_)), (m, true, Remark::Open(_))] if m == "wall"), "{:?}", load(""));
+}

@@ -1,6 +1,5 @@
 //! Pictures for the screen.
 
-use crate::ground::Ground;
 use crate::state::{Colors, Orbit, Side, State};
 use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureOptions};
 use impure::check::Fit;
@@ -10,6 +9,7 @@ use impure::model::Model;
 use impure::object::{Movement, angles, mixed};
 use impure::raster::Hits;
 use impure::remap::{Source, Texture, seen, with_neighbours};
+use impure::stand::Ground;
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy, PartialEq)]

@@ -71,10 +71,10 @@ What was drawn squashed or aslant lies on its face as slivers and diamonds, each
 | `fine` | supersampling: so many times as fine as the art the face is looked at first; 4. With `size = 2` that leaves 2 x 2 places for each texel. 1: only what is at its middle |
 | `mix` | false: each takes one of the colours it covers, the one there is most of, or a thin line that would be gone otherwise. No colour is made up. true: their mean, which is smoother |
 | `each` | false: each texel looks at the art under it, and takes what is most of it. So a pixel may be there twice, and another one not at all. true: the other way round, each pixel of the art is dealt out to one texel, whatever its colour, [none twice and none lost](#tiles-with-teeth) as long as there are as many texels. Those that are left over are decided as with false. Of no use with `mix` |
-| `tall` | a texel is so many times as high as wide on the face, instead of the model's `tall`; [for tiles](#tiles-with-teeth) |
+| `tall` | a texel is so many times as high as wide on the face, instead of the model's `tall`; [for tiles](#tiles-with-teeth). Hardly any game has less than 0.4 or more than 2.5, so with others `show`, `judge` and `export` ask whether that is meant |
 | `off` | as if it were not said |
 
-- **It costs pixels.** Every pixel, and all of one form, cannot both be had: with `size = 1` a quarter to 40 % of what was drawn aslant is gone, on floors up to half, as `lost` in `show` says. That counts what was looked at before anything is mixed.
+- **It costs pixels.** Every pixel, and all of one form, cannot both be had: with `size = 1` a quarter to 40 % of what was drawn aslant is gone, on floors up to half, as `lost` in `show` says. That counts what was looked at before anything is mixed. It is a measure and no fault: whether a number is much depends on what was asked for.
 - **With `size = 2`** nearly nothing is, but there is room again to draw a slanted pixel as steps, and unmixed one sees that. So it suits `mix`; for straight pixels without mixing stay near 1. Which is best depends on the art, and is for the game to find: `impure look MODEL OUT.png --straighten size=2,mix` shows it without a change to the file.
 - **The size is that of the art**, by itself for each face. `density` sets another one, which `size` multiplies as well.
 - **It is about the face**, and not about how one sees it in the end. A texel is `tall` times as high as wide on every face, also on one that lies, unless `straighten` has a `tall` of its own. Art that is fine across and coarse in depth stays so, and may look like streaks from aside. How a renderer samples it is its own business.
@@ -115,7 +115,8 @@ With three numbers `eye` is a place in the model's own space, x, y and z, for so
 - **Walls and whatever is bent** are straightened as if nothing were said of an eye.
 - **What is behind the eye** is not seen by it, and only keeps its colours, about as fine as they were drawn. A floor or a ceiling just as high as the eye is refused.
 - A face cannot be the `same` as another one, as each is seen from another place. Lay the same picture on both. Squares that are equally large and have the same picture, straight onto the `face`, are looked at only once for each distance, so many of them take little longer than a few.
-- `impure judge` is of use for the tile, and `show` calls most pixels of a far square lost. They are: nobody could see them from there.
+- `impure judge` is of use for the tile. `show` calls most pixels of a far square `lost`, often 90 % and more. **That is no error and nothing to be mended**: a square far away has only so many pixels on the screen, and the art has more. More texels do not bring them back.
+- **To see it from that eye**: `impure look FILE OUT.png eye`, the first thing to lay beside a picture of the game. [agents.md](agents.md#first-check-the-same-view-twice) has how.
 
 #### Tiles with teeth
 
@@ -335,14 +336,14 @@ They work from the first to the last, each on what the one before made, and plac
 |---|---|
 | `crop` | `rect = [left, top, right, bottom]`: what there is of it. Beyond, nothing is known |
 | `cut` | `rect`: a part that is not to be used |
-| `trim` | `line = [[x, y], ...]`, with as many corners as one likes, going on straight beyond its ends. What is to the right hand of who goes along it is taken away: what is right of it, if it goes up |
+| `trim` | `line = [[x, y], ...]`, with as many corners as one likes, going on straight beyond its ends. What is to the right hand of who goes along it is taken away. Going up: what is right of it; down: what is left of it. Going from left to right: what is below it, for something that hangs; from right to left: what is above it, for something that stands |
 | `mirror` | turned over, left and right, around the middle of the picture. The projection does not change with it; for the other half of an even thing there is *Duplicate mirrored* |
 | `flood` | `color`, `near`: see-through where it is of this colour and hangs together with the outside, or with places one says: [below](#filling-from-somewhere) |
 | `stretch` | see below |
 | `anchors` | only one for each picture: brings what the picture's [anchors](#anchors) tie together to the same place, and what lies between evenly with it, like a thin sheet held there. One point moves all of it, two stretch it along the way between them, three turn and shear it, more bend it. `reach`: only so many pixels around them, fading over as many again; 0 is the whole picture. Anchors that are close and pull in different ways can fold the picture over; nothing prevents that, but the editor shows it in red and `judge` tells it |
 | `gain` | `color = [r, g, b]`: colours times this. *Match brightness* in the editor adds one that makes the picture as bright as the first one of the chosen face |
 | `gamma` | `value`: above 1 brighter in the middle, below 1 darker |
-| `gradient` | `from`, `to`: two places; `gain = [a, b]`: brightness there, changing between them; `curve`: 1 evenly, above 1 most of it near the second place, below 1 near the first |
+| `gradient` | `from`, `to`: two places; `gain = [a, b]`: brightness there, changing between them; `curve`: 1 evenly, above 1 most of it near the second place, below 1 near the first. Beyond both places it stays as it is there |
 | `key` | `color`, `near`: see-through where it is of this colour, or so near to it |
 | `minus` | `file`, `near`: see-through where that picture has the same colour, or so near to it. What is left is only in this one, [below](#bars-before-something). It has to be as large; both are compared as they are in their files, pixel for pixel, whatever other filters do |
 
@@ -369,6 +370,8 @@ A **stretch** moves a `line` with two ends square to itself, `by` so many pixels
 
 A picture may have several files that take turns in the same place ([sample](../samples/torch.toml)). All that is said of it, its projection, filters and anchors, is said once and holds for each. They are taken to be of the same size and to lie in the same way. One that was cut out smaller to save space, or is a little off, says how far it is moved, `at` so many pixels to the right and down; there is nothing else to align. They all lie on a sheet as large as the largest file, which grows to the right and down if something would be cut off. What is moved beyond its left or upper edge is lost.
 
+**A single piece that the game draws at some place of the screen** is put there in the same way, without composing a whole view first: `frames = [{ file = "piece.png", at = [19, 14] }]` with `scene = true` and the projection of the view.
+
 **A phase without a picture is empty.** Nothing checks that all pictures and models have the same number of frames, or files the same size, as one sees that, and it is so for a while whenever frames are added or change places. A picture with only a `file` or `make` stands still and is always there.
 
 | `[[animation]]` | |
@@ -391,7 +394,7 @@ In the library, `Animation::at` says which frame there is after so many seconds,
 
 `open = true`: **gaps that are meant.** Where the main picture of the face, the one with * in `show`, is see-through, the face is empty, whatever others have there, and `fill` leaves it alone: under a door one sees the floor, and not the stones that a view from aside has in that place. It is only about what is empty in the picture. Beyond its edges, where a filter took something away, or where it is a `piece`, others may still give something. *Gaps stay open* in the editor.
 
-`overhang = true`: **the edge as it was drawn.** Texels are not cut at the edge of the face. Each belongs to it whole or not at all, and that goes by the picture: what it has past the edge is kept, and where it has nothing, near the edge, neither has the face. It is for whatever fits into its neighbours, such as [tiles](#tiles-with-teeth), with `straighten` or without. The picture has to be cut out for that; of one with `scene = true` a texel belongs to the face if its middle is on it. Nothing stands out past the rectangle of the texture, so a face that fills it has nothing to gain.
+`overhang = true`: **the edge as it was drawn.** Texels are not cut at the edge of the face. Each belongs to it whole or not at all, and that goes by the picture: what it has past the edge is kept, and where it has nothing, near the edge, neither has the face. It is for whatever fits into its neighbours, such as [tiles](#tiles-with-teeth), with `straighten` or without. The picture has to be cut out for that; of one with `scene = true` a texel belongs to the face if its middle is on it. Nothing stands out past the rectangle of the texture, so a face that fills it has nothing to gain, nor has a bent one: it does nothing there, and `show`, `judge` and `export` say so.
 
 `same = "wall.front"`: this face has the texture of that one, with all that is done to it. Both have to be as large. It is written once, for both.
 
@@ -486,12 +489,12 @@ A floor that is [made for one eye](#one-eye-for-a-whole-model) lies right for th
 
 - **`step`** is any word, for any movement: the game says it, and how much of the movement is done, from 0 to 1. What has a `step` is there only then. What has none is where one stands, and goes as those with the word come. When the movement is done, the game stands on the next spot, and all begins anew.
 - **`during`**: from which part of the movement to which it comes, slowly at both ends. `[0.25, 0.75]` if left out; twice the same is at once. Whatever comes in one place comes at one time: if several entries of a word lie there, that of the first one that says any.
-- **`late`**, said of a model: these of its faces come at a time of their own, here the row at one's feet, which is drawn finer. They belong to the spot they are seen from, so on the way back they go as early as they came late. Where such a face takes the place of another one like it, and in a `[[show]]` that has a `during` of its own, they are as all others.
+- **`late`**, said of a model: these of its faces come at a time of their own, here the row at one's feet, which is drawn finer. They belong to the spot they are seen from, so on the way back they go as early as they came late. With `[0.6, 0.95]` that is from 0.05 to 0.4, so between 0.4 and 0.6 neither fine row is there, and the two nearest squares are both coarse. If that is seen, begin before the middle, such as `[0.3, 0.7]`: then one goes as the other comes. Where such a face takes the place of another one like it, and in a `[[show]]` that has a `during` of its own, they are as all others.
 - **Faces take turns if they lie in the same place**: with the same corners, and looking the same way. How much is there of both is always a whole. A face without another one in its place is there as a whole, all the time. That is also so for faces that lie on each other only in part, the later one on top. So cut a floor into the same squares wherever it lies, and let it reach one square further than one sees, or have the game lay it on with `Scene::endless`. Otherwise its last row jumps in as a step ahead begins, and corners are empty during a turn.
 - **They do so whatever model they are of.** So ground without an entry for that word goes when a mat comes onto the same square, and is back at once when the step is done. What is to stay needs an entry of its own with the word, in the same place.
 - **`around`, `above` and `fade`** hold beside it, also for what comes, but as seen from the spot one leaves. At the end of the movement that need not be what one sees from the next spot, and then it jumps. For a turn other angles can be written there. For a step that does not help, as it depends on how far away one is; so leave them out where one walks.
 - **All entries of a word say `mirror`, or none.** The game turns over all of an object or nothing. A floor that is turned over on a step ahead, and a ceiling that is not, belong into two files. `impure show` and `impure export` say so if they do not agree.
-- **A word that no game says, or no file has, is no error.** Then nothing changes. `impure show` and `impure export` name all words of a file, and how many faces come where another one goes, which tells whether `at` and `turn` are right. `impure look FILE OUT.png from 0 35 --step ahead=0.4` looks into the movement.
+- **A word that no game says, or no file has, is no error.** Then nothing changes. `impure show` and `impure export` name all words of a file, and how many faces come where another one goes, which tells whether `at` and `turn` are right. `impure look FILE OUT.png from 0 35 --step ahead=0.4` looks into the movement from outside, and `impure look FILE OUT.png eye --step ahead=0.4` as who walks sees it.
 
 **A spot may be turned over itself**: after one step ahead this floor is its own mirror image. The game keeps that as one yes or no for each object, which changes with every movement that turns it over: if what comes says `mirror` and what goes does not, or the other way round. `object::ways` tells it for each word, as `Way::mirror`. While it is yes, all of the object is drawn as in a mirror, and the game says `right` for a step to the left, and `turn-right` for a turn to the left.
 
@@ -504,7 +507,20 @@ In the library:
     let much = scene.much_during(from, step);                                      // for each of scene.faces, from 0 to 1
     let seen = scene.blend_during(&textures, &view, from, step, true, w, h);       // or drawn, for object::mixed
 
-The eye is where it is on the way, in the space of the spot one leaves. `object::steps` gives the words. Who keeps faces in a way of their own finds in `Scene::places` which of them lie in the same place, in `Model::late` which are late, and gets from `object::comes` how much of one that comes is there. As with angles, mix the two by that, and do not lay them over each other. `Scene::endless` lays all of it on beyond its edge, by the movements that only move. With `endless(2)`, made once when the game loads, there are two more rows ahead and to the sides and one behind, for hardly any work and with the textures that are there; ask for more if one sees further. `Scene::pictures` is for who draws in a way of their own, and `object::ways` says where a movement leads.
+The eye is where it is on the way, in the space of the spot one leaves. `object::steps` gives the words. Who keeps faces in a way of their own finds in `Scene::places` which of them lie in the same place, in `Model::late` which are late, and gets from `object::comes` how much of one that comes is there. As with angles, mix the two by that, and do not lay them over each other. `Scene::endless` lays all of it on beyond its edge, by the movements that only move. With `endless(2)`, made once when the game loads, there are two more rows ahead and to the sides and one behind, for hardly any work and with the textures that are there; ask for more if one sees further. **It counts movements, not distance**: two ahead is reached with 2, but two ahead and two to the side takes 4, so corners stay empty before that. Faces that are `late` belong to the spot and are not laid again; where they would be, behind one, lies another row. `Scene::pictures` is for who draws in a way of their own, and `object::ways` says where a movement leads.
+
+**Without the library**, all a game needs to know is in the exported `impure.toml`, as plain numbers that stay what they are as long as the format does: for each word the `[[show]]` with that `step`, its `at`, `turn`, `mirror` and `during`, and `late` with the names of its faces. What to do with them, for a movement of which the `part` from 0 to 1 is done:
+
+    eased(part, [from, to]) = t * t * (3 - 2 * t), with t = (part - from) / (to - from), but not below 0 or above 1
+
+| What comes, in a place where something goes | How much of it is there; of what goes, the rest |
+|---|---|
+| its `[[show]]` has a `during` | `eased(part, during)`, also for late faces |
+| none, or both, of the two faces are late | `eased(part, [0.25, 0.75])` |
+| only the one that comes is late | `eased(part, late)` |
+| only the one that goes is late | `1 - eased(1 - part, late)` |
+
+Mix the two colours by that. When the movement is done, all is turned over if the `[[show]]` of that word says `mirror` and the one without a `step` does not, or the other way round. These are `object::comes` and `object::ways`.
 
 ## `[[model.patch]]`: by hand
 
@@ -574,15 +590,29 @@ Two pictures of one thing may have the same stones in different sizes. Where fac
 
 ### Something uneven, in sheets
 
-Rock or a wood has no surface to put a picture on. Taken apart into flat sheets that look to the front, one behind the other, it still moves as it should when one passes by.
+Rock, rubble, grass or a wood has no surface to put a picture on. Taken apart into flat sheets, one behind the other, it still moves as it should when one passes by. How to go about it step by step, and what is easily understood wrong: [agents.md](agents.md#cut-outs-in-sheets).
+
+**Sheets stand across the way one looks, and face who looks.** Their picture is the one that was drawn for just that way of looking. That is the whole rule, and it is not about the front of the thing:
+
+| | Picture | Sheets | Shown |
+|---|---|---|---|
+| rock beside a path, the wall of a cave | the wall **as seen along it**, the narrow piece from aside | stand **out of** the wall, across the path, like pages of a book | looking along the wall. Who faces the wall sees its front picture, flat, and no sheet |
+| rubble on a ceiling | the ceiling as seen ahead | hang from it, across the view | from each quarter, turned |
+| grass, a wood | the field or wood as seen ahead | stand on the ground, across the view | from each quarter, turned |
+
+**Not** the front picture of a wall on sheets parallel to it: along the wall, where one would see them stand out, there is nothing of them but their edges.
 
 **A picture goes through all sheets of a stack**, as if the others were not there; only solid things hide something from them. So without any cut each sheet has the whole picture. A `trim` for one sheet (`faces = ["rock.2"]`) says where it ends. If that is all, each sheet has its own piece and also all that stands before it, and there is no hole behind the nearer ones when one looks from aside. If the same thing should not be seen twice, trim the other side as well; what is then open can be filled or left open.
 
-*Cut up* in the editor, in the shape of a chosen sheet, makes a first proposal for the picture chosen on the left; `impure cut MODEL PICTURE PART` prints the same. It cuts along what is dark, and puts each sheet where its foot is drawn on the ground. A foot that is beyond the picture's edge is only guessed at from the others. With *turned* the near end is on the right.
+*Cut up* in the editor, in the shape of a chosen sheet, makes a first proposal for the picture chosen on the left; `impure cut MODEL PICTURE PART` prints the same. It cuts from top to bottom along what is dark, for what stands on the ground, and puts each sheet where its foot is drawn there. A foot that is beyond the picture's edge is only guessed at from the others. With *turned* the near end is on the right. For what hangs, lines go across: write the `trim` by hand, from left to right along the lower edge of the stones.
 
-**Nothing can check the depths.** From the picture's own place the stack looks like the picture, however far apart the sheets stand. Look at it from aside.
+**Cuts need not be exact.** Standing still the stack looks like the picture it was cut from, wherever the lines run, and in motion the movement hides the rest. A line of a few corners along a dark seam is enough.
 
-**Make a sheet exactly as large as its picture**, pixels divided by `pixels` of the projection. With a margin around it the texels do not lie on the pixels, and edges move by up to one.
+**Nothing can check the depths.** From the picture's own place the stack looks like the picture, however far apart the sheets stand. Look at it from aside, and in motion.
+
+**Make a sheet exactly as large as its picture**, pixels divided by `pixels` of the projection. With a margin around it the texels do not lie on the pixels, and edges move by up to one. That is for a `flat` picture. In a view in perspective a sheet may be larger than what is drawn, and then has nothing at its margin: put the same file there once more with `weight = 0`, moved by `at` of its frame, so that it only fills what no other shows.
+
+**A sheet has few texels**, as many as the art has pixels there: blades 4 pixels high give a texture 4 or 5 high.
 
 Sheets are seen from their front only. When to show something else instead is for the game to know; `Face::sheet` says which faces are sheets.
 

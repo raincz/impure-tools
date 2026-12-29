@@ -40,6 +40,7 @@ pub mod remap;
 mod seam;
 pub mod slice;
 pub mod solid;
+pub mod stand;
 mod step;
 pub mod straighten;
 

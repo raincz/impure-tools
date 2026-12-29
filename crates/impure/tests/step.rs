@@ -217,3 +217,43 @@ fn a_time_that_cannot_be_is_refused() {
     assert!(late("faces = [\"0\"], during = [0.9, 0.6]").unwrap_err().contains("late: during"));
     assert!(late("faces = [\"0\"]").is_err());
 }
+
+/// Two rows of three squares made for one eye, dark on the left and light on the right, every other row the other way round.
+const FLOOR: &str = "format = 1\n[[show]]\nmodel = \"floor\"\n\
+    [[show]]\nmodel = \"floor\"\nstep = \"ahead\"\nat = [0, 0, -1]\nmirror = true\n\
+    [[show]]\nmodel = \"floor\"\nstep = \"left\"\nat = [-1, 0, 0]\n\
+    [[show]]\nmodel = \"floor\"\nstep = \"turn-left\"\nturn = 90\nat = [-0.5, 0, 0.5]\nmirror = true\n\
+    [[model]]\nname = \"floor\"\ndensity = 64\nstraighten = { eye = [0, 0.4, 1.5], focal = 60 }\n\
+    [[model.part]]\nshape = { kind = \"mesh\", points = [[-1.5, 0, 1], [-0.5, 0, 1], [0.5, 0, 1], [1.5, 0, 1], [-1.5, 0, 0], [-0.5, 0, 0], \
+    [0.5, 0, 0], [1.5, 0, 0], [-1.5, 0, -1], [-0.5, 0, -1], [0.5, 0, -1], [1.5, 0, -1]], faces = [\
+    { name = \"0.-1\", polygons = [[0, 1, 5, 4]] }, { name = \"0.0\", polygons = [[1, 2, 6, 5]] }, { name = \"0.1\", polygons = [[2, 3, 7, 6]] }, \
+    { name = \"1.-1\", polygons = [[4, 5, 9, 8]] }, { name = \"1.0\", polygons = [[5, 6, 10, 9]] }, { name = \"1.1\", polygons = [[6, 7, 11, 10]] }] }\n\
+    [[model.picture]]\nfile = \"p\"\nprojection = { kind = \"face\" }\nshows = [\"0*\"]\n\
+    [[model.picture]]\nname = \"over\"\nfile = \"p\"\nprojection = { kind = \"face\" }\nfilters = [{ kind = \"mirror\" }]\nshows = [\"1*\"]\n";
+
+#[test]
+fn from_its_eye_each_spot_looks_like_the_one_before() {
+    use impure::look::{Stand, from_eye};
+    let art = |_: &Path| Ok(Image::from_fn(16, 16, |x, _| if x < 8 { [20, 40, 60, 255] } else { [200, 180, 160, 255] }));
+    let o = Impure::parse(FLOOR, Path::new("a.toml"), art).unwrap();
+    let r: Vec<_> = o.models.iter().map(|m| impure::remap::remap(m, None)).collect();
+    let seen = |step: Option<Movement<'static>>, over: bool| from_eye(&o, &r, Stand { step, over, size: [160, 120], ..Stand::default() });
+    let differ = |a: &Image, b: &Image| a.px.iter().zip(&b.px).filter(|(a, b)| a != b).count();
+    let (still, eye, look) = seen(None, false);
+    assert!(eye.said && look.eye == glam::vec3(0.0, 0.4, 1.5) && (look.yaw, look.pitch) == (0.0, 0.0));
+    // Below the horizon there is a floor, whose left half is dark right at one's feet, and nothing above.
+    let at = |x: usize, y: usize| still.px[y * 160 + x];
+    assert!(at(70, 115)[0] < 60 && at(90, 115)[0] > 150 && at(80, 40) == at(3, 3));
+    let over = seen(None, true).0;
+    let turned = Image::from_fn(160, 120, |x, y| over.px[y * 160 + 159 - x]);
+    let few = 160 * 120 / 50;
+    assert!(differ(&still, &turned) < few && differ(&still, &over) > 10 * few);
+    // When a movement is done it is all as on the next spot, turned over where the file says so.
+    for (word, mirror) in [("ahead", true), ("left", false), ("turn-left", true)] {
+        for from in [false, true] {
+            let (there, _, look) = seen(during(word, 1.0), from);
+            assert!(differ(&there, if from != mirror { &over } else { &still }) < few, "{word} {from}: {look:?}");
+        }
+        assert!(differ(&seen(during(word, 0.0), false).0, &still) == 0);
+    }
+}

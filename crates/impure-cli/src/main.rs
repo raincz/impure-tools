@@ -5,9 +5,9 @@ use impure::check::{Check, Fit, misfit};
 use impure::edit::{Document, Step};
 use impure::export;
 use impure::fit::{Group, ODD, deep, fit, groups, kinds, unparallel};
-use impure::glam::Vec2;
+use impure::glam::{Vec2, Vec3};
 use impure::image::Image;
-use impure::look::{self, Look, Mirrored, shown, taken};
+use impure::look::{self, Look, Mirrored, Stand, shown, taken};
 use impure::model::Model;
 use impure::object::{Cutouts, FORMAT, Impure, Movement, VERSION, models, read, sources, steps, ways};
 use impure::remap::{Remap, Sight, Source, drawn, lost, patch, remap, with_neighbours};
@@ -30,6 +30,10 @@ export, look from and judge take the whole file as well.
   unfold MODEL FACE OUT.png           a face with its neighbours folded flat around it: do lines go on across the edge?
   look MODEL OUT.png [WHAT] [--plain] a picture to work by, enlarged and with a grid whose numbers are those of the file. WHAT:
       from YAW PITCH                    the model from there, in degrees: 0 0 is the front, 90 0 its right, 0 90 from above (30 20)
+      eye                               the whole file from the eye its textures are made for, as Walk in the editor shows it: to be laid
+                                        beside a picture of the game, from the same place. It goes on beyond its edge, and is evenly bright.
+                                        --angle DEGREES: from the upper edge of the picture to the lower one; --size WxH;
+                                        --step: at that moment of the movement; --mirrored: on a spot that is turned over
       picture NAME [L T R B]            a picture's file, in pixels as `at` of an anchor has them, or only that part of it: where the faces
                                         are taken from (cyan), its anchors (rings), and where the model has these places by itself (crosses)
       face NAME [PICTURE]               the texture of a face from 0 to 1, as `on` of an anchor has it, with the anchors of that picture
@@ -37,7 +41,7 @@ export, look from and judge take the whole file as well.
                                         the texture as a tile, 3x3 times, every other one turned over by columns, rows or both; and how well
                                         its edges meet, in numbers
     --plain: nothing drawn over it but the grid; --frame N: that frame of what is animated, instead of the first
-    --step WORD=PART: from YAW PITCH, but during that movement, so much of it done, from 0 to 1, such as ahead=0.4
+    --step WORD=PART: from YAW PITCH, or eye, but during that movement, so much of it done, from 0 to 1, such as ahead=0.4
   where MODEL PICTURE X Y             on which place of which face a pixel is laid
   where MODEL PICTURE FACE U V        where in the picture's file a place on a face, from 0 to 1, is taken from
   judge MODEL                         how good it is: where anchors, outlines and other pictures do not agree
@@ -90,6 +94,8 @@ fn run() -> Result<()> {
     let (mut turned, mut plain, mut write, mut mirrored) = (false, false, false, false);
     let (mut frame, mut straighten, mut places) = (0, None, None);
     let mut step: Option<(String, f32)> = None;
+    let mut stand = Stand::default();
+    let mut stands = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -108,6 +114,15 @@ fn run() -> Result<()> {
                 let two = args.next().and_then(|s| s.rsplit_once('=').and_then(|(w, p)| Some((w.to_string(), p.parse().ok()?))));
                 let two = two.filter(|(_, p)| (0.0..=1.0).contains(p));
                 step = Some(two.ok_or("--step needs a word and how much of that is done, from 0 to 1, such as ahead=0.4")?);
+            }
+            "--angle" => {
+                let angle: Option<f32> = args.next().and_then(|a| a.parse().ok()).filter(|a| (1.0..=170.0).contains(a));
+                (stand.angle, stands) = (angle.ok_or("--angle needs degrees, from 1 to 170")?, true);
+            }
+            "--size" => {
+                let two = args.next().and_then(|s| s.split_once('x').and_then(|(w, h)| Some([w.parse().ok()?, h.parse().ok()?])));
+                let two = two.filter(|s: &[usize; 2]| s.iter().all(|v| (1..=8192).contains(v)));
+                (stand.size, stands) = (two.ok_or("--size needs how many pixels wide and high, such as 1280x960")?, true);
             }
             "--frame" => {
                 let n: Option<usize> = args.next().and_then(|n| n.parse().ok());
@@ -181,13 +196,27 @@ fn run() -> Result<()> {
         }
         ["look", file, out, ref what @ ..] => {
             let o = open(file)?;
+            if *what == ["eye"] {
+                let named = o.name.is_some();
+                if named && step.is_some() {
+                    return Err("--step is for a whole file".into());
+                }
+                let o = if named { Impure::of(o.model()?) } else { o.all };
+                let step = step.as_ref().map(|(word, part)| Movement { word, part: *part });
+                eye(&o, frame, Stand { step, over: mirrored, ..stand })?.save(Path::new(out))?;
+                println!("{out} written");
+                return Ok(());
+            }
+            if stands || mirrored {
+                return Err("--angle, --size and --mirrored are for look ... eye".into());
+            }
             let from = match *what {
                 [] => Some([30.0, 20.0]),
                 ["from", yaw, pitch] => Some([yaw.parse()?, pitch.parse()?]),
                 _ => None,
             };
             if step.is_some() && (from.is_none() || o.name.is_some()) {
-                return Err("--step is for a whole file, looked at from YAW PITCH".into());
+                return Err("--step is for a whole file, looked at from YAW PITCH or by its eye".into());
             }
             let image = match from {
                 Some([yaw, pitch]) if o.name.is_none() => {
@@ -396,6 +425,39 @@ fn movements(o: &Impure) -> Vec<String> {
     out
 }
 
+/// From where the textures are made for, and in words where that is: a game whose eye is elsewhere shows pixels that lean.
+fn eye(o: &Impure, frame: usize, stand: Stand) -> Result<Image> {
+    if let Some(s) = stand.step {
+        known(o, s.word);
+    }
+    // Those that others have pictures from are done already.
+    let shown = |n: usize| o.shows.iter().any(|s| s.model == n);
+    let none = || Remap { textures: Vec::new(), warnings: Vec::new() };
+    let r: Vec<Remap> = o.models.iter().enumerate().map(|(n, m)| if shown(n) { remap(m, None).frame(m, frame) } else { none() }).collect();
+    let (image, eye, look) = look::from_eye(o, &r, stand);
+    let place = |v: Vec3| format!("[{}, {}, {}]", round(v.x), round(v.y), round(v.z));
+    if eye.said {
+        println!("The eye is at {} in the file, looking level, and sees {:.1} degrees from top to bottom", place(eye.at), stand.angle);
+        println!("The game's has to be at the same place above the floor and behind the near edge, or pixels lean and are not even");
+    } else {
+        println!("The file does not say where its eye is, so this is from about where one would stand: {}", place(eye.at));
+        println!("An exported file never says it: look at the one it was made from");
+    }
+    if stand.step.is_some() || stand.over {
+        println!("At this moment it is at {}, turned {:.1} degrees to the left", place(look.eye), round(look.yaw));
+    }
+    Ok(image)
+}
+
+/// Says so if no movement is called that.
+fn known(o: &Impure, word: &str) {
+    let words = steps(&o.shows);
+    if !words.contains(&word) {
+        let known = if words.is_empty() { "nothing is said about steps".into() } else { format!("there is {}", words.join(", ")) };
+        println!("nothing comes during {word}: {known}");
+    }
+}
+
 /// How much of what is there from somewhere.
 fn there(o: &Impure, from: [f32; 2], step: Option<Movement>) {
     let Some(step) = step else {
@@ -403,11 +465,7 @@ fn there(o: &Impure, from: [f32; 2], step: Option<Movement>) {
         there.for_each(|(name, much)| println!("{name} {:.0} %", much * 100.0));
         return;
     };
-    let words = steps(&o.shows);
-    if !words.contains(&step.word) {
-        let known = if words.is_empty() { "nothing is said about steps".into() } else { format!("there is {}", words.join(", ")) };
-        println!("nothing comes during {}: {known}", step.word);
-    }
+    known(o, step.word);
     let scene = o.scene();
     let much = scene.much_during(from, Some(step));
     for (n, s) in o.shows.iter().enumerate() {
@@ -603,7 +661,7 @@ fn judge(m: &Model, quarters: bool) {
         println!("thin: {} has {density:.2} pixels to a texel, no picture sees it well. {what}", f.name);
     }
     r.warnings.iter().for_each(|w| println!("{}", w.1));
-    built_in(m);
+    said += odd(m);
     let faces = r.textures.iter().filter(|t| t.base.is_some()).count();
     let found = match said + r.warnings.len() {
         0 => "nothing to complain about".to_string(),
@@ -728,17 +786,26 @@ fn show(m: &Model, r: &Remap) {
             );
         }
     }
+    if m.straighten.is_some_and(|s| m.faces.iter().any(|f| s.projects(f))) {
+        println!(
+            "lost: no fault here. Seen from the eye, a place has only so many pixels, and the further away it is the fewer. It says how much \
+             of the art one does not see there, and 90 % is usual a few squares ahead"
+        );
+    }
     unseen(m, r);
     r.warnings.iter().for_each(|w| println!("{}", w.1));
-    built_in(m);
+    odd(m);
 }
 
-/// Parts that depend on a shape the library has built in.
-fn built_in(m: &Model) {
+/// What is said and does nothing or is hardly meant, and parts that depend on a shape the library has built in. How many of the first.
+fn odd(m: &Model) -> usize {
+    let odd = export::odd(m);
+    odd.iter().for_each(|n| println!("{n}"));
     for (part, kind) in &m.built_in {
         let what = impure::export::Remark::BuiltIn(kind);
         println!("{}", export::Note { model: m.name.clone(), face: part.clone(), what });
     }
+    odd.len()
 }
 
 /// Pictures that have nothing for a face they are meant for, and why.

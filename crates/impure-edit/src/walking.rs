@@ -1,12 +1,12 @@
 //! Standing in an impure as in the game it is for: going on by the movements of the file, over a floor without end, holding any moment of
 //! them, and looking around where no game ever stands.
 
-use crate::ground::Look;
 use crate::paint::{self, color_of};
 use crate::state::{Object, State};
 use eframe::egui::{self, Color32, ComboBox, Key, Rect, Sense, Slider, Ui, pos2, vec2};
-use impure::glam::{Quat, Vec3, vec3};
+use impure::glam::{Vec3, vec3};
 use impure::object::{Movement, Show, Way, angles, steps, ways};
+use impure::stand::{Eye, Look, level, middle, square};
 
 /// What one does, the word files usually have for it, and the keys.
 const DOES: [(&str, &str, [Key; 2]); 6] = [
@@ -28,15 +28,6 @@ pub struct Off {
     pub ahead: f32,
     pub aside: f32,
     pub higher: f32,
-}
-
-/// Where the eye belongs: on its spot, and which way it looks there, in degrees to the left.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct Eye {
-    at: Vec3,
-    yaw: f32,
-    /// The file says it: the textures are made for it.
-    said: bool,
 }
 
 /// All that decides what one sees, but for the file.
@@ -181,11 +172,9 @@ impl Walk {
     fn seen(&self, shows: &[Show], eye: Eye) -> Seen {
         let way = self.leads(shows);
         let part = self.part.clamp(0.0, 1.0);
-        let (from, to) = (eye.on(self.over), eye.on(self.over != way.mirror));
-        let (now, off) = (along(way, part), self.off);
-        let yaw = from.yaw + level(to.yaw - from.yaw) * part;
-        let aside = Quat::from_rotation_y(yaw.to_radians()) * vec3(off.aside, off.higher, -off.ahead);
-        let look = Look { eye: now.place(from.at.lerp(to.at, part) + aside), yaw: now.turn + yaw - off.turned, pitch: off.up };
+        let off = self.off;
+        let there = eye.during(self.over, way, part, vec3(off.aside, off.higher, -off.ahead));
+        let look = Look { yaw: there.yaw - off.turned, pitch: off.up, ..there };
         let word = steps(shows).iter().position(|w| *w == self.said(shows)).unwrap_or(0);
         // As far as there is something each way, whichever way one goes from here.
         let far = square(shows).map_or(1e6, |s| s * crate::state::STEPS as f32 / 2.0);
@@ -200,64 +189,8 @@ impl Walk {
     }
 }
 
-impl Eye {
-    fn on(self, over: bool) -> Eye {
-        if over { Eye { at: vec3(-self.at.x, self.at.y, self.at.z), yaw: -self.yaw, ..self } } else { self }
-    }
-
-    /// How far a look is from it, and how many degrees around and up. `spot`: where it is.
-    fn away(self, look: Look, spot: Way) -> [f32; 3] {
-        let at = Way { mirror: false, ..spot }.place(self.at);
-        [look.eye.distance(at), level(look.yaw - self.yaw - spot.turn).abs(), look.pitch.abs()]
-    }
-}
-
-/// From -180 to 180.
-fn level(angle: f32) -> f32 {
-    (angle + 180.0).rem_euclid(360.0) - 180.0
-}
-
-/// How long the shortest step is that does not turn.
-fn square(shows: &[Show]) -> Option<f32> {
-    let all = steps(shows).into_iter().flat_map(|w| ways(shows, w)).filter(|w| level(w.1.turn) == 0.0);
-    all.map(|w| w.1.at.length()).filter(|l| *l > 0.0).min_by(f32::total_cmp)
-}
-
-/// What stays where it is if one only turns. None: no turn.
-fn middle(way: Way) -> Option<Vec3> {
-    let (sin, cos) = way.turn.to_radians().sin_cos();
-    let much = 2.0 * (1.0 - cos);
-    (much > 1e-6).then(|| vec3((1.0 - cos) * way.at.x + sin * way.at.z, 0.0, (1.0 - cos) * way.at.z - sin * way.at.x) / much)
-}
-
-/// So much of the way, as somebody goes it: straight on, or around the middle of the turn and slowly at both ends.
-fn along(way: Way, part: f32) -> Way {
-    let way = Way { mirror: false, turn: level(way.turn), ..way };
-    let Some(middle) = middle(way) else { return Way { turn: 0.0, at: way.at * part, ..way } };
-    let turned = Way { turn: way.turn * part * part * (3.0 - 2.0 * part), ..Way::HERE };
-    Way { at: middle - turned.place(middle) + Vec3::Y * way.at.y * part, ..turned }
-}
-
-/// Where the eye belongs: where the file has the one its textures are made for, or else about where somebody would stand.
 fn eye(o: &Object) -> Eye {
-    let own = || o.shows.iter().filter(|s| s.step.is_none());
-    for s in own() {
-        let how = o.model(s.model).and_then(|m| m.straighten).filter(|h| h.one_eye());
-        if let Some(at) = how.and_then(|h| h.eye_at) {
-            let way = Way { mirror: s.mirror, turn: s.turn, at: s.at };
-            return Eye { at: way.place(Vec3::from(at) * s.size), yaw: s.turn, said: true };
-        }
-    }
-    let faces = || o.scene.faces.iter().zip(&o.scene.of).filter(|(_, p)| o.shows[p.show].step.is_none()).map(|(f, _)| f);
-    let corners = || faces().flat_map(|f| f.corners.iter().copied());
-    let (least, most) = (corners().fold(Vec3::INFINITY, Vec3::min), corners().fold(Vec3::NEG_INFINITY, Vec3::max));
-    if !least.is_finite() || !most.is_finite() {
-        return Eye { at: vec3(0.0, 0.4, 0.0), yaw: 0.0, said: false };
-    }
-    // Above a floor, below a ceiling, half way between both.
-    let unit = square(&o.shows).unwrap_or((most - least).max_element() / 4.0);
-    let up = if most.y - least.y > 0.2 * unit { 0.0 } else { 0.4 * unit * faces().map(|f| f.normal().y).sum::<f32>().signum() };
-    Eye { at: vec3((least.x + most.x) / 2.0, (least.y + most.y) / 2.0 + up, most.z), yaw: 0.0, said: false }
+    Eye::of(&o.shows, &o.scene, |n| o.model(n).and_then(|m| m.straighten))
 }
 
 /// Whether the file has movements to go by.
@@ -517,9 +450,9 @@ fn amounts(all: impl Iterator<Item = f32>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ground::Ground;
     use impure::object::mixed;
     use impure::projection::{Projection, View};
+    use impure::stand::Ground;
 
     /// Two rows of three squares, red on the left and green on the right, every other one the other way round, as a floor made for one eye.
     const FLOOR: &str = "format = 1

@@ -1,9 +1,12 @@
-//! What somebody sees who stands in it: flat faces in a true camera, many of them and near ones as well. The library draws in small pieces, as
-//! its projections may bend what is straight. Here nothing bends, so for each line of the screen it is known at once from where to where a face
-//! is in it, and that is quick enough to walk.
+//! What somebody sees who stands in it, as in the game it is for: where their eye belongs, which way it goes during a movement, and what is before
+//! it. Flat faces in a true camera, many of them and near ones as well. Elsewhere the library draws in small pieces, as its projections may bend
+//! what is straight. Here nothing bends, so for each line of the screen it is known at once from where to where a face is in it, and that is quick
+//! enough to walk.
 
-use impure::geometry::Face;
-use impure::glam::{Mat3, Quat, Vec2, Vec3, vec2, vec3};
+use crate::geometry::Face;
+use crate::object::{Scene, Show, Way, steps, ways};
+use crate::straighten::Straighten;
+use glam::{Mat3, Quat, Vec2, Vec3, vec2, vec3};
 
 /// Where the eye is and which way it looks: around in degrees, more is further to the left, and up.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -19,6 +22,86 @@ impl Look {
         let turn = Quat::from_rotation_y(self.yaw.to_radians()) * Quat::from_rotation_x(self.pitch.to_radians());
         [turn * Vec3::X, turn * Vec3::NEG_Y, turn * Vec3::NEG_Z]
     }
+}
+
+/// Where the eye belongs: on its spot, and which way it looks there, in degrees to the left. It looks level.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Eye {
+    pub at: Vec3,
+    pub yaw: f32,
+    /// The file says it: the textures are made for it.
+    pub said: bool,
+}
+
+impl Eye {
+    /// Where the file has the one its textures are made for, or else about where somebody would stand. `scene`: of these `shows`. `how`: what is
+    /// said about straightening of a model, by its number.
+    pub fn of(shows: &[Show], scene: &Scene, how: impl Fn(usize) -> Option<Straighten>) -> Eye {
+        let own = || shows.iter().filter(|s| s.step.is_none());
+        for s in own() {
+            let how = how(s.model).filter(|h| h.one_eye());
+            if let Some(at) = how.and_then(|h| h.eye_at) {
+                let way = Way { mirror: s.mirror, turn: s.turn, at: s.at };
+                return Eye { at: way.place(Vec3::from(at) * s.size), yaw: s.turn, said: true };
+            }
+        }
+        let faces = || scene.faces.iter().zip(&scene.of).filter(|(_, p)| shows[p.show].step.is_none()).map(|(f, _)| f);
+        let corners = || faces().flat_map(|f| f.corners.iter().copied());
+        let (least, most) = (corners().fold(Vec3::INFINITY, Vec3::min), corners().fold(Vec3::NEG_INFINITY, Vec3::max));
+        if !least.is_finite() || !most.is_finite() {
+            return Eye { at: vec3(0.0, 0.4, 0.0), yaw: 0.0, said: false };
+        }
+        // Above a floor, below a ceiling, half way between both.
+        let unit = square(shows).unwrap_or((most - least).max_element() / 4.0);
+        let up = if most.y - least.y > 0.2 * unit { 0.0 } else { 0.4 * unit * faces().map(|f| f.normal().y).sum::<f32>().signum() };
+        Eye { at: vec3((least.x + most.x) / 2.0, (least.y + most.y) / 2.0 + up, most.z), yaw: 0.0, said: false }
+    }
+
+    /// The same during a movement that leads that way, so much of it done. `over`: whether the spot is turned over. `aside`: so far beside its
+    /// place, to the right, up and back.
+    pub fn during(self, over: bool, way: Way, part: f32, aside: Vec3) -> Look {
+        let (from, to, now) = (self.on(over), self.on(over != way.mirror), along(way, part));
+        let yaw = from.yaw + level(to.yaw - from.yaw) * part;
+        let aside = Quat::from_rotation_y(yaw.to_radians()) * aside;
+        Look { eye: now.place(from.at.lerp(to.at, part) + aside), yaw: now.turn + yaw, pitch: 0.0 }
+    }
+
+    /// On a spot that is turned over, if `over`.
+    pub fn on(self, over: bool) -> Eye {
+        if over { Eye { at: vec3(-self.at.x, self.at.y, self.at.z), yaw: -self.yaw, ..self } } else { self }
+    }
+
+    /// How far a look is from it, and how many degrees around and up. `spot`: where it is.
+    pub fn away(self, look: Look, spot: Way) -> [f32; 3] {
+        let at = Way { mirror: false, ..spot }.place(self.at);
+        [look.eye.distance(at), level(look.yaw - self.yaw - spot.turn).abs(), look.pitch.abs()]
+    }
+}
+
+/// From -180 to 180.
+pub fn level(angle: f32) -> f32 {
+    (angle + 180.0).rem_euclid(360.0) - 180.0
+}
+
+/// How long the shortest step is that does not turn.
+pub fn square(shows: &[Show]) -> Option<f32> {
+    let all = steps(shows).into_iter().flat_map(|w| ways(shows, w)).filter(|w| level(w.1.turn) == 0.0);
+    all.map(|w| w.1.at.length()).filter(|l| *l > 0.0).min_by(f32::total_cmp)
+}
+
+/// What stays where it is if one only turns. None: no turn.
+pub fn middle(way: Way) -> Option<Vec3> {
+    let (sin, cos) = way.turn.to_radians().sin_cos();
+    let much = 2.0 * (1.0 - cos);
+    (much > 1e-6).then(|| vec3((1.0 - cos) * way.at.x + sin * way.at.z, 0.0, (1.0 - cos) * way.at.z - sin * way.at.x) / much)
+}
+
+/// So much of the way, as somebody goes it: straight on, or around the middle of the turn and slowly at both ends.
+pub fn along(way: Way, part: f32) -> Way {
+    let way = Way { mirror: false, turn: level(way.turn), ..way };
+    let Some(middle) = middle(way) else { return Way { turn: 0.0, at: way.at * part, ..way } };
+    let turned = Way { turn: way.turn * part * part * (3.0 - 2.0 * part), ..Way::HERE };
+    Way { at: middle - turned.place(middle) + Vec3::Y * way.at.y * part, ..turned }
 }
 
 /// A triangle of a face as it is on the screen. What is linear there has three numbers: by x, by y, and at the upper left corner.
@@ -117,7 +200,7 @@ impl Piece {
     }
 }
 
-/// What is drawn: pictures to be mixed as [`Scene::pictures`](impure::object::Scene::pictures) has them, in this size, for something of width 1
+/// What is drawn: pictures to be mixed as [`Scene::pictures`](crate::object::Scene::pictures) has them, in this size, for something of width 1
 /// at distance 1 `focal` pixels wide.
 pub struct Ground<'a> {
     pub faces: &'a [Face],

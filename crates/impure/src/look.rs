@@ -4,10 +4,11 @@ use crate::Result;
 use crate::geometry::Face;
 use crate::image::{Image, Rgba};
 use crate::model::Model;
-use crate::object::{Impure, Movement, mixed};
+use crate::object::{Impure, Movement, Show, Way, angles, mixed, ways};
 use crate::projection::{Projection, View};
 use crate::raster::{Hit, Hits};
 use crate::remap::{Remap, Texture, seen};
+use crate::stand::{self, Eye, Ground};
 use glam::{Vec2, Vec3, vec2, vec3};
 
 /// Room for the numbers.
@@ -391,6 +392,63 @@ pub fn object_during(o: &Impure, r: &[Remap], yaw: f32, pitch: f32, plain: bool,
     outside(&thing, yaw, pitch, plain, |view, w, h| scene.blend_during(&textures, view, [yaw, pitch], step, true, w, h), color)
 }
 
+/// What [`from_eye`] is to show, beside the object.
+#[derive(Debug, Clone, Copy)]
+pub struct Stand<'a> {
+    pub step: Option<Movement<'a>>,
+    /// All of it is turned over on this spot. Then the word is for the other side.
+    pub over: bool,
+    /// How much one sees from the upper edge of the picture to the lower one, in degrees.
+    pub angle: f32,
+    pub size: [usize; 2],
+}
+
+impl Default for Stand<'_> {
+    /// As *Walk* in the editor shows it.
+    fn default() -> Self {
+        Stand { step: None, over: false, angle: 2.0 * (0.5f32 / 1.4).atan().to_degrees(), size: [1000, 750] }
+    }
+}
+
+/// What one sees who stands in it, from the [`Eye`] its textures are made for, with whatever goes on beyond its edge as far as one sees: a picture
+/// to be laid beside the one of the game. It is evenly bright, and each pixel is what lies at its middle. `r`: for each of its models that is
+/// shown.
+pub fn from_eye(o: &Impure, r: &[Remap], stand: Stand) -> (Image, Eye, stand::Look) {
+    /// So many steps each way.
+    const FAR: usize = 16;
+    let Stand { step, over, angle, size: [w, h] } = stand;
+    // Before it begins one stands.
+    let step = step.filter(|s| s.part > 0.0);
+    let eye = Eye::of(&o.shows, &o.scene(), |n| o.models[n].straighten);
+    let scene = if over { o.scene_mirrored() } else { o.scene() };
+    let shows: Vec<Show> = o.shows.iter().map(|s| if over { s.mirrored() } else { s.clone() }).collect();
+    let way = step.and_then(|s| ways(&shows, s.word).first().map(|w| w.1)).unwrap_or(Way::HERE);
+    let look = eye.during(over, way, step.map_or(0.0, |s| s.part), Vec3::ZERO);
+    let scene = scene.endless(FAR);
+    let pictures = scene.pictures(angles(look.eye), step);
+    let focal = h as f32 / 2.0 / (angle.to_radians() / 2.0).tan();
+    let ground = Ground { faces: &scene.faces, pictures: &pictures, look, focal, size: [w, h], far: f32::MAX };
+    let color = |n: usize, on: Vec2| {
+        let t = &r[scene.of[n].model].textures[scene.of[n].face];
+        t.px[t.texel(&scene.faces[n], on)].color
+    };
+    let px = ground.draw(
+        |n, on| color(n, on)[3] > 0,
+        |n| scene.of[n].show,
+        |n, on| {
+            let [r, g, b, _] = color(n, on);
+            [r, g, b, 255]
+        },
+    );
+    (Image { w, h, px: px.into_iter().map(on_back).collect() }, eye, look)
+}
+
+/// Before the background, as much as is there.
+fn on_back(c: Rgba) -> Rgba {
+    let over = |k: usize| ((u32::from(c[k]) * u32::from(c[3]) + u32::from(BACK[k]) * (255 - u32::from(c[3])) + 127) / 255) as u8;
+    [over(0), over(1), over(2), 255]
+}
+
 fn outside(
     t: &Thing,
     yaw: f32,
@@ -411,11 +469,7 @@ fn outside(
     let view = View::new(&camera, 0.0, [0.0; 3], 1.0, |_| None)?;
     let hits = seen(&view, w, h);
     let px = mixed(&hits, |h| Some(color(*h)).filter(|c| c[3] > 0).map(|c| [c[0], c[1], c[2], 255]));
-    let over = |c: Rgba, k: usize| ((u32::from(c[k]) * u32::from(c[3]) + u32::from(BACK[k]) * (255 - u32::from(c[3])) + 127) / 255) as u8;
-    let mut out = Image::from_fn(w, h, |x, y| {
-        let c = px[y * w + x];
-        [over(c, 0), over(c, 1), over(c, 2), 255]
-    });
+    let mut out = Image::from_fn(w, h, |x, y| on_back(px[y * w + x]));
     if !plain {
         let place = |f: usize, on: Vec2| view.place(t.faces[f].at(on), f, on).map(|p| p.truncate());
         let faces: Vec<usize> = (0..t.faces.len()).filter(|&f| t.there[f] && looks_here(&view, t.faces, f)).collect();

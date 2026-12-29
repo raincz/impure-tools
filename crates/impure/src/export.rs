@@ -94,7 +94,17 @@ pub enum Remark {
     Patch(String),
     /// The shape of this part is of a kind that is built in, and those will go: `impure own` keeps it as geometry of the model's own.
     BuiltIn(&'static str),
+    /// `overhang` was said of it and does nothing, as it fills its texture, or is bent.
+    NoOverhang,
+    /// The model, or its `straighten`, has pixels so many times as high as wide, which hardly any game has.
+    Tall(f32),
+    /// A hole in a model that nothing shows, and that is only there for the pictures others take from it. Whatever of that is still a hole where
+    /// it is seen is said of those once more. So this is none by itself.
+    Within(Box<Remark>),
 }
+
+/// So many times as high as wide pixels are in games, with room to spare: 1.2 on many old screens, 2 on tiles seen from aside.
+const USUAL: std::ops::RangeInclusive<f32> = 0.4..=2.5;
 
 impl Remark {
     /// Whether one could look through it where a surface was meant, be it all of a face or a part of it.
@@ -104,7 +114,11 @@ impl Remark {
 
     /// Whether it is less than one would see: a texel or two at an edge.
     pub fn is_little(&self) -> bool {
-        matches!(self, Remark::Open(part) | Remark::Filled(part) if *part < 0.001)
+        match self {
+            Remark::Open(part) | Remark::Filled(part) => *part < 0.001,
+            Remark::Within(what) => what.is_little(),
+            _ => false,
+        }
     }
 }
 
@@ -118,6 +132,26 @@ impl std::fmt::Display for Note {
             Remark::Filled(part) => write!(f, "{:.1} % of {face} is filled from what is beside it", part * 100.0),
             Remark::Unseen(picture, why) => write!(f, "{picture} is meant for {face}, but {why}"),
             Remark::Patch(text) => write!(f, "{text}"),
+            Remark::NoOverhang => {
+                write!(
+                    f,
+                    "overhang does nothing for {face}: only a flat face that does not fill its texture has something to stand out into"
+                )
+            }
+            Remark::Tall(tall) => write!(
+                f,
+                "tall = {tall} makes pixels {:.1} times as {}, which hardly any game has. Is that meant?",
+                tall.max(1.0 / tall),
+                if *tall > 1.0 { "high as wide" } else { "wide as high" }
+            ),
+            Remark::Within(what) => {
+                let what = match &**what {
+                    Remark::Open(part) => format!("{:.1} % of {face} is open", part * 100.0),
+                    Remark::LeftOut => format!("nothing is on {face}"),
+                    _ => Note { model: String::new(), face: face.clone(), what: (**what).clone() }.to_string(),
+                };
+                write!(f, "{what}. Only other models have pictures from it, so it matters only if these are open as well")
+            }
             Remark::BuiltIn(kind) => {
                 let part = if face.is_empty() { "a part" } else { face };
                 write!(
@@ -219,7 +253,9 @@ fn baked(o: &Impure, done: &[Option<Remap>]) -> Result<Baked> {
         }
         let Some(r) = r else {
             // What may be a mistake in it is one in all that have a picture of it.
-            out.notes.extend(cut_from(o, n).iter().flat_map(|c| c.notes.iter().cloned()));
+            let within =
+                |n: &Note| if n.what.is_hole() { Note { what: Remark::Within(Box::new(n.what.clone())), ..n.clone() } } else { n.clone() };
+            out.notes.extend(cut_from(o, n).iter().flat_map(|c| c.notes.iter().map(within)));
             there.push(false);
             continue;
         };
@@ -281,6 +317,18 @@ fn parted(m: &Model, r: &Remap) -> (Vec<usize>, Vec<usize>) {
     (0..m.faces.len()).partition(|&n| r.textures[n].px.iter().all(|t| t.color[3] == 0))
 }
 
+/// What is said of a model that does nothing, or is hardly meant.
+pub fn odd(m: &Model) -> Vec<Note> {
+    if m.resolved {
+        return Vec::new();
+    }
+    let note = |face: &str, what: Remark| Note { model: m.name.clone(), face: face.into(), what };
+    let tall = [Some(m.tall), m.straighten.filter(|s| !s.off).and_then(|s| s.tall)];
+    let tall = tall.into_iter().flatten().filter(|t| !USUAL.contains(t)).map(|t| note("", Remark::Tall(t)));
+    let over = m.faces.iter().zip(&m.wishes).filter(|(f, w)| w.overhang && !f.overhang).map(|(f, _)| note(&f.name, Remark::NoOverhang));
+    tall.chain(over).collect()
+}
+
 /// What there is to say about a model.
 pub(crate) fn remarks(m: &Model, r: &Remap) -> Vec<Note> {
     let mut out = Vec::new();
@@ -302,6 +350,7 @@ pub(crate) fn remarks(m: &Model, r: &Remap) -> Vec<Note> {
             }
         }
     }
+    out.extend(odd(m));
     out.extend(m.built_in.iter().map(|(p, kind)| Note { model: m.name.clone(), face: p.clone(), what: Remark::BuiltIn(kind) }));
     out
 }
