@@ -19,6 +19,7 @@ pub enum Key {
     Side { version: usize, picture: usize, side: Side, frame: usize, faint: bool },
     Model { version: usize, frame: usize, colors: Colors, seams: bool, orbit: Orbit, size: [usize; 2] },
     Whole { version: usize, frame: usize, colors: Colors, clear: bool, orbit: Orbit, size: [usize; 2] },
+    Mask { version: usize, picture: usize, filter: usize, frame: usize },
     Walk { version: usize, frame: usize, colors: Colors, clear: bool, seen: crate::walking::Seen, size: [usize; 2] },
 }
 
@@ -159,6 +160,28 @@ pub fn still(ctx: &egui::Context, s: &mut State) -> Option<egui::TextureId> {
         let look = |i: usize| filters.look(sheet?, None, Vec2::new((i % p.image.w) as f32 + 0.5, (i / p.image.w) as f32 + 0.5));
         let color = |c: Rgba| Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3]);
         image(p.image.w, p.image.h, (0..p.image.px.len()).map(|i| look(i).map_or(Color32::TRANSPARENT, |l| color(l.1))).collect())
+    };
+    Some(s.cache.get(ctx, Place::Match, key, draw))
+}
+
+/// The chosen picture with all of its filters but this mask, the `n`th that is in use, as `face` has it. What the mask takes away is dark and
+/// reddish, so that one sees what could be put back.
+pub fn masked(ctx: &egui::Context, s: &mut State, n: usize, face: Option<usize>) -> Option<egui::TextureId> {
+    let key = Key::Mask { version: s.version, picture: s.picture, filter: n, frame: s.play.frame };
+    let p = s.loaded.as_ref()?.model.pictures.get(s.picture)?;
+    let draw = || {
+        let (filters, later, wide) = (p.filters.without(n), p.filters.after(n), p.image.w as f32);
+        let (sheet, mask) = (p.sheet(s.play.frame), p.filters.mask(n));
+        let one = |i: usize| {
+            let at = Vec2::new((i % p.image.w) as f32 + 0.5, (i / p.image.w) as f32 + 0.5);
+            let Some([r, g, b, a]) = sheet.and_then(|s| filters.look(s, face, at)).map(|l| l.1) else { return Color32::TRANSPARENT };
+            if mask.is_none_or(|m| m.has(later.back(face, at, wide))) {
+                return Color32::from_rgba_unmultiplied(r, g, b, a);
+            }
+            let light = ((u32::from(r) * 2 + u32::from(g) * 5 + u32::from(b)) / 8) as u8;
+            Color32::from_rgba_unmultiplied(60 + light / 4, 14 + light / 6, 24 + light / 6, a)
+        };
+        image(p.image.w, p.image.h, (0..p.image.px.len()).map(one).collect())
     };
     Some(s.cache.get(ctx, Place::Match, key, draw))
 }

@@ -522,7 +522,7 @@ fn cuts(ui: &mut Ui, s: &mut State, part: usize) {
 }
 
 /// New filters, with values one can begin with. `w` and `h`: of the picture.
-fn new_filters(w: usize, h: usize) -> [(&'static str, &'static str, String); 10] {
+fn new_filters(w: usize, h: usize, sheet: Option<&str>) -> [(&'static str, &'static str, String); 11] {
     let (x, y) = (w / 2, h / 2);
     [
         (
@@ -540,6 +540,14 @@ fn new_filters(w: usize, h: usize) -> [(&'static str, &'static str, String); 10]
             "Trim",
             "Takes away what is to the right of a line that goes up; double click on the line for another corner",
             format!("{{ kind = \"trim\", line = [[{x}, {h}], [{x}, {y}], [{x}, 0]] }}"),
+        ),
+        (
+            "Mask",
+            "Any shape, with a brush: take away what does not belong there, and put it back. If a sheet is chosen it is for that one only",
+            {
+                let faces = sheet.map_or(String::new(), |f| format!("faces = [{f:?}], "));
+                format!("{{ kind = \"mask\", {faces}rows = [[0, 0, {w}]] }}")
+            },
         ),
         (
             "Flood",
@@ -570,6 +578,7 @@ pub fn picture(ui: &mut Ui, s: &mut State) {
     let mut out = Vec::new();
     let faces = l.model.faces.clone();
     let name = p.name.clone();
+    let sheet = Some(&faces[s.face]).filter(|f| f.sheet).map(|f| f.name.clone());
     ui.horizontal_wrapped(|ui| {
         ui.strong(&name);
         for (button, what, mirrored) in [
@@ -610,7 +619,7 @@ pub fn picture(ui: &mut Ui, s: &mut State) {
                 s.open_anchors(false);
                 ui.close();
             }
-            for (name, what, text) in new_filters(w, h) {
+            for (name, what, text) in new_filters(w, h, sheet.as_deref()) {
                 if ui.button(name).on_hover_text(what).clicked() {
                     s.done();
                     s.edit("add", |d| d.add_filter(k, &text).map(|_| ()));
@@ -688,7 +697,7 @@ pub fn picture(ui: &mut Ui, s: &mut State) {
         });
         if s.filter == Some(i) {
             ui.indent(i, |ui| {
-                table(ui, &here, f, &["kind", "off"], &mut out);
+                table(ui, &here, f, &["kind", "off", "rows"], &mut out);
                 if f.get("kind").and_then(Value::as_str) == Some("stretch") && !f.contains_key("soft") {
                     ui.horizontal(|ui| {
                         ui.weak("soft");

@@ -10,8 +10,9 @@ use impure::image::Image;
 use impure::look::{self, Look, Mirrored, Stand, shown, taken};
 use impure::model::Model;
 use impure::object::{Cutouts, FORMAT, Impure, Movement, VERSION, models, read, sources, steps, ways};
+use impure::projection::Edge;
 use impure::remap::{Remap, Sight, Source, drawn, lost, patch, remap, with_neighbours};
-use impure::slice::propose;
+use impure::slice::{back_to, cut_from, propose};
 use std::path::{Path, PathBuf};
 
 const USAGE: &str = "\
@@ -60,6 +61,13 @@ export, look from and judge take the whole file as well.
                                       and looks the same from everywhere, 2 for what does so from behind only
   cut MODEL PICTURE PART [--turned]   where to cut a picture for the sheets of a part, and how far back each stands: a proposal, to be
                                       put into the model by hand; --turned: the near end is on the right
+  cut MODEL PICTURE PART --from EDGE --within FAR [--write]
+                                      sheets cut where they stand, in any direction: EDGE is the one they are held at, top for what hangs, bottom
+                                      for what stands on the ground, left or right for what stands out of a wall, as one sees them from outside. Each
+                                      keeps what is between that and the darkest line beside it, not more than FAR away in units of space. PART may
+                                      also be a single sheet; --write: into the model, as masks, to be corrected with the brush of the editor
+  depth MODEL PICTURE SHEET EDGE X Y [--write]
+                                      how far back a sheet has to go for that edge to be drawn at this pixel of the file; --write: it goes there
   patch MODEL FACE EDITED.png OUT.png what was changed by hand in an exported texture, as a patch
 
 --straighten HOW: show, look, judge and export as if every model said so: off, on, or such as size=2,fine=4,mix
@@ -96,6 +104,7 @@ fn run() -> Result<()> {
     let mut step: Option<(String, f32)> = None;
     let mut stand = Stand::default();
     let mut stands = false;
+    let (mut from, mut within): (Option<Edge>, Option<f32>) = (None, None);
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -114,6 +123,11 @@ fn run() -> Result<()> {
                 let two = args.next().and_then(|s| s.rsplit_once('=').and_then(|(w, p)| Some((w.to_string(), p.parse().ok()?))));
                 let two = two.filter(|(_, p)| (0.0..=1.0).contains(p));
                 step = Some(two.ok_or("--step needs a word and how much of that is done, from 0 to 1, such as ahead=0.4")?);
+            }
+            "--from" => from = Some(edge(&args.next().unwrap_or_default())?),
+            "--within" => {
+                let far = args.next().and_then(|a| a.parse().ok()).filter(|a: &f32| *a > 0.0 && a.is_finite());
+                within = Some(far.ok_or("--within needs how far a sheet may reach, such as 0.06")?);
             }
             "--angle" => {
                 let angle: Option<f32> = args.next().and_then(|a| a.parse().ok()).filter(|a| (1.0..=170.0).contains(a));
@@ -234,7 +248,18 @@ fn run() -> Result<()> {
             let m = load(file)?;
             let n = m.pictures.iter().position(|p| p.name == picture).ok_or_else(|| format!("there is no picture {picture}"))?;
             match look::laid(&m, n, Vec2::new(x.parse()?, y.parse()?)) {
-                Some((f, on)) => println!("{} [{}, {}]", m.faces[f].name, round(on.x), round(on.y)),
+                Some((f, on)) => {
+                    let at = m.faces[f].at(on * m.faces[f].size);
+                    println!(
+                        "{} [{}, {}], in space [{}, {}, {}]",
+                        m.faces[f].name,
+                        round(on.x),
+                        round(on.y),
+                        round(at.x),
+                        round(at.y),
+                        round(at.z)
+                    );
+                }
                 None => println!("on no face"),
             }
         }
@@ -370,6 +395,67 @@ fn run() -> Result<()> {
             }
             if found.measured < knobs.len() {
                 println!("{} numbers from {} measurements: not all of them are determined, tie more places", knobs.len(), found.measured);
+            }
+        }
+        ["cut", file, picture, part] if from.is_some() || within.is_some() => {
+            let (Some(from), Some(within)) = (from, within) else {
+                return Err("cut needs both: --from top, bottom, left or right, and --within how far".into());
+            };
+            let m = load(file)?;
+            let k = m.pictures.iter().position(|p| p.name == picture).ok_or_else(|| format!("there is no picture {picture}"))?;
+            let own = |n: &str| n == part || n.rsplit_once('.').is_some_and(|n| n.0 == part);
+            let sheets: Vec<usize> = (0..m.faces.len()).filter(|&f| m.faces[f].sheet && own(&m.faces[f].name)).collect();
+            if sheets.is_empty() {
+                return Err(format!("{part} has no sheets").into());
+            }
+            let made = cut_from(&m, k, &sheets, from, within);
+            if made.is_empty() {
+                return Err(format!("{picture} shows nothing of {part} there").into());
+            }
+            for c in &made {
+                let straight = if c.at_limit > 0.25 {
+                    ": straight there, as no gap was found before. Let it reach further, or use the brush"
+                } else {
+                    ""
+                };
+                println!("{}: {:.0} % of its line is as far out as it may be{straight}", m.faces[c.face].name, c.at_limit * 100.0);
+            }
+            if !write {
+                println!("\nNothing is written. With --write each becomes a mask in {file}");
+                return Ok(());
+            }
+            let (o, mut d) = open(file)?.document()?;
+            for c in &made {
+                // Somebody may have corrected it.
+                if m.pictures[k].is_masked(c.face) {
+                    return Err(format!(
+                        "{} has a mask in {picture} already: take that out first, if it is to be made anew",
+                        m.faces[c.face].name
+                    )
+                    .into());
+                }
+                d.add_filter(k, &format!("{{ kind = \"mask\", faces = [{:?}], rows = {} }}", m.faces[c.face].name, c.mask.text()))?;
+            }
+            // Only what can be loaded again is written.
+            Impure::parse(&d.text(), &o, |f| Image::load(&art.or(o.parent()).unwrap_or(Path::new("")).join(f)))?;
+            std::fs::write(&o, d.text())?;
+            println!("\n{} masks written into {file}. Look at it from aside, and correct them in the editor", made.len());
+        }
+        ["depth", file, picture, sheet, held, x, y] => {
+            let m = load(file)?;
+            let k = m.pictures.iter().position(|p| p.name == picture).ok_or_else(|| format!("there is no picture {picture}"))?;
+            let f = m.faces.iter().position(|f| f.name == sheet).ok_or_else(|| format!("there is no face {sheet}"))?;
+            let p = &m.pictures[k];
+            let at = p.filters.forth(Some(f), Vec2::new(x.parse()?, y.parse()?), p.image.w as f32);
+            let by = back_to(&m, k, f, edge(held)?, at)
+                .ok_or_else(|| format!("the {held} edge of {sheet} never comes to that pixel, however far it goes"))?;
+            println!("{sheet} has to go {:.4} {}", by.abs(), if by < 0.0 { "to the front" } else { "back" });
+            if write {
+                let (o, mut d) = open(file)?.document()?;
+                d.move_back(sheet, by.into())?;
+                Impure::parse(&d.text(), &o, |f| Image::load(&art.or(o.parent()).unwrap_or(Path::new("")).join(f)))?;
+                std::fs::write(&o, d.text())?;
+                println!("written into {file}");
             }
         }
         ["cut", file, picture, part] => {
@@ -576,6 +662,17 @@ fn parts(text: &str) -> Vec<&str> {
         c == ',' && deep == 0
     };
     text.split(at).collect()
+}
+
+/// As one sees a face from outside.
+fn edge(word: &str) -> Result<Edge> {
+    Ok(match word {
+        "top" => Edge::Top,
+        "bottom" => Edge::Bottom,
+        "left" => Edge::Left,
+        "right" => Edge::Right,
+        _ => return Err(format!("which edge is {word}? top, bottom, left or right").into()),
+    })
 }
 
 /// `off`, or `size=2,fine=4,mix`, as it would stand in the file.

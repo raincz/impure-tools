@@ -29,6 +29,7 @@ pub mod image;
 pub mod imposter;
 pub mod judge;
 pub mod look;
+pub mod mask;
 pub mod mesh;
 pub mod model;
 pub mod object;

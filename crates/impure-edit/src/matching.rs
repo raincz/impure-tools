@@ -6,12 +6,12 @@ use crate::state::State;
 use crate::ui::{Shown, model, outline};
 use eframe::egui::{self, Align2, Color32, FontId, Painter, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 use impure::edit::{Document, Step};
-use impure::filter::{Filter, FilterSpec};
+use impure::filter::{Chain, Filter, FilterSpec};
 use impure::fit::{another_kind, fit, groups};
 use impure::flood::{Colors, Start};
 use impure::geometry::Face;
 use impure::glam::Vec2;
-use impure::image::Rgba;
+use impure::image::{Image, Rgba};
 use impure::judge::turned;
 use impure::look::looks_here;
 use impure::model::{Model, apart};
@@ -476,6 +476,60 @@ fn pending(ui: &Ui, painter: &Painter, places: &[Option<Pos2>]) -> (Option<(usiz
     (moved, clicked, gone)
 }
 
+/// Where the picture lies on the screen, to be moved and made larger with the mouse.
+pub struct Laid {
+    middle: Pos2,
+    /// Of what there is of it.
+    center: Vec2,
+    pub scale: f32,
+    tall: f32,
+}
+
+impl Laid {
+    /// `on`: only this part of it is to fill the room to begin with, from its upper left corner to its lower right one; then a double click
+    /// does not bring it back there, as that may be two dabs with a brush.
+    pub fn new(
+        ui: &Ui,
+        r: &egui::Response,
+        m: &mut crate::state::Matching,
+        image: &Image,
+        filters: &Chain,
+        tall: f32,
+        on: Option<[Vec2; 2]>,
+    ) -> Laid {
+        let (rect, w, h) = (r.rect, image.w as f32, image.h as f32);
+        // What there is of it, with a little around.
+        let there = (0..image.px.len()).filter(|&i| image.px[i][3] > 0).map(|i| Vec2::new((i % image.w) as f32, (i / image.w) as f32));
+        let there = there.map(|q| filters.forth(None, q + 0.5, w));
+        let (least, most) = there.fold((Vec2::splat(f32::MAX), Vec2::splat(f32::MIN)), |(a, b), q| (a.min(q), b.max(q)));
+        let (least, most) = if least.x > most.x { (Vec2::ZERO, Vec2::new(w, h)) } else { (least - 6.0, most + 6.0) };
+        let [least, most] = on.unwrap_or([least, most]);
+        let (size, center) = ((most - least).max(Vec2::ONE), (least + most) / 2.0);
+        let fits = (rect.width() / size.x).min(rect.height() / size.y / tall);
+        if on.is_none() && r.double_clicked() {
+            (m.zoom, m.shift) = (1.0, [0.0; 2]);
+        }
+        if let Some(at) = r.hover_pos() {
+            let new = (m.zoom * (ui.input(|i| i.smooth_scroll_delta().y) * 0.004).exp()).clamp(0.1, 40.0);
+            let from = at - rect.center() - egui::Vec2::from(m.shift);
+            m.shift = (egui::Vec2::from(m.shift) - from * (new / m.zoom - 1.0)).into();
+            m.zoom = new;
+        }
+        if r.dragged_by(egui::PointerButton::Secondary) || r.dragged_by(egui::PointerButton::Middle) {
+            m.shift = (egui::Vec2::from(m.shift) + r.drag_delta()).into();
+        }
+        Laid { middle: rect.center() + egui::Vec2::from(m.shift), center, scale: fits * m.zoom, tall }
+    }
+
+    pub fn screen(&self, p: Vec2) -> Pos2 {
+        self.middle + vec2(p.x - self.center.x, (p.y - self.center.y) * self.tall) * self.scale
+    }
+
+    pub fn back(&self, at: Pos2) -> Vec2 {
+        Vec2::new((at.x - self.middle.x) / self.scale, (at.y - self.middle.y) / self.scale / self.tall) + self.center
+    }
+}
+
 fn picture(ui: &mut Ui, s: &mut State, kind: &str) {
     let k = s.picture;
     let Some(id) = (if kind == "anchors" { paint::still(ui.ctx(), s) } else { paint::matched(ui.ctx(), s) }) else { return };
@@ -484,30 +538,8 @@ fn picture(ui: &mut Ui, s: &mut State, kind: &str) {
     let (p, tall) = (&l.model.pictures[k], l.model.tall);
     let (w, h) = (p.image.w as f32, p.image.h as f32);
     let filters = if kind == "anchors" { p.filters.without_anchors() } else { p.filters.clone() };
-    // What there is of it, with a little around.
-    let there = (0..p.image.px.len()).filter(|&i| p.image.px[i][3] > 0).map(|i| Vec2::new((i % p.image.w) as f32, (i / p.image.w) as f32));
-    let there = there.map(|q| filters.forth(None, q + 0.5, w));
-    let (least, most) = there.fold((Vec2::splat(f32::MAX), Vec2::splat(f32::MIN)), |(a, b), q| (a.min(q), b.max(q)));
-    let (least, most) = if least.x > most.x { (Vec2::ZERO, Vec2::new(w, h)) } else { (least - 6.0, most + 6.0) };
-    let (size, center) = (most - least, (least + most) / 2.0);
-    let fits = (rect.width() / size.x).min(rect.height() / size.y / tall);
-
-    let m = &mut s.matching;
-    if r.double_clicked() {
-        (m.zoom, m.shift) = (1.0, [0.0; 2]);
-    }
-    if let Some(at) = r.hover_pos() {
-        let new = (m.zoom * (ui.input(|i| i.smooth_scroll_delta().y) * 0.004).exp()).clamp(0.3, 40.0);
-        let from = at - rect.center() - egui::Vec2::from(m.shift);
-        m.shift = (egui::Vec2::from(m.shift) - from * (new / m.zoom - 1.0)).into();
-        m.zoom = new;
-    }
-    if r.dragged_by(egui::PointerButton::Secondary) || r.dragged_by(egui::PointerButton::Middle) {
-        m.shift = (egui::Vec2::from(m.shift) + r.drag_delta()).into();
-    }
-    let (scale, middle) = (fits * m.zoom, rect.center() + egui::Vec2::from(m.shift));
-    let screen = |p: Vec2| middle + vec2(p.x - center.x, (p.y - center.y) * tall) * scale;
-    let back = |at: Pos2| Vec2::new((at.x - middle.x) / scale, (at.y - middle.y) / scale / tall) + center;
+    let v = Laid::new(ui, &r, &mut s.matching, &p.image, &filters, tall, None);
+    let (screen, back) = (|p: Vec2| v.screen(p), |at: Pos2| v.back(at));
 
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, Color32::from_gray(40));

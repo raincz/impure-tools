@@ -337,6 +337,7 @@ They work from the first to the last, each on what the one before made, and plac
 | `crop` | `rect = [left, top, right, bottom]`: what there is of it. Beyond, nothing is known |
 | `cut` | `rect`: a part that is not to be used |
 | `trim` | `line = [[x, y], ...]`, with as many corners as one likes, going on straight beyond its ends. What is to the right hand of who goes along it is taken away. Going up: what is right of it; down: what is left of it. Going from left to right: what is below it, for something that hangs; from right to left: what is above it, for something that stands |
+| `mask` | any shape, with as many holes as one likes: [below](#a-mask) |
 | `mirror` | turned over, left and right, around the middle of the picture. The projection does not change with it; for the other half of an even thing there is *Duplicate mirrored* |
 | `flood` | `color`, `near`: see-through where it is of this colour and hangs together with the outside, or with places one says: [below](#filling-from-somewhere) |
 | `stretch` | see below |
@@ -348,6 +349,25 @@ They work from the first to the last, each on what the one before made, and plac
 | `minus` | `file`, `near`: see-through where that picture has the same colour, or so near to it. What is left is only in this one, [below](#bars-before-something). It has to be as large; both are compared as they are in their files, pixel for pixel, whatever other filters do |
 
 A **stretch** moves a `line` with two ends square to itself, `by` so many pixels: to the right hand of who goes along it, so down for a line from left to right. What is beside it gives way as far as `reach` says, on the side it comes from and on the side it goes to. A far reach stretches much a little, a near one little and much. It has to be longer than the move, or the picture would be folded over. Beyond its ends it comes to nothing within `fade` pixels (8). `soft = true`: most of it beside the line and hardly any at the end of its reach.
+
+### A mask
+
+    { kind = "mask", faces = ["layer.2"], rows = [
+        [0, 0, 208],
+        [24, 0, 15, 19, 34, 41, 208],
+        [27, 55, 84, 111, 123],
+        [31],
+    ] }
+
+What stays of a picture, pixel by pixel. It is a part of the model like any other, so nothing has to come along with the file. **Mostly nobody writes it**: `impure cut` makes one, and the brush of the editor corrects it.
+
+- **`rows`**: each begins with the number of a row of pixels, from 0. After it come pairs, from where to where pixels stay, as with the edges of a `crop`: `0, 15` are the pixels 0 to 14. It holds for all rows below as well, until the next one that is listed. Here row 24 to 26 are alike, and from row 31 on nothing stays. Above the first one nothing does either.
+- **`file`** instead of `rows`: a picture as large as this one, made in any other program. What is see-through in it goes, so a copy of the art with parts erased will do. If nothing in it is see-through and all is grey, it is a map in black and white, and the dark goes. From SVG, export a PNG. With the first stroke of the editor's brush it becomes `rows`, and the file is not needed any more.
+- **A pixel is there or not.** Nothing is half see-through.
+- **Its places are those of the picture where the mask stands among the filters**, as with `trim`. What it takes away is not known, so another picture may still fill it.
+- **For what**: sheets of any form, such as stones, stalagmites, leaves; a layer over all of the view with holes in it, to walk through; a stain in the art. For a straight edge or a rectangle `trim`, `crop` and `cut` are shorter.
+
+**In the editor**: *Add*, *Mask* at the filters of a picture. If a sheet is chosen, it is for that one. *Erase* and *Put back* go over the picture with a brush, *X* changes between both, *[* and *]* make it smaller and larger. What is gone is shown dark red, and the model beside it changes at once; *all models* shows the whole object there. *Depth* moves the sheet to where one of its edges is drawn at the mouse. The same mask on another picture, such as one with `weight = 0` that fills a margin, has to be written there as well.
 
 ## Several frames
 
@@ -605,9 +625,17 @@ Rock, rubble, grass or a wood has no surface to put a picture on. Taken apart in
 
 **A picture goes through all sheets of a stack**, as if the others were not there; only solid things hide something from them. So without any cut each sheet has the whole picture. A `trim` for one sheet (`faces = ["rock.2"]`) says where it ends. If that is all, each sheet has its own piece and also all that stands before it, and there is no hole behind the nearer ones when one looks from aside. If the same thing should not be seen twice, trim the other side as well; what is then open can be filled or left open.
 
-*Cut up* in the editor, in the shape of a chosen sheet, makes a first proposal for the picture chosen on the left; `impure cut MODEL PICTURE PART` prints the same. It cuts from top to bottom along what is dark, for what stands on the ground, and puts each sheet where its foot is drawn there. A foot that is beyond the picture's edge is only guessed at from the others. With *turned* the near end is on the right. For what hangs, lines go across: write the `trim` by hand, from left to right along the lower edge of the stones.
+**To cut them**, in any direction:
 
-**Cuts need not be exact.** Standing still the stack looks like the picture it was cut from, wherever the lines run, and in motion the movement hides the rest. A line of a few corners along a dark seam is enough.
+    impure cut MODEL PICTURE PART --from top --within 0.07 --write
+
+`--from` is the edge the sheets are held at, as one sees them from outside: `top` for what hangs, `bottom` for what stands on the ground, `left` or `right` for what stands out of a wall. Each sheet keeps what is between that edge and the darkest line beside it, no further away than `--within`, in units of space. It goes by where the sheets stand, so put them there first. The outcome is a [mask](#a-mask) for each, to be corrected with the brush of the editor. A mask that is there already is never written over. It says how much of a line is as far out as it may be: there it found no gap, and is straight.
+
+`impure depth MODEL PICTURE SHEET top X Y --write` moves a sheet to where that edge of it is drawn at this pixel of the file: where a stone meets the ceiling, or the floor. In the editor it is *Depth*.
+
+There is an older way for what stands on the ground beside a path: *Cut up*, in the shape of a chosen sheet, or `impure cut MODEL PICTURE PART` without more. It cuts from top to bottom with `trim`, and proposes how far back each sheet stands by its foot; with *turned* the near end is on the right.
+
+**Cuts need not be exact.** Standing still the stack looks like the picture it was cut from, wherever the lines run, and in motion the movement hides the rest. A mask that is only roughly right is enough. What one does see is a long straight edge.
 
 **Nothing can check the depths.** From the picture's own place the stack looks like the picture, however far apart the sheets stand. Look at it from aside, and in motion.
 

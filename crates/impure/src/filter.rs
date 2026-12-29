@@ -5,6 +5,7 @@
 use crate::Result;
 use crate::flood::{Colors, Side, Start, flood};
 use crate::image::{Image, Rgba};
+use crate::mask::Mask;
 use glam::{DVec2, Vec2, vec2};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -51,6 +52,14 @@ pub enum Filter {
     /// be used: what is right of it, if it goes up.
     Trim {
         line: Vec<[f32; 2]>,
+    },
+    /// Only what a [mask](crate::mask) leaves of it. Either a picture as large as its own, or written out in `rows`.
+    Mask {
+        file: Option<PathBuf>,
+        rows: Option<Vec<Vec<u32>>>,
+        /// Made of these when the model is put together.
+        #[serde(skip)]
+        made: Option<Arc<Mask>>,
     },
     /// Turned over, left and right.
     Mirror {},
@@ -341,6 +350,9 @@ impl Filter {
                 Ok(())
             }
             Filter::Trim { line } if line.len() < 2 || line.first() == line.last() => Err("the line of a trim needs two ends".into()),
+            Filter::Mask { file: None, rows: Some(rows), .. } => Mask::check(rows),
+            Filter::Mask { file: Some(_), rows: None, .. } => Ok(()),
+            Filter::Mask { .. } => Err("a mask needs either a file or rows".into()),
             Filter::Anchors { reach, .. } if *reach < 0.0 || !reach.is_finite() => Err("reach cannot be less than 0".into()),
             Filter::Key { near, .. } | Filter::Minus { near, .. } | Filter::Flood { near, .. } if near.is_nan() || *near < 0.0 => {
                 Err("near cannot be less than 0".into())
@@ -384,9 +396,16 @@ impl Chain {
         Ok(Chain { filters: specs.iter().filter(|f| !f.off).map(one).collect::<Result<_>>()? })
     }
 
-    /// Read the pictures some filters compare with, which have to be as large as their own.
+    /// Read the pictures some filters compare with or are cut out by, which have to be as large as their own.
     pub(crate) fn read(&mut self, size: [usize; 2], mut picture: impl FnMut(&Path) -> Result<Image>) -> Result<()> {
         for (f, _) in &mut self.filters {
+            if let Filter::Mask { file, rows, made } = f {
+                let mask = match (file, rows) {
+                    (Some(f), _) => Mask::of(&picture(f)?).sized(size).map_err(|e| format!("mask {}: {e}", f.display()))?,
+                    (_, rows) => Mask::from_rows(rows.as_deref().unwrap_or_default(), size[0], size[1]),
+                };
+                *made = Some(Arc::new(mask));
+            }
             if let Filter::Minus { file, other, .. } = f {
                 let image = picture(file)?;
                 if [image.w, image.h] != size {
@@ -401,7 +420,10 @@ impl Chain {
 
     /// The files other than its own that a picture needs.
     pub fn files(&self) -> impl Iterator<Item = &PathBuf> {
-        self.filters.iter().filter_map(|(f, _)| if let Filter::Minus { file, .. } = f { Some(file) } else { None })
+        self.filters.iter().filter_map(|(f, _)| match f {
+            Filter::Minus { file, .. } | Filter::Mask { file: Some(file), .. } => Some(file),
+            _ => None,
+        })
     }
 
     /// Whether the same is done for two faces.
@@ -435,6 +457,26 @@ impl Chain {
     #[allow(clippy::len_without_is_empty)] // nobody asks
     pub fn len(&self) -> usize {
         self.filters.len()
+    }
+
+    /// Its mask, if it is one.
+    pub fn mask(&self, n: usize) -> Option<&Mask> {
+        if let Filter::Mask { made, .. } = &self.filters.get(n)?.0 { made.as_deref() } else { None }
+    }
+
+    /// The faces it is for, by their numbers, if not for all.
+    pub fn is_for(&self, n: usize) -> Option<&[usize]> {
+        self.filters.get(n)?.1.as_deref()
+    }
+
+    /// All but one of them.
+    pub fn without(&self, n: usize) -> Chain {
+        Chain { filters: self.filters.iter().enumerate().filter(|(k, _)| *k != n).map(|(_, f)| f.clone()).collect() }
+    }
+
+    /// What is done after that one.
+    pub fn after(&self, n: usize) -> Chain {
+        Chain { filters: self.filters.get(n + 1..).unwrap_or_default().to_vec() }
     }
 
     /// Without what the anchors do: to see how well they fit without help.
@@ -491,6 +533,7 @@ impl Chain {
                 Filter::Crop { rect } if !within(rect) => return None,
                 Filter::Cut { rect } if within(rect) => return None,
                 Filter::Trim { line } if beyond(line, at) => return None,
+                Filter::Mask { made: Some(mask), .. } if !mask.has(at) => return None,
                 _ => {}
             }
         }
@@ -542,7 +585,7 @@ impl Chain {
 }
 
 /// Whether a place is to the right hand of who goes along a line.
-fn beyond(line: &[[f32; 2]], p: Vec2) -> bool {
+pub(crate) fn beyond(line: &[[f32; 2]], p: Vec2) -> bool {
     // Far further than any picture is large.
     const FAR: f32 = 1e5;
     let at = |i: usize| Vec2::from(line[i]);

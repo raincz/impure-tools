@@ -12,8 +12,8 @@ What the pictures of old games turn out to show, and ways that worked to make it
 | [holes](#holes) | rim and shaft | one, in perspective | cut apart | |
 | [ladders](#ladders) | posts and rungs | front and side | solid | `solid.rs` |
 | [trees](#trees) | sheets | front and side | later | |
-| [ragged rock](#ragged-rock) | sheets across the wall | the wall seen along it | cut along what is dark, from top to bottom | built |
-| [rubble on a ceiling](#rubble-on-a-ceiling) | sheets across the view | the ceiling ahead | cut along what is dark, from left to right | by hand |
+| [ragged rock](#ragged-rock) | sheets across the wall | the wall seen along it | cut along what is dark, as masks | built |
+| [rubble on a ceiling](#rubble-on-a-ceiling) | sheets across the view | the ceiling ahead | the same, held at the top | built |
 | [things on a wall](#things-on-a-wall) | none | front and side | by direction | |
 | [chests](#chests) | block | four sides | one each | next |
 
@@ -98,7 +98,7 @@ A wall of rock beside the path, such as in a cave: not the rock seen from its fr
 The same, hanging. In such pictures stones hang in rows across the view, a dark seam behind each.
 
 - **One sheet for each row of stones**, where the upper edge of that row lies on the ceiling. Sheets at even distances cut through the middle of stones.
-- Cut across, along the seam below the row, from left to right.
+- Cut across, along the seam below the row: `impure cut ... --from top`.
 - **Between two sheets one sees the ceiling itself**, unless the nearer one hangs low enough: `high * apart / (away + apart)`, with `high` for the ceiling above the eye, `away` for how far the nearer sheet is and `apart` for how far the next one is behind it. Give the ceiling the colour of the gaps, and put another row where a gap opens in motion.
 - The first row in a picture often hangs in the square one stands on. As a model is laid in every square, that row is the last one of its square, with a picture that has another `at`.
 

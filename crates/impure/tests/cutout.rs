@@ -443,3 +443,100 @@ fn what_one_eye_cannot_have_is_refused() {
     assert!(e.contains("1.0 is the same as 0.0"), "{e}");
     assert!(load(&same.replace(EYE, "")).is_ok());
 }
+
+/// A ceiling seen from below with one sheet hanging from it, or the same thing standing or held at a side, before art with a dark seam in waves.
+fn hanging(edge: &str, more: &str) -> (Impure, Image) {
+    // Where the seam is, counted from the edge the sheet is held at, in pixels: 100 to a unit.
+    let seam = |along: usize| 12 + (along / 10 % 3) * 4;
+    let art = Image::from_fn(100, 100, |x, y| {
+        let (along, out) = match edge {
+            "top" => (x, y),
+            "bottom" => (x, 99 - y),
+            "left" => (y, x),
+            _ => (y, 99 - x),
+        };
+        if out.abs_diff(seam(along)) < 2 { [10, 10, 10, 255] } else { [150, 120, 90, 255] }
+    });
+    let text = format!(
+        "format = 1\n[[model]]\nname = \"m\"\n[[model.part]]\nname = \"layer\"\nshape = {{ kind = \"mesh\", points = [[0, 0, 0], [1, 0, 0], [1, 1, 0], \
+         [0, 1, 0]], faces = [{{ name = \"1\", polygons = [[0, 1, 2, 3]], sheet = true }}] }}\n[[model.picture]]\nfile = \"a\"\n\
+         projection = {{ kind = \"flat\", pixels = 100, origin = [0, 100] }}\nfilters = [{more}]\n"
+    );
+    (Impure::parse(&text, Path::new("a.toml"), |_| Ok(art.clone())).unwrap(), art)
+}
+
+#[test]
+fn a_sheet_is_cut_along_the_seam_whichever_edge_it_is_held_at() {
+    use impure::projection::Edge;
+    use impure::slice::cut_from;
+    for (name, edge) in [("top", Edge::Top), ("bottom", Edge::Bottom), ("left", Edge::Left), ("right", Edge::Right)] {
+        let (o, art) = hanging(name, "");
+        let made = cut_from(&o.models[0], 0, &[0], edge, 0.3);
+        assert!(made.len() == 1 && made[0].at_limit == 0.0, "{name}");
+        let filter = format!("{{ kind = \"mask\", faces = [\"layer.1\"], rows = {} }}", made[0].mask.text());
+        let (cut, _) = hanging(name, &filter);
+        let t = &impure::remap::remap(&cut.models[0], None).textures[0];
+        assert_eq!([t.w, t.h], [100, 100]);
+        for (i, x) in t.px.iter().enumerate() {
+            let (along, out) = match name {
+                "top" => (i % 100, i / 100),
+                "bottom" => (i % 100, 99 - i / 100),
+                "left" => (i / 100, i % 100),
+                _ => (i / 100, 99 - i % 100),
+            };
+            // Beside a step of the seam it takes a little to come round.
+            if (3..7).contains(&(along % 10)) {
+                let seam = 12 + (along / 10 % 3) * 4;
+                assert!(out + 4 > seam || x.color == art.px[i], "{name}: {along} {out} is to stay");
+                assert!(out < seam + 4 || x.color[3] == 0, "{name}: {along} {out} is to go");
+            }
+        }
+        // Without a seam in reach it says so.
+        assert!(cut_from(&o.models[0], 0, &[0], edge, 0.08)[0].at_limit >= 0.0);
+    }
+}
+
+#[test]
+fn a_mask_is_a_picture_or_rows_and_both_do_the_same() {
+    let art = Image::new(8, 8, [90, 60, 30, 255]);
+    let map = Image::from_fn(8, 8, |x, y| if y > 1 && !(3..=5).contains(&x) { [255; 4] } else { [0, 0, 0, 255] });
+    let make = |filters: &str| {
+        let text = format!(
+            "format = 1\n[[model]]\nname = \"m\"\n[[model.part]]\nshape = {{ kind = \"mesh\", points = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], \
+             faces = [{{ name = \"f\", polygons = [[0, 1, 2, 3]], sheet = true }}] }}\n[[model.picture]]\nfile = \"a\"\n\
+             projection = {{ kind = \"face\" }}\nfilters = [{filters}]\n"
+        );
+        let asked = std::cell::RefCell::new(Vec::new());
+        let o = Impure::parse(&text, Path::new("a.toml"), |f| {
+            asked.borrow_mut().push(f.to_path_buf());
+            Ok(if f == Path::new("map") {
+                map.clone()
+            } else if f == Path::new("small") {
+                Image::new(4, 4, [0; 4])
+            } else {
+                art.clone()
+            })
+        })
+        .map_err(|e| e.to_string())?;
+        let there: Vec<bool> = impure::remap::remap(&o.models[0], None).textures[0].px.iter().map(|t| t.color[3] > 0).collect();
+        Ok::<_, String>((there, asked.into_inner().len()))
+    };
+    let rows = "{ kind = \"mask\", rows = [[2, 0, 3, 6, 8]] }";
+    let (there, asked) = make(rows).unwrap();
+    assert_eq!((there.iter().filter(|t| **t).count(), asked), (30, 1), "and nobody is asked for a file");
+    assert_eq!(make("{ kind = \"mask\", file = \"map\" }").unwrap().0, there);
+    // Its places are those of the picture where it stands among the filters.
+    let over = make(&format!("{{ kind = \"mirror\" }}, {rows}")).unwrap().0;
+    assert_eq!(over, there);
+    let first = make(&format!("{rows}, {{ kind = \"mirror\" }}")).unwrap().0;
+    assert!(first != there && (0..64).all(|i| first[i] == there[i / 8 * 8 + 7 - i % 8]));
+    for (wrong, why) in [
+        ("{ kind = \"mask\" }", "either a file or rows"),
+        ("{ kind = \"mask\", file = \"map\", rows = [] }", "either a file or rows"),
+        ("{ kind = \"mask\", file = \"small\" }", "4 x 4, and not 8 x 8"),
+        ("{ kind = \"mask\", rows = [[2, 0]] }", "pairs"),
+    ] {
+        let e = make(wrong).unwrap_err();
+        assert!(e.contains(why), "{e}");
+    }
+}

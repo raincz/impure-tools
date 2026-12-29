@@ -209,6 +209,60 @@ impl Document {
         self.set(&path!["picture", picture, "filters", n], filter.parse::<Value>()?)
     }
 
+    /// A mask filter is this one from now on, written out in the file.
+    pub fn set_mask(&mut self, picture: usize, n: usize, mask: &crate::mask::Mask) -> Result<()> {
+        let here = path!["picture", picture, "filters", n];
+        self.forget(&here, "file")?;
+        self.put(&here, "rows", mask.text().parse::<Value>()?)
+    }
+
+    /// A face of the model's own geometry goes so far back, straight away from who sees it from outside. `name`: with that of its part.
+    pub fn move_back(&mut self, name: &str, by: f64) -> Result<()> {
+        #[derive(serde::Deserialize)]
+        struct Shape {
+            points: Vec<[f64; 3]>,
+            faces: Vec<Of>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Of {
+            name: String,
+            polygons: Vec<Vec<usize>>,
+        }
+        let parts = self.part_names()?;
+        for (n, part) in parts.iter().enumerate() {
+            let own = |f: &str| {
+                if part.is_empty() { f == name } else { name.strip_prefix(part.as_str()).and_then(|r| r.strip_prefix('.')) == Some(f) }
+            };
+            let shape = self.item(&path!["part", n, "shape"])?.as_value().ok_or("a shape is not written as `shape = { ... }`")?.clone();
+            let Ok(shape) = toml::from_str::<std::collections::HashMap<String, Shape>>(&format!("shape = {}", shape.decorated("", "")))
+            else {
+                continue;
+            };
+            let shape = &shape["shape"];
+            let Some(k) = shape.faces.iter().position(|f| own(&f.name)) else { continue };
+            if self.item(&path!["part", n])?.get("stretch").is_some() {
+                return Err(format!("{name} is of a part that is stretched: `impure own` puts that into its points").into());
+            }
+            let used: std::collections::BTreeSet<usize> = shape.faces[k].polygons.iter().flatten().copied().collect();
+            let other = shape.faces.iter().enumerate().find(|(i, f)| *i != k && f.polygons.iter().flatten().any(|p| used.contains(p)));
+            if let Some((_, other)) = other {
+                return Err(format!("{name} has points in common with {}, which would come along: move it by hand", other.name).into());
+            }
+            let polygon = shape.faces[k].polygons.first().ok_or("a face without polygons")?;
+            let at = |i: usize| polygon.get(i).and_then(|&p| shape.points.get(p)).map(|&p| glam::DVec3::from(p));
+            let (Some(a), Some(b), Some(c)) = (at(0), at(1), at(2)) else { return Err(format!("{name} has too few points").into()) };
+            let away = -(b - a).cross(c - a).normalize_or_zero();
+            for i in used {
+                let to = shape.points.get(i).map(|&p| glam::DVec3::from(p) + away * by).ok_or("a point that is not there")?;
+                for (axis, v) in to.to_array().into_iter().enumerate() {
+                    self.set_number(&path!["part", n, "shape", "points", i, axis], v)?;
+                }
+            }
+            return Ok(());
+        }
+        Err(format!("{name} is no face of the model's own geometry: `impure own` makes it one").into())
+    }
+
     pub fn remove_filter(&mut self, picture: usize, n: usize) -> Result<()> {
         let all = self.filters(picture)?;
         if n >= all.len() {

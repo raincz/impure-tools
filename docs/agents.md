@@ -15,6 +15,8 @@ For a program, or an agent that can look at pictures, that is to find how pictur
     impure duplicate MODEL PICTURE --mirrored           # for the other half of what is even
     impure look MODEL OUT.png --straighten size=2,mix   # as if the model said so, to compare
     impure unfold MODEL FACE OUT.png                    # do lines go on across the edges?
+    impure cut MODEL PICTURE PART --from top --within 0.07 --write   # sheets cut along what is dark, as masks
+    impure depth MODEL PICTURE SHEET top X Y --write    # a sheet to where its edge is drawn at that pixel
     impure sides MODEL PICTURE 2                        # from behind as well, for what looks the same there; 4: from all sides
     impure look MODEL OUT.png tiles FACE 3x3 rows       # do the edges of a tile meet, with every other row mirrored?
 
@@ -269,15 +271,15 @@ Then:
 
 1. **The model**: the wall, ceiling or ground itself, plain behind the sheets, and the sheets as faces with `sheet = true`, the nearest first. Three to five for a square. They stick a little into what they stand on.
 2. **The picture** on all of them at once, placed as the game draws it: the projection of the view, `scene = true`. A piece that the game draws at some place of the screen goes there with `frames = [{ file = "piece.png", at = [19, 14] }]`.
-3. **Where each sheet stands** is said by the art, and not by even distances: where a stone or a row of stones begins, there is a dark seam, and the place where that meets the floor, or the ceiling, is how far away it is. For what stands, `impure cut MODEL PICTURE PART` proposes both, lines and depths. It lets its lines wander freely; if the relief is to be even, keep them near the wall by hand.
-4. **Cut** each sheet but the last with a [`trim`](format.md#filters) for it alone. What stands beside a path: from top to bottom, along the seam. What hangs: across, from left to right, along the lower edge of the stones. What stands on the ground with a ragged top: across, from right to left. Each further sheet keeps all that the nearer ones have. **Do not spend time on exact lines**: standing still any cut looks like the picture, and in motion nobody sees it.
+3. **Where each sheet stands** is said by the art, and not by even distances: where a stone or a row of stones begins, there is a dark seam, and the place where that meets the floor, the ceiling or the wall is how far away it is. Find that pixel in `look ... picture`, and `impure depth MODEL PICTURE SHEET top X Y --write` puts the sheet there; `bottom` for what stands, `left` or `right` for what is held at a wall.
+4. **Cut**, when all of them stand where they should: `impure cut MODEL PICTURE PART --from top --within 0.07 --write`, with the same edge. Each sheet gets a [mask](format.md#a-mask) along what is dark. **Do not spend time on exact cuts, and do not write masks by hand**: standing still any cut looks like the picture. One round, then show it, and say that whoever asked can correct it with the brush in the editor, in both directions. If a line is told to be straight, let it reach further once, and leave the rest to them. **Never take out a mask that is there** to make it anew without asking: somebody may have worked on it.
 5. **From where it is shown**, with `[[show]]`. A wall: the sheets for who looks along it, its front picture for who faces it, changing at about 60 degrees from the front. For the wall on the other side the same model with `mirror`. Ceiling and ground: four times, a quarter further each, with a `fade`.
 6. **Look at it** from the picture's own place: it has to be the picture. That says nothing about the depths. So then from aside, `look FILE OUT.png from 20 5` and `from 40 5`, and in the game, walking past it. A still picture from the front shows nothing of what this is for.
 
 | What one sees | What is wrong |
 |---|---|
 | facing the wall it is in layers, and along it one sees spikes and thin edges | the front picture on sheets parallel to the wall: begin again with question 2 |
-| straight lines through the middle of stones | sheets at even distances, not where the art has its seams |
+| straight lines through the middle of stones | sheets at even distances, not where the art has its seams; or no mask on them |
 | bands of the plain ceiling between two rows | the nearer row hangs too little for how far the next one is behind it, see [shapes.md](shapes.md#rubble-on-a-ceiling) |
 | it flickers where two squares meet | sheets wider than their square lie in one plane with those of the next. Every other square has to have them a little further forward, which is for the game to do |
 | a sheet hangs in the air before one, or in one's face | the copy of it in the nearest square. A model that is laid in every square has to be looked at there as well, and behind one |

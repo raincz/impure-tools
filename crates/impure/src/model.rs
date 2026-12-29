@@ -485,6 +485,14 @@ impl Picture {
         self.filters.forth(Some(face), p, self.image.w as f32)
     }
 
+    /// Whether a mask is meant for just this face.
+    pub fn is_masked(&self, face: usize) -> bool {
+        self.filters
+            .filters
+            .iter()
+            .any(|(f, of)| matches!(f, crate::filter::Filter::Mask { .. }) && of.as_ref().is_some_and(|of| of[..] == [face]))
+    }
+
     /// The picture as its filters leave it, as large as it was.
     pub fn filtered(&self) -> Image {
         let at = |x: usize, y: usize| self.look(None, Vec2::new(x as f32 + 0.5, y as f32 + 0.5));

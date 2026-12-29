@@ -2,10 +2,13 @@
 //! for the gap between two features, and the line on which a piece ends below for its foot on the ground. Both may be wrong for a picture,
 //! so a person has the last word.
 
+use crate::filter::beyond;
 use crate::geometry::Face;
 use crate::imposter;
-use crate::model::Picture;
+use crate::mask::Mask;
+use crate::model::{Model, Picture};
 use crate::picture::{Bitmap, CLEAR};
+use crate::projection::Edge;
 use glam::{Vec2, Vec3Swizzles, vec2};
 
 pub struct Proposal {
@@ -83,6 +86,130 @@ pub fn propose(p: &Picture, faces: &[Face], sheets: &[usize], turned: bool) -> O
     Some(Proposal { lines: cuts[..cuts.len() - 1].iter().map(line).collect(), back: back.collect() })
 }
 
+/// A sheet cut along what is dark, see [`cut_from`].
+pub struct Cut {
+    pub face: usize,
+    /// For the picture as it is after all of its filters.
+    pub mask: Mask,
+    /// Such a part of the line runs as far out as it may, from 0 to 1: there was no gap before that, and it is as straight as the sheet.
+    pub at_limit: f32,
+}
+
+/// Cuts sheets where they stand: each keeps what it has between the edge it is held at, such as the upper one of what hangs from a ceiling, and
+/// the darkest line beside that, from a third of `within` to all of it away, in units of space. Whichever way the sheets stand, the line runs along that edge.
+/// A sheet has all that nearer ones have as well, or there would be holes behind them. Those the picture does not show are left out.
+pub fn cut_from(m: &Model, picture: usize, sheets: &[usize], edge: Edge, within: f32) -> Vec<Cut> {
+    let p = &m.pictures[picture];
+    let place = |n: usize, on: Vec2| p.place(&m.faces, n, on);
+    // Along the edge from 0 to 1, and so far out.
+    let on = |n: usize, t: f32, out: f32| {
+        let size = m.faces[n].size;
+        match edge {
+            Edge::Top => vec2(t * size.x, out),
+            Edge::Bottom => vec2(t * size.x, size.y - out),
+            Edge::Left => vec2(out, t * size.y),
+            Edge::Right => vec2(size.x - out, t * size.y),
+        }
+    };
+    let shows = |n: &usize| p.shows.as_ref().is_none_or(|s| s.contains(n));
+    let mut order: Vec<(usize, f32)> =
+        sheets.iter().copied().filter(shows).filter_map(|n| Some((n, place(n, on(n, 0.5, 0.0))?.z))).collect();
+    order.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let mut before: Option<Vec<[f32; 2]>> = None;
+    let mut out = Vec::new();
+    for (n, _) in order {
+        let size = m.faces[n].size;
+        let within = within.min(if matches!(edge, Edge::Top | Edge::Bottom) { size.y } else { size.x });
+        let at = |t: f32, out: f32| place(n, on(n, t, out)).map(|q| q.xy());
+        let (Some(a), Some(b), Some(root), Some(tip)) = (at(0.0, 0.0), at(1.0, 0.0), at(0.5, 0.0), at(0.5, within)) else { continue };
+        // A place for each pixel along it, and two for each pixel outwards.
+        let long = (a.distance(b).ceil() as usize).max(2);
+        let deep = ((root.distance(tip) * 2.0).ceil() as usize).max(2);
+        let of = |i: usize, k: f32| at(i as f32 / long as f32, (k / deep as f32) * within);
+        let bright = |i: usize, k: usize| {
+            let (_, c) = p.look(Some(n), of(i, k as f32)?).filter(|l| l.1[3] > 0)?;
+            Some(0.299 * f32::from(c[0]) + 0.587 * f32::from(c[1]) + 0.114 * f32::from(c[2]))
+        };
+        let known: Vec<Option<f32>> = (0..=long).flat_map(|i| (0..=deep).map(move |k| (i, k))).map(|(i, k)| bright(i, k)).collect();
+        let sum = known.iter().flatten().fold((0.0, 0), |s, b| (s.0 + b, s.1 + 1));
+        if sum.1 == 0 {
+            continue;
+        }
+        // Where nothing is known there is nothing to go by, neither for nor against it.
+        let mean = sum.0 / sum.1 as f32;
+        let cost = |i: usize, k: usize| {
+            let nearer = before.as_ref().is_some_and(|line| of(i, k as f32).is_some_and(|q| !beyond(line, q)));
+            // Beside the edge there often is a gap as well, the one before what this sheet is to show. Then nothing would be left of it.
+            let gone = k * 3 < deep;
+            known[i * (deep + 1) + k].unwrap_or(mean) + if nearer { 1e3 } else { 0.0 } + if gone { 1e4 } else { 0.0 }
+        };
+        let path = darkest(long + 1, deep + 1, cost);
+        // The gap stays with the sheet: the line runs just outside of it.
+        let mut line: Vec<Vec2> = path.iter().enumerate().filter_map(|(i, &k)| of(i, (k as f32 + 1.0).min(deep as f32))).collect();
+        // Straight on beyond both ends of the sheet.
+        let way = (b - a).normalize_or(Vec2::X) * 1e4;
+        line.insert(0, line[0] - way);
+        line.push(line[line.len() - 1] + way);
+        // What is to its right goes, and that has to be away from the edge.
+        if vec2(-way.y, way.x).dot(tip - root) < 0.0 {
+            line.reverse();
+        }
+        let line: Vec<[f32; 2]> = line.into_iter().map(|p| p.to_array()).collect();
+        let mask = Mask::from_fn(p.image.w, p.image.h, |x, y| !beyond(&line, vec2(x as f32 + 0.5, y as f32 + 0.5)));
+        let at_limit = path.iter().filter(|&&k| k + 1 >= deep).count() as f32 / path.len() as f32;
+        out.push(Cut { face: n, mask, at_limit });
+        before = Some(line);
+    }
+    out
+}
+
+/// From one end to the other the way that costs least, as one number for each place along it. It costs something to change that.
+fn darkest(long: usize, deep: usize, cost: impl Fn(usize, usize) -> f32) -> Vec<usize> {
+    const TURN: f32 = 3.0;
+    const STEEP: usize = 4;
+    let mut sums: Vec<f32> = (0..deep).map(|k| cost(0, k)).collect();
+    let mut from: Vec<Vec<usize>> = Vec::new();
+    for i in 1..long {
+        let best = |k: usize| {
+            let near = k.saturating_sub(STEEP)..(k + STEEP + 1).min(deep);
+            near.map(|j| (sums[j] + TURN * j.abs_diff(k) as f32, j)).min_by(|a, b| a.0.total_cmp(&b.0)).unwrap_or((0.0, k))
+        };
+        let next: Vec<(f32, usize)> = (0..deep).map(best).collect();
+        sums = next.iter().enumerate().map(|(k, n)| n.0 + cost(i, k)).collect();
+        from.push(next.into_iter().map(|n| n.1).collect());
+    }
+    let mut k = (0..deep).min_by(|&a, &b| sums[a].total_cmp(&sums[b])).unwrap_or(0);
+    let mut path = vec![k];
+    for step in from.iter().rev() {
+        k = step[k];
+        path.push(k);
+    }
+    path.reverse();
+    path
+}
+
+/// How far back a flat face has to go, straight away from who sees it from outside, for one of its edges to be drawn at a place of the picture
+/// as it is after all of its filters. Less than 0: so far to the front. None if it does not come there, as with pictures laid straight onto it.
+pub fn back_to(m: &Model, picture: usize, face: usize, edge: Edge, at: Vec2) -> Option<f32> {
+    let (p, f) = (&m.pictures[picture], &m.faces[face]);
+    if !f.is_flat() || p.view.is_laid() {
+        return None;
+    }
+    let [a, b] = match edge {
+        Edge::Top => [Vec2::ZERO, vec2(f.size.x, 0.0)],
+        Edge::Bottom => [vec2(0.0, f.size.y), f.size],
+        Edge::Left => [Vec2::ZERO, vec2(0.0, f.size.y)],
+        Edge::Right => [vec2(f.size.x, 0.0), f.size],
+    }
+    .map(|on| f.at(on));
+    // On which side of the edge the place is.
+    let away = -f.normal();
+    crossing(|back| {
+        let [a, b] = [a, b].map(|q| p.view.place(q + away * back, face, Vec2::ZERO).map(|q| q.xy()));
+        Some((b? - a?).normalize_or_zero().perp_dot(at - a?))
+    })
+}
+
 /// How far back a sheet has to go for its lower edge to be drawn on this line.
 fn stands(p: &Picture, f: &Face, line: f32) -> Option<f32> {
     let foot = f.at(vec2(f.size.x / 2.0, f.size.y));
@@ -90,11 +217,14 @@ fn stands(p: &Picture, f: &Face, line: f32) -> Option<f32> {
     let down = f.at(Vec2::Y) - f.at(Vec2::ZERO);
     // Right and down are a quarter apart, so this is square to both, away from who looks at it.
     let away = ahead.cross(down);
-    let drawn = |back: f32| p.view.place(foot + away * back, 0, Vec2::ZERO).map(|p| p.xy().y);
+    crossing(|back| Some(p.view.place(foot + away * back, 0, Vec2::ZERO)?.y - line))
+}
+
+/// Where this becomes 0, nearest to 0 if there are several.
+fn crossing(off: impl Fn(f32) -> Option<f32>) -> Option<f32> {
     const STEPS: i32 = 400;
     let places = (-STEPS..=STEPS).map(|k| k as f32 / 100.0);
-    let found: Vec<(f32, f32)> = places.filter_map(|b| Some((b, drawn(b)? - line))).collect();
-    // The nearest to where it is now, if there is more than one.
+    let found: Vec<(f32, f32)> = places.filter_map(|b| Some((b, off(b)?))).collect();
     let between = found.windows(2).filter(|w| w[0].1.signum() != w[1].1.signum());
     let exact = between.map(|w| w[0].0 + (w[1].0 - w[0].0) * w[0].1 / (w[0].1 - w[1].1));
     exact.min_by(|a, b| a.abs().total_cmp(&b.abs()))

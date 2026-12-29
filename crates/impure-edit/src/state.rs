@@ -285,6 +285,7 @@ pub struct State {
     pub shift: [f32; 2],
     pub drag: Option<Drag>,
     pub matching: Matching,
+    pub brush: crate::masking::Brush,
     /// Show the chosen picture floating, if it does.
     pub float: bool,
     /// While it is turned: how far the mouse has gone, before angles catch.
@@ -358,6 +359,7 @@ impl State {
             shift: [0.0; 2],
             drag: None,
             matching: Matching { zoom: 1.0, ..Matching::default() },
+            brush: Default::default(),
             float: true,
             turning: None,
             content: None,

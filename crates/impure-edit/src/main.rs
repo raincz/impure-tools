@@ -6,6 +6,7 @@ mod adding;
 mod floating;
 mod importing;
 mod knobs;
+mod masking;
 mod matching;
 mod paint;
 mod playing;

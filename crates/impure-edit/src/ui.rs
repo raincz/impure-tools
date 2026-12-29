@@ -49,7 +49,7 @@ pub fn show(ui: &mut Ui, s: &mut State) {
         } else if s.flat {
             unfolded(ui, s);
         } else if let Some(kind) = s.editing() {
-            crate::matching::show(ui, s, &kind);
+            if kind == "mask" { crate::masking::show(ui, s) } else { crate::matching::show(ui, s, &kind) }
         } else {
             floating::tools(ui, s);
             let shown = model(ui, s);
